@@ -245,14 +245,44 @@ public class PlanService implements AttentionResolver {
         Plan plan = plans.lock(planId).orElse(null);
         if (plan == null || !Plan.ASKING.equals(plan.status())) return;
         String a = answer == null ? "" : answer.strip();
+        if (approves(a)) {
+            approve(plan);
+            return;
+        }
         switch (a.toLowerCase(Locale.ROOT)) {
-            case "approve", "yes", "ok" -> approve(plan);
             case "drop", "no" -> {
                 plans.move(planId, Plan.ASKING, Plan.DROPPED);
                 log.info("plan {}: dropped by the user", planId);
             }
             case "" -> throw new IllegalArgumentException("answer approve, drop, or what to change");
             default -> revise(plan, a);
+        }
+    }
+
+    /** Whether {@code answer} to a {@code plan_approval} item approves the plan (and dispatches it). */
+    public static boolean approves(String answer) {
+        if (answer == null) return false;
+        return switch (answer.strip().toLowerCase(Locale.ROOT)) {
+            case "approve", "yes", "ok" -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * Whether {@code attentionId} is a {@code plan_approval} item whose plan carries proposed evidence
+     * commands, which approving it would put in force. A plan that cannot be read counts as carrying some.
+     */
+    public boolean approvalCarriesEvidence(UUID attentionId) {
+        AttentionItem item = attention.find(attentionId).orElse(null);
+        if (item == null || !AttentionItem.PLAN_APPROVAL.equals(item.kind())) return false;
+        UUID planId = planOf(item);
+        if (planId == null) return false;
+        Plan plan = plans.findById(planId).orElse(null);
+        if (plan == null) return false;
+        try {
+            return !parse(plan.plan()).evidence().isEmpty();
+        } catch (RuntimeException unreadable) {
+            return true;
         }
     }
 

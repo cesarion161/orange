@@ -61,6 +61,12 @@ public class ProjectCreation {
      *                                  {@code create})
      */
     public Project create(String name, String summary, String repoRef, boolean createRepo, JsonNode evidence) {
+        return create(name, summary, repoRef, createRepo, evidence, SpaceService.Author.USER);
+    }
+
+    /** As {@link #create(String, String, String, boolean, JsonNode)}, with the evidence convention recorded as {@code author}'s. */
+    public Project create(String name, String summary, String repoRef, boolean createRepo, JsonNode evidence,
+                          SpaceService.Author author) {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("a project needs a name");
         String projectName = name.strip();
         projects.find(projectName).ifPresent(p -> {
@@ -98,7 +104,7 @@ public class ProjectCreation {
                 Project p = projects.create(projectName, summary);
                 if (repo != null) projects.addGithubRepo(p.id(), repo);
                 if (evidence != null && !evidence.isNull()) {
-                    space.setConvention(p.id(), null, "evidence", evidence, SpaceService.Author.USER);
+                    space.setConvention(p.id(), null, "evidence", evidence, author);
                 }
                 return p;
             });

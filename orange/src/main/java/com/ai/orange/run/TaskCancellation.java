@@ -43,12 +43,17 @@ public class TaskCancellation {
      *         already terminal is left as it is
      */
     public Optional<Task> cancel(UUID taskId) {
+        return cancel(taskId, "user");
+    }
+
+    /** As {@link #cancel(UUID)}, recording {@code by} (the user, or the user through a chat) as who resolved its items. */
+    public Optional<Task> cancel(UUID taskId, String by) {
         Optional<Task> before = tx.execute(status -> tasks.lockForUpdate(taskId).map(t -> {
             if (!t.status().isTerminal()) {
                 tasks.transitionStatus(t.id(), t.status(), TaskStatus.CANCELLED);
                 runs.cancelQueued(t.id());
                 // Nothing is asked of the user about a cancelled task any more.
-                attention.resolveForTask(t.id(), "user", "cancelled");
+                attention.resolveForTask(t.id(), by, "cancelled");
             }
             return t;
         }));
