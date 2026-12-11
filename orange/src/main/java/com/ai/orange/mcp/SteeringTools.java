@@ -94,6 +94,8 @@ public class SteeringTools {
 
     /** The longest title {@code chat_title} sets. */
     public static final int TITLE_MAX = 60;
+    /** Control and format characters (bidi marks, zero-width ones): never in a title. */
+    private static final java.util.regex.Pattern UNSEEN = java.util.regex.Pattern.compile("[\\p{Cc}\\p{Cf}]");
 
     private static final String PROJECT_ARG = "\"project\":{\"type\":\"string\",\"description\":\"Project name or id.\"}";
 
@@ -555,17 +557,23 @@ public class SteeringTools {
         return ok(out);
     }
 
-    /** A task by its id, its short id (the last 8 characters) or a longer prefix. */
-    /** A chat's title: from a chat's own run only, once per chat, at most {@link #TITLE_MAX} characters. */
+    /**
+     * A chat's title: from a chat's own run only, once per chat, at most {@link #TITLE_MAX} characters
+     * of plain text (no control, bidi or zero-width character, as {@code BriefContent} refuses them).
+     */
     private CallToolResult chatTitle(SteeringCaller caller, CallToolRequest req) {
         if (!caller.isChat()) return error("chat_title is only for a chat's reply");
         String title = string(req, "title").replaceAll("\\s+", " ");
         if (title.isEmpty()) return error("title is required");
+        if (UNSEEN.matcher(title).find()) {
+            return error("title must be plain text, with no control or invisible character");
+        }
         if (title.length() > TITLE_MAX) return error("title must be at most " + TITLE_MAX + " characters");
         if (!chats.setTitleOnce(caller.chatId(), title)) return error("this chat has its title already: it is set once");
         return ok(Map.of("title", title));
     }
 
+    /** A task by its id, its short id (the last 8 characters) or a longer prefix. */
     private Task taskOf(CallToolRequest req) {
         String ref = string(req, "id");
         if (ref.isEmpty()) throw new IllegalArgumentException("id is required: the task's short id from orange_status");

@@ -74,6 +74,32 @@ class ChatPromptTest {
         assertThat(prompt.indexOf("0498")).isLessThan(prompt.indexOf("0499"));
     }
 
+    @Test
+    void theNewestUserMessageIsAlwaysIn() {
+        List<ChatMessage> thread = new ArrayList<>();
+        for (int i = 0; i < 50; i++) thread.add(msg(ChatMessage.ASSISTANT, "old " + i + " " + "y".repeat(990)));
+        thread.add(msg(ChatMessage.USER, "please approve the plan"));
+        thread.add(msg(ChatMessage.ORANGE, "z".repeat(59_990)));
+
+        String prompt = ChatPrompt.build("ctx", Optional.empty(), thread, FENCE, 60_000);
+
+        assertThat(prompt).contains("please approve the plan");
+        assertThat(prompt.length()).isLessThanOrEqualTo(60_000 + 3_000);
+        assertThat(prompt).contains("earlier messages left out)");
+    }
+
+    @Test
+    void aUserMessageOverTheCapIsCut() {
+        List<ChatMessage> thread = List.of(msg(ChatMessage.ASSISTANT, "before"),
+                msg(ChatMessage.USER, "start " + "w".repeat(80_000)));
+
+        String prompt = ChatPrompt.build("ctx", Optional.empty(), thread, FENCE, 60_000);
+
+        assertThat(prompt).contains("start www").doesNotContain("before");
+        assertThat(prompt.length()).isLessThanOrEqualTo(60_000 + 3_000);
+        assertThat(prompt).contains("(1 earlier messages left out)");
+    }
+
     private static ChatMessage msg(String author, String body) {
         return new ChatMessage(UUID.randomUUID(), CHAT, author, body, null, ChatMessage.COMPLETE, OffsetDateTime.now());
     }

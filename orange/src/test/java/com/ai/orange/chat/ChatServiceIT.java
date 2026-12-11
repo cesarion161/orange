@@ -1,6 +1,7 @@
 package com.ai.orange.chat;
 
 import static com.ai.orange.db.jooq.Tables.CHATS;
+import static com.ai.orange.db.jooq.Tables.CHAT_MESSAGES;
 import static com.ai.orange.db.jooq.Tables.PROJECTS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
 import static com.ai.orange.db.jooq.Tables.SPACE_ITEMS;
@@ -178,6 +179,34 @@ class ChatServiceIT {
     }
 
     @Test
+    void startupLeavesALiveReplyAlone() {
+        Chat chat = start(tag + " live [[fake:chat-slow]]");
+        waitFor(() -> !chunks(chat.id()).isEmpty(), Duration.ofSeconds(30));
+
+        service.onStartup();
+
+        ChatMessage reply = awaitReply(chat.id(), 1);
+        assertThat(reply.status()).isEqualTo(ChatMessage.COMPLETE);
+        assertThat(chats.messages(chat.id())).noneMatch(m -> m.body().contains("orange restarted"));
+    }
+
+    @Test
+    void aMessageItsRunDidNotSeeIsAnsweredNext() {
+        Chat chat = start(tag + " first [[fake:chat-slow]]");
+        waitFor(() -> !chunks(chat.id()).isEmpty(), Duration.ofSeconds(30));
+        ChatMessage draft = replies(chat.id()).getFirst();
+        // A post whose transaction began before the draft was written and committed after the prompt was read.
+        ChatMessage late = chats.addMessage(chat.id(), ChatMessage.USER, "late", null, ChatMessage.COMPLETE);
+        dsl.update(CHAT_MESSAGES).set(CHAT_MESSAGES.CREATED_AT, draft.createdAt().minusNanos(1_000))
+                .where(CHAT_MESSAGES.ID.eq(late.id())).execute();
+
+        ChatMessage second = awaitReply(chat.id(), 2);
+
+        assertThat(second.status()).isEqualTo(ChatMessage.COMPLETE);
+        assertThat(runFile(second.runId(), "fake-prompt.txt")).contains("late");
+    }
+
+    @Test
     void stopKeepsThePartialText() {
         Chat chat = start(tag + " long [[fake:chat-slow]]");
         waitFor(() -> !chunks(chat.id()).isEmpty(), Duration.ofSeconds(30));
@@ -208,7 +237,8 @@ class ChatServiceIT {
             assertThat(n.status()).isEqualTo(SpaceItem.ACTIVE);
             assertThat(SpaceViews.of(n).get("author")).isEqualTo("user:chat:" + chat.id());
         });
-        assertThat(reply.body()).contains("csv export waits for billing");
+        assertThat(reply.body()).startsWith("Let me note that.\n\nok: note it")
+                .contains("csv export waits for billing");
         assertThat(chats.messages(chat.id())).anySatisfy(m -> {
             assertThat(m.author()).isEqualTo(ChatMessage.ORANGE);
             assertThat(m.body()).contains("orange_add");
@@ -228,6 +258,10 @@ class ChatServiceIT {
         fromChat.initialize();
 
         JsonNode tooLong = fromChat.callTool("chat_title", title("x".repeat(61)));
+        JsonNode bidi = fromChat.callTool("chat_title", title("csv \u202Etropxe"));
+        JsonNode zeroWidth = fromChat.callTool("chat_title", title("csv\u200Bexport"));
+        assertThat(McpTestClient.failed(bidi)).as(bidi.toString()).isTrue();
+        assertThat(McpTestClient.failed(zeroWidth)).as(zeroWidth.toString()).isTrue();
         JsonNode first = fromChat.callTool("chat_title", title(tag + " csv"));
         JsonNode second = fromChat.callTool("chat_title", title(tag + " other"));
 
@@ -293,8 +327,12 @@ class ChatServiceIT {
         }
     }
 
-    private static String runFile(UUID runId, String name) throws IOException {
-        return Files.readString(RUN_ROOT.resolve(runId.toString()).resolve("claude-config").resolve(name));
+    private static String runFile(UUID runId, String name) {
+        try {
+            return Files.readString(RUN_ROOT.resolve(runId.toString()).resolve("claude-config").resolve(name));
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     private String url() {

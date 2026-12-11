@@ -13,6 +13,7 @@ import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunResult;
+import com.ai.orange.run.RunSecrets;
 import com.ai.orange.run.RunsProperties;
 import com.ai.orange.run.WorkerRunner;
 import com.ai.orange.status.StatusService;
@@ -23,10 +24,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
@@ -74,6 +78,7 @@ public class ChatService {
     private final AttentionRepository attention;
     private final BriefRepository briefs;
     private final NotifyProperties notify;
+    private final RunSecrets secrets;
     private final TransactionTemplate tx;
 
     /** Chats with a reply loop running here: the per-chat claim. */
@@ -81,11 +86,18 @@ public class ChatService {
     /** The reply being written, per chat. */
     private final Map<UUID, Reply> current = new ConcurrentHashMap<>();
 
-    /** One reply as it is written: its draft message, the text so far, and whether the user stopped it. */
+    /**
+     * One reply as it is written: its draft message, every text the model finished (redacted by the
+     * runner), the turn it is writing now (redacted here, as a whole, while the run's secrets are
+     * known), and whether the user stopped it.
+     */
     private static final class Reply {
         final UUID chatId;
         final UUID messageId;
-        final StringBuilder text = new StringBuilder();
+        private final List<String> texts = new ArrayList<>();
+        private final StringBuilder turn = new StringBuilder();
+        private String turnSafe = "";
+        volatile UUID runId;
         volatile boolean stopped;
         volatile boolean killed;
 
@@ -94,19 +106,38 @@ public class ChatService {
             this.messageId = messageId;
         }
 
-        synchronized void append(String piece) {
-            text.append(piece);
+        synchronized void delta(String piece, RunSecrets secrets) {
+            turn.append(piece);
+            // Redacting the whole turn catches a secret split across deltas once all of it is there.
+            turnSafe = runId == null ? "" : secrets.redact(runId, turn.toString());
         }
 
-        synchronized String text() {
-            return text.toString();
+        synchronized void finished(String text) {
+            if (text != null && !text.isBlank()) texts.add(text.strip());
+            turn.setLength(0);
+            turnSafe = "";
+        }
+
+        /** Every finished text, blank lines between. */
+        synchronized String texts() {
+            return String.join("\n\n", texts);
+        }
+
+        /** The finished texts and what was written of the turn that did not finish. */
+        synchronized String partial() {
+            List<String> all = new ArrayList<>(texts);
+            if (!turnSafe.isBlank()) all.add(turnSafe.strip());
+            return String.join("\n\n", all);
         }
     }
+
+    /** What one reply's prompt held: its draft and the user's messages it saw. */
+    private record Seen(UUID draftId, Set<UUID> userMessages) {}
 
     public ChatService(ChatRepository chats, ChatEvents events, WorkerRunner runner, RunRepository runs,
                        RunsProperties runsProps, HarnessProperties harness, StatusService status,
                        AttentionRepository attention, BriefRepository briefs, NotifyProperties notify,
-                       PlatformTransactionManager txManager) {
+                       RunSecrets secrets, PlatformTransactionManager txManager) {
         this.chats = chats;
         this.events = events;
         this.runner = runner;
@@ -117,6 +148,7 @@ public class ChatService {
         this.attention = attention;
         this.briefs = briefs;
         this.notify = notify;
+        this.secrets = secrets;
         this.tx = new TransactionTemplate(txManager);
     }
 
@@ -164,25 +196,29 @@ public class ChatService {
 
     /**
      * A reply a previous instance left streaming will not finish: it becomes {@code failed}, with an
-     * {@code orange} line saying so. Replies this instance is writing are left alone.
+     * {@code orange} line saying so. Chats this instance is replying in are left alone: their claim is
+     * taken before their draft is written, and such a loop fails a leftover draft itself.
      */
     @EventListener(ApplicationReadyEvent.class)
     public void onStartup() {
         for (ChatMessage m : chats.streaming()) {
-            Reply mine = current.get(m.chatId());
-            if (mine != null && mine.messageId.equals(m.id())) continue;
-            try {
-                ChatMessage line = tx.execute(s -> {
-                    chats.finishMessage(m.id(), m.body(), ChatMessage.FAILED);
-                    return chats.addMessage(m.chatId(), ChatMessage.ORANGE, RESTARTED, null, ChatMessage.COMPLETE);
-                });
-                events.publish(new ChatEvents.Message(new ChatMessage(m.id(), m.chatId(), m.author(), m.body(),
-                        m.runId(), ChatMessage.FAILED, m.createdAt())));
-                events.publish(new ChatEvents.Message(line));
-                log.info("chat {}: a reply left streaming by an earlier start failed", m.chatId());
-            } catch (RuntimeException e) {
-                log.warn("chat {}: could not fail its streaming reply {}: {}", m.chatId(), m.id(), e.toString());
-            }
+            if (replying.containsKey(m.chatId())) continue;
+            failLeftover(m);
+        }
+    }
+
+    private void failLeftover(ChatMessage m) {
+        try {
+            ChatMessage line = tx.execute(st -> {
+                chats.finishMessage(m.id(), m.body(), ChatMessage.FAILED);
+                return chats.addMessage(m.chatId(), ChatMessage.ORANGE, RESTARTED, null, ChatMessage.COMPLETE);
+            });
+            events.publish(new ChatEvents.Message(new ChatMessage(m.id(), m.chatId(), m.author(), m.body(),
+                    m.runId(), ChatMessage.FAILED, m.createdAt())));
+            events.publish(new ChatEvents.Message(line));
+            log.info("chat {}: a reply left streaming by an earlier start failed", m.chatId());
+        } catch (RuntimeException e) {
+            log.warn("chat {}: could not fail its streaming reply {}: {}", m.chatId(), m.id(), e.toString());
         }
     }
 
@@ -194,9 +230,11 @@ public class ChatService {
     }
 
     private void loop(UUID chatId) {
+        Seen last = null;
         try {
-            while (!chats.unanswered(chatId).isEmpty()) {
-                if (!reply(chatId)) break;
+            while (waits(chatId, last)) {
+                last = reply(chatId);
+                if (last == null) break;
             }
         } catch (RuntimeException e) {
             log.warn("chat {}: the reply loop failed: {}", chatId, e.toString());
@@ -205,16 +243,34 @@ public class ChatService {
         }
         // A message that came between the last look and the release found the claim taken.
         try {
-            if (!chats.unanswered(chatId).isEmpty()) startReply(chatId);
+            if (waits(chatId, last)) startReply(chatId);
         } catch (RuntimeException e) {
             log.warn("chat {}: could not look for unanswered messages: {}", chatId, e.toString());
         }
     }
 
-    /** One run answering what waits; false when the chat is gone or the reply could not start. */
-    private boolean reply(UUID chatId) {
+    /**
+     * Whether a user message waits for a reply: one after the last reply, or one that sorts before
+     * the last run's draft but was not in its prompt (its transaction began before the draft was
+     * written and committed after the prompt was read).
+     */
+    private boolean waits(UUID chatId, Seen last) {
+        if (!chats.unanswered(chatId).isEmpty()) return true;
+        if (last == null) return false;
+        for (ChatMessage m : chats.messages(chatId)) {
+            if (m.id().equals(last.draftId())) return false;
+            if (ChatMessage.USER.equals(m.author()) && !last.userMessages().contains(m.id())) return true;
+        }
+        return false;
+    }
+
+    /** One run answering what waits; what its prompt saw, null when the chat is gone. */
+    private Seen reply(UUID chatId) {
         Optional<Chat> chat = chats.find(chatId);
-        if (chat.isEmpty()) return false;
+        if (chat.isEmpty()) return null;
+        // This loop holds the chat's claim, so a draft still streaming here is an earlier start's.
+        chats.messages(chatId).stream().filter(m -> ChatMessage.STREAMING.equals(m.status()))
+                .forEach(this::failLeftover);
         // The draft first: the thread is what stands before it, and what comes after it waits for the next run.
         ChatMessage draft = chats.addMessage(chatId, ChatMessage.ASSISTANT, "", null, ChatMessage.STREAMING);
         events.publish(new ChatEvents.Message(draft));
@@ -222,9 +278,11 @@ public class ChatService {
         current.put(chatId, r);
         RunResult result = null;
         Path cwd = null;
+        Set<UUID> seen = new HashSet<>();
         try {
             List<ChatMessage> thread = chats.messages(chatId).stream().takeWhile(m -> !m.id().equals(draft.id()))
                     .filter(m -> !ChatMessage.STREAMING.equals(m.status())).toList();
+            thread.stream().filter(m -> ChatMessage.USER.equals(m.author())).forEach(m -> seen.add(m.id()));
             String fence = "chat-thread-" + UUID.randomUUID();
             String prompt = ChatPrompt.build(context(), about(chat.get()), thread, fence, ChatPrompt.CAP);
             cwd = Files.createDirectories(harness.runRoot().resolve("chat").resolve(UUID.randomUUID().toString()));
@@ -238,16 +296,18 @@ public class ChatService {
             delete(cwd);
         }
         finish(r, result);
-        return true;
+        return new Seen(draft.id(), seen);
     }
 
     private void onEvent(Reply r, RunEvent event) {
+        if (r.runId == null && event instanceof RunEvent.Init) runningRun(r.chatId).ifPresent(run -> r.runId = run.id());
         if (r.stopped && !r.killed) kill(r);
         switch (event) {
             case RunEvent.TextDelta d -> {
-                r.append(d.text());
+                r.delta(d.text(), secrets);
                 events.publish(new ChatEvents.Chunk(r.chatId, r.messageId, d.text()));
             }
+            case RunEvent.AssistantText t -> r.finished(t.text());
             case RunEvent.ToolUse u -> toolNote(r, u);
             default -> { }
         }
@@ -276,9 +336,9 @@ public class ChatService {
         String body;
         String failure = null;
         if (reason == null) {
-            body = firstNonBlank(result.lastAssistantText(), r.text(), result.resultText());
+            body = firstNonBlank(r.texts(), result.lastAssistantText(), result.resultText());
         } else {
-            body = firstNonBlank(r.text(), result == null ? null : result.lastAssistantText());
+            body = r.partial();
             if (!"cancelled".equals(reason)) failure = failureText(reason, result);
         }
         String status = reason == null ? ChatMessage.COMPLETE : ChatMessage.FAILED;
@@ -312,9 +372,8 @@ public class ChatService {
     }
 
     private void kill(Reply r) {
-        runningRun(r.chatId).ifPresent(run -> {
-            if (runner.cancelRun(run.id())) r.killed = true;
-        });
+        UUID runId = r.runId != null ? r.runId : runningRun(r.chatId).map(Run::id).orElse(null);
+        if (runId != null && runner.cancelRun(runId)) r.killed = true;
     }
 
     /** The chat's running run, found by the chat id it was started with. */

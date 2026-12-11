@@ -50,9 +50,11 @@ public class FakeClaude {
     private static final Pattern PLAN_MILESTONE = Pattern.compile("\\[\\[fake:plan-milestone:([^\\]]+)]]");
     /** How a brief prompt names the projects it wants a line for. */
     private static final Pattern PROJECT = Pattern.compile("(?m)^## Project: (.+)$");
-    /** What the {@code probe} scenario looks for. */
+    /** The steering call the {@code chat} scenario makes first: {@code [[fake:chat-act:<tool> <json>]]}. */
     private static final Pattern CHAT_ACT = Pattern.compile("\\[\\[fake:chat-act:(\\S+) (\\{[^\\]]*})]]");
+    /** The first text content of an MCP tool's answer. */
     private static final Pattern TOOL_TEXT = Pattern.compile("\"text\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+    /** What the {@code probe} scenario looks for. */
     private static final Pattern PROBE = Pattern.compile("(?m)^\\s*probe: (.+)$");
     private static final String UNKNOWN_PROJECT_BRIEF = "{\"projects\":[{\"project\":\"no-such-project\","
             + "\"status_line\":\"All fine.\"}],\"focus\":[]}";
@@ -384,8 +386,8 @@ public class FakeClaude {
     /**
      * A chat reply: "ok: <the user's last line>" in three text deltas (2 s apart with
      * {@code [[fake:chat-slow]]} in the user's last message), then the assistant message. With
-     * {@code [[fake:chat-act:<tool> <json>]]} there it first calls that steering tool and echoes the
-     * tool's text on a line of its own.
+     * {@code [[fake:chat-act:<tool> <json>]]} there it first writes "Let me note that.", calls that
+     * steering tool and echoes the tool's text on a line of its own.
      */
     private static void chat(String model, String session, String prompt) throws IOException, InterruptedException {
         List<String> last = lastUserMessage(prompt);
@@ -397,6 +399,8 @@ public class FakeClaude {
         if (act.find()) {
             String tool = act.group(1);
             String args = act.group(2);
+            // A text before the call: a reply of two texts around a tool call keeps both.
+            assistant("msg_before", model, "Let me note that.", 100, 10);
             emit("{\"type\":\"assistant\",\"message\":{\"id\":\"msg_act\",\"type\":\"message\",\"role\":\"assistant\","
                     + "\"model\":" + q(model) + ",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_act\","
                     + "\"name\":" + q("mcp__orange__" + tool) + ",\"input\":" + args + "}],"
