@@ -24,16 +24,16 @@ import org.springframework.stereotype.Service;
  * over normal Spring infrastructure.
  *
  * Channels subscribed (matching the triggers in V14__fsm_v2.sql, V15__runs.sql, V18__events.sql,
- * V3__init_dev_envs.sql and V19__project_space.sql): {@code task_changed}, {@code run_queued},
- * {@code run_changed}, {@code event_received}, {@code dev_env_freed}, {@code session_changed},
- * {@code attention}.
+ * V3__init_dev_envs.sql, V19__project_space.sql and V25__chats.sql): {@code task_changed},
+ * {@code run_queued}, {@code run_changed}, {@code event_received}, {@code dev_env_freed},
+ * {@code session_changed}, {@code attention}, {@code chat_changed}, {@code chat_message}.
  */
 @Service
 public class PgListenerService {
 
     private static final Logger log = LoggerFactory.getLogger(PgListenerService.class);
     private static final List<String> CHANNELS = List.of("task_changed", "run_queued", "run_changed", "event_received",
-            "dev_env_freed", "session_changed", "attention");
+            "dev_env_freed", "session_changed", "attention", "chat_changed", "chat_message");
     private static final long POLL_TIMEOUT_MS = 2_000L;
     private static final long RECONNECT_BACKOFF_MS = 2_000L;
 

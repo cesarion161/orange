@@ -179,7 +179,8 @@ class SteeringMcpIT {
         assertThat(mcp.listTools()).containsExactlyInAnyOrder("orange_projects", "orange_project",
                 "orange_project_update", "orange_add", "orange_set", "orange_accept", "orange_drop", "orange_done",
                 "orange_attention", "orange_resolve", "orange_sessions", "orange_focus", "orange_plan", "orange_status",
-                "orange_task", "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create");
+                "orange_task", "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create",
+                "chat_title");
     }
 
     @Test
@@ -575,9 +576,8 @@ class SteeringMcpIT {
     }
 
     @Test
-    void namesIsEveryRegisteredToolPlusTheChatTitle() {
+    void namesIsEveryRegisteredTool() {
         List<String> registered = steeringTools.specifications().stream().map(sp -> sp.tool().name()).toList();
-        assertThat(SteeringTools.NAMES).containsExactlyInAnyOrderElementsOf(
-                java.util.stream.Stream.concat(registered.stream(), java.util.stream.Stream.of("chat_title")).toList());
+        assertThat(SteeringTools.NAMES).containsExactlyInAnyOrderElementsOf(registered).contains("chat_title");
     }
 }

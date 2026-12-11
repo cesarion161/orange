@@ -260,6 +260,18 @@ public class WorkerRunner implements RunExecutor {
         return any;
     }
 
+    /**
+     * Kills one run this process is supervising (a chat's stop button). It ends with status and
+     * reason {@code cancelled}. Returns false when it is not running here (not yet started, or over).
+     */
+    public boolean cancelRun(UUID runId) {
+        Active a = active.get(runId);
+        if (a == null) return false;
+        log.info("cancelling run {}", runId);
+        a.handle().kill("cancelled");
+        return true;
+    }
+
     /** The runs whose processes this coordinator is supervising right now. */
     public Set<UUID> activeRunIds() {
         return Set.copyOf(active.keySet());

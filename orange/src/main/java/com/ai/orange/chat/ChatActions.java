@@ -34,11 +34,14 @@ public class ChatActions {
     private final ChatRepository chats;
     private final ObjectProvider<SteeringTools> tools;
     private final TransactionTemplate tx;
+    private final ChatEvents events;
 
-    public ChatActions(ChatRepository chats, ObjectProvider<SteeringTools> tools, PlatformTransactionManager txManager) {
+    public ChatActions(ChatRepository chats, ObjectProvider<SteeringTools> tools, PlatformTransactionManager txManager,
+                       ChatEvents events) {
         this.chats = chats;
         this.tools = tools;
         this.tx = new TransactionTemplate(txManager);
+        this.events = events;
     }
 
     /** Stores a critical call of a chat run, pending the user's confirmation. */
@@ -46,25 +49,45 @@ public class ChatActions {
         if (caller == null || !caller.isChat()) throw new IllegalArgumentException("only a chat's call waits");
         ChatAction action = chats.addAction(caller.chatId(), caller.runId(), tool, args, summary);
         log.info("chat {}: {} waits for a confirmation (action {})", caller.chatId(), tool, action.id());
+        events.publish(new ChatEvents.Action(action));
         return action;
     }
 
     /**
      * Runs a pending action's call as the user through its chat, once: the row is claimed before
-     * anything acts, so a second confirm (or one racing a decline or the expiry) does nothing.
+     * anything acts, so a second confirm (or one racing a decline or the expiry) does nothing, and
+     * an action older than {@link #TTL} is not claimed even before the sweep expires it. Once
+     * claimed, the action always ends with a result and a line in the thread, also when acting
+     * throws; only a chat deleted meanwhile leaves nowhere to write it.
      */
     public Result confirm(UUID actionId) {
-        Optional<ChatAction> claimed = chats.claimAction(actionId, ChatAction.CONFIRMED);
+        Optional<ChatAction> claimed = chats.claimAction(actionId, ChatAction.CONFIRMED, TTL);
         if (claimed.isEmpty()) return new Result(false, "this action is no longer waiting for a confirmation");
         ChatAction action = claimed.get();
-        SteeringTools.Outcome outcome = tools.getObject()
-                .runConfirmed(action.tool(), action.arguments(), new SteeringCaller(action.chatId(), action.runId()));
+        events.publish(new ChatEvents.Action(action));
+        SteeringTools.Outcome outcome;
+        try {
+            outcome = tools.getObject()
+                    .runConfirmed(action.tool(), action.arguments(), new SteeringCaller(action.chatId(), action.runId()));
+        } catch (RuntimeException e) {
+            log.warn("chat {}: action {} ({}) could not act", action.chatId(), action.id(), action.tool(), e);
+            outcome = new SteeringTools.Outcome(false, action.tool() + " failed: " + e.getClass().getSimpleName());
+        }
         String message = outcome.ok() ? "done: " + action.summary()
                 : "failed: " + action.summary() + " (" + outcome.text() + ")";
-        tx.executeWithoutResult(s -> {
-            chats.finishAction(action.id(), outcome.text());
-            chats.addMessage(action.chatId(), ChatMessage.ORANGE, message, null, ChatMessage.COMPLETE);
-        });
+        String result = outcome.text();
+        try {
+            ChatMessage line = tx.execute(s -> {
+                chats.finishAction(action.id(), result);
+                return chats.addMessage(action.chatId(), ChatMessage.ORANGE, message, null, ChatMessage.COMPLETE);
+            });
+            chats.findAction(action.id()).ifPresent(a -> events.publish(new ChatEvents.Action(a)));
+            events.publish(new ChatEvents.Message(line));
+        } catch (RuntimeException e) {
+            // The chat went while the action ran (its actions went with it), or the database did.
+            log.warn("chat {}: action {} ({}) acted ({}) but its result could not be written: {}", action.chatId(),
+                    action.id(), action.tool(), outcome.ok() ? "done" : "failed", e.toString());
+        }
         log.info("chat {}: action {} ({}) confirmed: {}", action.chatId(), action.id(), action.tool(),
                 outcome.ok() ? "done" : "failed");
         return new Result(outcome.ok(), message);
@@ -72,7 +95,9 @@ public class ChatActions {
 
     /** Declines a pending action; false when it was not pending. */
     public boolean decline(UUID actionId) {
-        return chats.claimAction(actionId, ChatAction.DECLINED).isPresent();
+        Optional<ChatAction> declined = chats.claimAction(actionId, ChatAction.DECLINED);
+        declined.ifPresent(a -> events.publish(new ChatEvents.Action(a)));
+        return declined.isPresent();
     }
 
     /** Expires actions that waited longer than {@link #TTL}. */

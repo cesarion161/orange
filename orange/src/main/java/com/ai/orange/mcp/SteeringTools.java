@@ -10,6 +10,7 @@ import com.ai.orange.brief.BriefText;
 import com.ai.orange.brief.MilestoneTracks;
 import com.ai.orange.chat.ChatAction;
 import com.ai.orange.chat.ChatActions;
+import com.ai.orange.chat.ChatRepository;
 import com.ai.orange.chat.CriticalActions;
 import com.ai.orange.evidence.Evidence;
 import com.ai.orange.evidence.EvidenceRepository;
@@ -83,13 +84,16 @@ public class SteeringTools {
     private static final Logger log = LoggerFactory.getLogger(SteeringTools.class);
 
     /**
-     * Every tool a chat run may call: the steering tools {@link #specifications()} registers, and
-     * {@code chat_title}, which a chat run gets besides them.
+     * Every tool {@link #specifications()} registers, and so every tool a chat run may call;
+     * {@code chat_title} answers only a chat's own run.
      */
     public static final List<String> NAMES = List.of("orange_projects", "orange_project", "orange_project_update",
             "orange_add", "orange_set", "orange_accept", "orange_drop", "orange_done", "orange_attention",
             "orange_resolve", "orange_sessions", "orange_focus", "orange_plan", "orange_status", "orange_task",
             "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create", "chat_title");
+
+    /** The longest title {@code chat_title} sets. */
+    public static final int TITLE_MAX = 60;
 
     private static final String PROJECT_ARG = "\"project\":{\"type\":\"string\",\"description\":\"Project name or id.\"}";
 
@@ -104,6 +108,7 @@ public class SteeringTools {
     private final Tasks tasks;
     private final McpJsonMapper jsonMapper;
     private final ChatActions chatActions;
+    private final ChatRepository chats;
     private final CriticalActions.Lookups lookups;
     private final Map<String, Handler> handlers = new LinkedHashMap<>();
     private final List<SyncToolSpecification> specifications;
@@ -127,7 +132,7 @@ public class SteeringTools {
     public SteeringTools(ProjectService projectService, ProjectRepository projects, SpaceService space,
                          Conventions conventions, AttentionService attention, SessionRepository sessions,
                          BriefService briefs, BriefLinks links, Tasks tasks, McpJsonMapper jsonMapper,
-                         ChatActions chatActions) {
+                         ChatActions chatActions, ChatRepository chats) {
         this.projectService = projectService;
         this.projects = projects;
         this.space = space;
@@ -139,6 +144,7 @@ public class SteeringTools {
         this.tasks = tasks;
         this.jsonMapper = jsonMapper;
         this.chatActions = chatActions;
+        this.chats = chats;
         this.lookups = new SpaceLookups();
         this.specifications = build();
     }
@@ -260,7 +266,11 @@ public class SteeringTools {
                                 + "such as ./gradlew test.\"},"
                                 + "\"summary\":{\"type\":\"string\",\"description\":\"One line on what the "
                                 + "project is.\"}},"
-                                + "\"required\":[\"name\"]}", this::projectCreate));
+                                + "\"required\":[\"name\"]}", this::projectCreate),
+                spec("chat_title", "Give this chat a short title (a few words, at most " + TITLE_MAX + " characters) "
+                        + "for what it is about. Once per chat; only a chat's reply can call it.",
+                        "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},"
+                                + "\"required\":[\"title\"]}", this::chatTitle));
     }
 
     private CallToolResult projects(CallToolRequest req) {
@@ -546,6 +556,16 @@ public class SteeringTools {
     }
 
     /** A task by its id, its short id (the last 8 characters) or a longer prefix. */
+    /** A chat's title: from a chat's own run only, once per chat, at most {@link #TITLE_MAX} characters. */
+    private CallToolResult chatTitle(SteeringCaller caller, CallToolRequest req) {
+        if (!caller.isChat()) return error("chat_title is only for a chat's reply");
+        String title = string(req, "title").replaceAll("\\s+", " ");
+        if (title.isEmpty()) return error("title is required");
+        if (title.length() > TITLE_MAX) return error("title must be at most " + TITLE_MAX + " characters");
+        if (!chats.setTitleOnce(caller.chatId(), title)) return error("this chat has its title already: it is set once");
+        return ok(Map.of("title", title));
+    }
+
     private Task taskOf(CallToolRequest req) {
         String ref = string(req, "id");
         if (ref.isEmpty()) throw new IllegalArgumentException("id is required: the task's short id from orange_status");

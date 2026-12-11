@@ -56,6 +56,7 @@ class ChatActionsIT {
     @Autowired ProjectService projects;
     @Autowired SpaceRepository space;
     @Autowired DSLContext dsl;
+    @Autowired ChatEvents events;
 
     final String tag = "chat-actions-" + UUID.randomUUID();
     final List<UUID> runIds = new ArrayList<>();
@@ -182,6 +183,67 @@ class ChatActionsIT {
         assertThat(item.path("status").asText()).isEqualTo(SpaceItem.ACTIVE);
         assertThat(item.path("author").asText()).isEqualTo("user:chat:" + chat.id());
         assertThat(dsl.fetchCount(CHAT_ACTIONS, CHAT_ACTIONS.CHAT_ID.eq(chat.id()))).isZero();
+    }
+
+    @Test
+    void confirmAfterTheTtlDoesNothing() throws Exception {
+        UUID stale = UUID.fromString(setEvidence(fromChat).path("action_id").asText());
+        dsl.update(CHAT_ACTIONS).set(CHAT_ACTIONS.CREATED_AT, OffsetDateTime.now().minusHours(25))
+                .where(CHAT_ACTIONS.ID.eq(stale)).execute();
+
+        ChatActions.Result result = actions.confirm(stale);
+
+        assertThat(result.done()).isFalse();
+        assertThat(evidence()).as("an action older than 24 h never acts, sweep or no sweep").isEmpty();
+        assertThat(dsl.selectFrom(CHAT_ACTIONS).where(CHAT_ACTIONS.ID.eq(stale)).fetchOne().getStatus())
+                .isNotEqualTo(ChatAction.CONFIRMED);
+    }
+
+    @Test
+    void confirmThatThrowsEndsFailed() {
+        // Arguments that are not an object cannot be turned into a call: that throws before the tool runs.
+        ChatAction action = chats.addAction(chat.id(), runIds.getFirst(), "orange_set",
+                Json.mapper().createArrayNode().add("make check"), "set evidence");
+
+        ChatActions.Result result = actions.confirm(action.id());
+
+        assertThat(result.done()).isFalse();
+        assertThat(result.message()).startsWith("failed: set evidence");
+        assertThat(dsl.selectFrom(CHAT_ACTIONS).where(CHAT_ACTIONS.ID.eq(action.id())).fetchOne().getResult())
+                .isNotBlank();
+        assertThat(chats.messages(chat.id())).singleElement().satisfies(m -> {
+            assertThat(m.author()).isEqualTo(ChatMessage.ORANGE);
+            assertThat(m.body()).startsWith("failed: set evidence");
+        });
+    }
+
+    @Test
+    void actionsArePublished() throws Exception {
+        List<ChatEvents.ChatEvent> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (AutoCloseable sub = events.subscribe(seen::add)) {
+            UUID confirmed = UUID.fromString(setEvidence(fromChat).path("action_id").asText());
+            UUID declined = UUID.fromString(setEvidence(fromChat).path("action_id").asText());
+            actions.confirm(confirmed);
+            actions.decline(declined);
+
+            List<ChatAction> published = seen.stream().filter(e -> e instanceof ChatEvents.Action)
+                    .map(e -> ((ChatEvents.Action) e).a()).toList();
+            assertThat(published).anySatisfy(a -> {
+                assertThat(a.id()).isEqualTo(confirmed);
+                assertThat(a.status()).isEqualTo(ChatAction.PENDING);
+            });
+            assertThat(published).anySatisfy(a -> {
+                assertThat(a.id()).isEqualTo(confirmed);
+                assertThat(a.status()).isEqualTo(ChatAction.CONFIRMED);
+                assertThat(a.result()).isNotBlank();
+            });
+            assertThat(published).anySatisfy(a -> {
+                assertThat(a.id()).isEqualTo(declined);
+                assertThat(a.status()).isEqualTo(ChatAction.DECLINED);
+            });
+            assertThat(seen).anySatisfy(e -> assertThat(e).isInstanceOfSatisfying(ChatEvents.Message.class,
+                    m -> assertThat(m.m().body()).startsWith("done: ")));
+        }
     }
 
     private JsonNode setEvidence(McpTestClient client) throws Exception {
