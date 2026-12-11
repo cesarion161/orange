@@ -27,6 +27,11 @@ public final class ApiToken {
         this.token = token == null || token.isBlank() ? null : token.strip().getBytes(StandardCharsets.UTF_8);
     }
 
+    /** Whether a token is configured at all (blank leaves the API open). */
+    public boolean configured() {
+        return token != null;
+    }
+
     /** Whether this request may pass: no token is configured, or it carries the right one. */
     public boolean allows(HttpServletRequest request) {
         if (token == null) return true;

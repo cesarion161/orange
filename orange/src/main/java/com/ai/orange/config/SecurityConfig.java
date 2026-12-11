@@ -1,7 +1,7 @@
 package com.ai.orange.config;
 
 import com.ai.orange.github.GithubProperties;
-import com.ai.orange.mcp.SteeringCaller;
+import com.ai.orange.mcp.SteeringAccess;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.webhook.GithubWebhookHmacFilter;
 import jakarta.servlet.FilterChain;
@@ -45,19 +45,11 @@ public class SecurityConfig {
         // (percent-encoding, a trailing slash) gets around the token.
         AuthorizationManager<RequestAuthorizationContext> hasApiToken =
                 (authentication, context) -> new AuthorizationDecision(apiToken.allows(context.getRequest()));
-        // The steering tools also take a running chat run's own token (and only there). Looked at
-        // first, so a chat run is its chat even while no API token is configured; the caller rides
-        // on as a request attribute into the MCP context (SteeringMcpConfig).
-        AuthorizationManager<RequestAuthorizationContext> steering = (authentication, context) -> {
-            HttpServletRequest request = context.getRequest();
-            var chat = SteeringCaller.fromRunToken(request, runs);
-            if (chat.isPresent()) {
-                request.setAttribute(SteeringCaller.ATTRIBUTE, chat.get());
-                return new AuthorizationDecision(true);
-            }
-            request.removeAttribute(SteeringCaller.ATTRIBUTE);
-            return new AuthorizationDecision(apiToken.allows(request));
-        };
+        // The steering tools also take a running chat run's own token (and only there), and refuse
+        // every other run's token even with no API token configured (SteeringAccess).
+        SteeringAccess steeringAccess = new SteeringAccess(apiToken, runs);
+        AuthorizationManager<RequestAuthorizationContext> steering =
+                (authentication, context) -> new AuthorizationDecision(steeringAccess.allows(context.getRequest()));
         http
                 .csrf(csrf -> csrf.disable())  // we expose no browser forms; all writes are HMAC- or token-authenticated
                 .authorizeHttpRequests(auth -> auth
