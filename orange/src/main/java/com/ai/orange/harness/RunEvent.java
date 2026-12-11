@@ -15,6 +15,9 @@ public sealed interface RunEvent {
     /** Text the model wrote. */
     record AssistantText(String text) implements RunEvent {}
 
+    /** A piece of the reply as the model writes it (only with partial messages); never persisted. */
+    record TextDelta(String text) implements RunEvent {}
+
     /** The model called a tool. */
     record ToolUse(String id, String name, JsonNode input) implements RunEvent {}
 

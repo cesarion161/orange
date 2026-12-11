@@ -95,4 +95,16 @@ class ToolPolicyTest {
         assertThat(p.permissionMode()).isEqualTo("acceptEdits");
         assertThat(p.mcp()).isFalse();
     }
+
+    @Test
+    void chatHasOnlySteeringTools() {
+        ToolPolicy p = ToolPolicy.forRun(RunKind.CHAT, false);
+        assertThat(p.tools()).isEmpty();
+        assertThat(p.permissionMode()).isEqualTo("dontAsk");
+        assertThat(p.mcp()).isTrue();
+        assertThat(p.projectSettings()).isFalse();
+        assertThat(p.allowedTools()).contains("mcp__orange__orange_status", "mcp__orange__orange_resolve",
+                "mcp__orange__chat_title").doesNotContain("Bash", "Read");
+        assertThat(p.allowedTools()).allMatch(t -> t.startsWith("mcp__orange__"));
+    }
 }

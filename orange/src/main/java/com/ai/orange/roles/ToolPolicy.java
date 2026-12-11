@@ -1,5 +1,6 @@
 package com.ai.orange.roles;
 
+import com.ai.orange.mcp.SteeringTools;
 import com.ai.orange.run.RunKind;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,6 +48,10 @@ public record ToolPolicy(List<String> tools, List<String> allowedTools, String p
             // No built-in tools either: the brief is written from its prompt, which carries text that
             // sessions of every project wrote, and it has no single checkout to read.
             case BRIEF -> new ToolPolicy(List.of(), List.of("mcp__orange__submit_brief"), "dontAsk", true, true);
+            // A chat reply is orange talking: no built-in tools, only the steering tools (and the
+            // title), and never the settings of the directory it happens to run in.
+            case CHAT -> new ToolPolicy(List.of(), SteeringTools.NAMES.stream().map(n -> "mcp__orange__" + n).toList(),
+                    "dontAsk", true, false);
             case VERIFY, INTEGRATE ->
                     throw new IllegalArgumentException("run kind " + kind.dbValue() + " is not run by a coding agent");
         };

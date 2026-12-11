@@ -132,4 +132,18 @@ class StreamJsonParserTest {
                 + "\"retry_delay_ms\":1164,\"error\":\"overloaded\"}";
         assertThat(parser.parse(line)).containsExactly(new RunEvent.ApiRetry(2, 10, 1164, null, "overloaded"));
     }
+
+    @Test
+    void textDelta() {
+        String line = "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,"
+                + "\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}}";
+        assertThat(parser.parse(line)).containsExactly(new RunEvent.TextDelta("Hel"));
+    }
+
+    @Test
+    void otherStreamEventsAreNothing() {
+        assertThat(parser.parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\"}}")).isEmpty();
+        assertThat(parser.parse("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\","
+                + "\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\"}}}")).isEmpty();
+    }
 }

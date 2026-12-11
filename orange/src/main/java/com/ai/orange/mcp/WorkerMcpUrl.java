@@ -38,6 +38,17 @@ public class WorkerMcpUrl {
         return "http://127.0.0.1:" + port + WorkerMcpConfig.PATH;
     }
 
+    /** The URL of another MCP endpoint of this coordinator ({@link WorkerMcpConfig#PATH} or {@link SteeringMcpConfig#PATH}). */
+    public String url(boolean contained, String path) {
+        String worker = url(contained);
+        if (WorkerMcpConfig.PATH.equals(path)) return worker;
+        if (!worker.endsWith(WorkerMcpConfig.PATH)) {
+            throw new IllegalStateException("the worker MCP URL " + worker + " does not end in " + WorkerMcpConfig.PATH
+                    + ", so the URL of " + path + " is unknown");
+        }
+        return worker.substring(0, worker.length() - WorkerMcpConfig.PATH.length()) + path;
+    }
+
     /** {@link #url()} as a run reaches it: from inside a container the host is not {@code localhost}. */
     public String url(boolean contained) {
         return contained ? ContainerUrls.fromContainer(url()) : url();

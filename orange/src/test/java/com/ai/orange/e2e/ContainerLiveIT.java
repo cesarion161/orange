@@ -136,7 +136,7 @@ class ContainerLiveIT {
                 new Credentials.Subscription("sk-ant-oat01-orange-container-check-not-a-real-token"),
                 Duration.ofMinutes(2), List.of(token),
                 new Sandbox(false, DockerCommand.labels(run.id(), RunKind.IMPLEMENT.dbValue(), props.workerId())),
-                policy.projectSettings());
+                policy.projectSettings(), false);
 
         List<RunEvent> events = new CopyOnWriteArrayList<>();
         RunExit exit;
@@ -215,7 +215,7 @@ class ContainerLiveIT {
                 new Credentials.Subscription("sk-ant-oat01-orange-container-check-not-a-real-token"),
                 Duration.ofMinutes(2), List.of(),
                 new Sandbox(true, DockerCommand.labels(runId, RunKind.DIFF_REVIEW.dbValue(), props.workerId())),
-                projectSettings);
+                projectSettings, false);
 
         RunExit exit = adapter.start(spec, event -> { }).exit().get(3, TimeUnit.MINUTES);
 

@@ -82,7 +82,7 @@ class ContainerAdapterIT {
         return new RunSpec(runId, prompt, "You are a test agent.", "claude-sonnet-5-5", "claude-haiku-5-5",
                 Effort.MEDIUM, repo, null, List.of("Read"), List.of(), "bypassPermissions", null,
                 new Credentials.Subscription(TOKEN), Duration.ofMinutes(1), List.of(),
-                new Sandbox(readOnly, DockerCommand.labels(runId, "implement", "test-worker")), true);
+                new Sandbox(readOnly, DockerCommand.labels(runId, "implement", "test-worker")), true, false);
     }
 
     @Test

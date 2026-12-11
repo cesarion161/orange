@@ -31,11 +31,16 @@ public class WorkerMcpConfigWriter {
 
     /** @param contained whether the run reads the file from inside a container, where the host has another name */
     public Path write(Path runDir, String token, boolean contained) throws IOException {
+        return write(runDir, token, contained, WorkerMcpConfig.PATH);
+    }
+
+    /** @param path the endpoint: {@link WorkerMcpConfig#PATH} or {@link SteeringMcpConfig#PATH} */
+    public Path write(Path runDir, String token, boolean contained, String path) throws IOException {
         Files.createDirectories(runDir);
         ObjectNode root = Json.mapper().createObjectNode();
         ObjectNode server = root.putObject("mcpServers").putObject(SERVER_NAME);
         server.put("type", "http");
-        server.put("url", url.url(contained));
+        server.put("url", url.url(contained, path));
         server.putObject("headers").put("Authorization", "Bearer " + token);
 
         Path file = runDir.resolve("mcp.json");

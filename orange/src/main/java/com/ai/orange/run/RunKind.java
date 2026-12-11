@@ -23,7 +23,9 @@ public enum RunKind {
     /** Decides what happens when a session stops (project-space phase B). Agent. */
     JUDGE("judge"),
     /** Writes the focus brief (project-space phase D). Agent. */
-    BRIEF("brief");
+    BRIEF("brief"),
+    /** A reply in a steering chat (steering chats spec §6.3). Agent, role {@code chat}; started directly, on the host. */
+    CHAT("chat");
 
     private final String dbValue;
 

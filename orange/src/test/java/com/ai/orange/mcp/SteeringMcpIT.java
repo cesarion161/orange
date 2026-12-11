@@ -119,6 +119,7 @@ class SteeringMcpIT {
 
     @Value("${local.server.port}") int port;
     @Autowired SessionService sessions;
+    @Autowired SteeringTools steeringTools;
     @Autowired ProjectService projects;
     @Autowired AttentionRepository attention;
     @Autowired DSLContext dsl;
@@ -571,5 +572,12 @@ class SteeringMcpIT {
         bad.putArray("evidence").add(" ");
         assertThat(refused("orange_project_create", bad)).contains("evidence");
         assertThat(projects.find(name + "-bad")).isEmpty();
+    }
+
+    @Test
+    void namesIsEveryRegisteredToolPlusTheChatTitle() {
+        List<String> registered = steeringTools.specifications().stream().map(sp -> sp.tool().name()).toList();
+        assertThat(SteeringTools.NAMES).containsExactlyInAnyOrderElementsOf(
+                java.util.stream.Stream.concat(registered.stream(), java.util.stream.Stream.of("chat_title")).toList());
     }
 }

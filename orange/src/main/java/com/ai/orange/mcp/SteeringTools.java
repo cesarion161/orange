@@ -74,6 +74,15 @@ public class SteeringTools {
 
     private static final Logger log = LoggerFactory.getLogger(SteeringTools.class);
 
+    /**
+     * Every tool a chat run may call: the steering tools {@link #specifications()} registers, and
+     * {@code chat_title}, which a chat run gets besides them.
+     */
+    public static final List<String> NAMES = List.of("orange_projects", "orange_project", "orange_project_update",
+            "orange_add", "orange_set", "orange_accept", "orange_drop", "orange_done", "orange_attention",
+            "orange_resolve", "orange_sessions", "orange_focus", "orange_plan", "orange_status", "orange_task",
+            "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create", "chat_title");
+
     private static final String PROJECT_ARG = "\"project\":{\"type\":\"string\",\"description\":\"Project name or id.\"}";
 
     private final ProjectService projectService;

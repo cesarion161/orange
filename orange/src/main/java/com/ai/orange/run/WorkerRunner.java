@@ -20,6 +20,8 @@ import com.ai.orange.harness.container.ContainerUnavailableException;
 import com.ai.orange.harness.container.DockerCommand;
 import com.ai.orange.json.Json;
 import com.ai.orange.mcp.RunTokens;
+import com.ai.orange.mcp.SteeringMcpConfig;
+import com.ai.orange.mcp.WorkerMcpConfig;
 import com.ai.orange.mcp.WorkerMcpConfigWriter;
 import com.ai.orange.roles.RolePrompts;
 import com.ai.orange.roles.ToolPolicy;
@@ -180,7 +182,7 @@ public class WorkerRunner implements RunExecutor {
                 return conclude(run, RunResult.failed(run.id(), "workspace_failed"), null);
             }
             try {
-                return run(run, prep, props.timeout(run.kind()), Set.of());
+                return run(run, prep, props.timeout(run.kind()), Set.of(), null);
             } finally {
                 try {
                     prep.cleanup().run();
@@ -216,11 +218,27 @@ public class WorkerRunner implements RunExecutor {
      */
     public RunResult runDirect(RunKind kind, String role, Path cwd, String prompt, Duration timeout, JSONB input,
                                Set<String> notOnHost) {
+        return runDirect(kind, role, cwd, prompt, timeout, input, notOnHost, null);
+    }
+
+    /**
+     * As {@link #runDirect(RunKind, String, Path, String, Duration, JSONB)}, and {@code listener}
+     * receives every event the run's watch sees, after it is persisted and redacted (a chat's
+     * streamed text, which is not persisted, only goes here). It must not throw or block.
+     */
+    public RunResult runDirect(RunKind kind, String role, Path cwd, String prompt, Duration timeout, JSONB input,
+                               Consumer<RunEvent> listener) {
+        return runDirect(kind, role, cwd, prompt, timeout, input, Set.of(), listener);
+    }
+
+    private RunResult runDirect(RunKind kind, String role, Path cwd, String prompt, Duration timeout, JSONB input,
+                                Set<String> notOnHost, Consumer<RunEvent> listener) {
         Run run = runs.insertRunning(kind, role, null, props.workerId(), props.leaseTtl(), input);
         inFlight.add(run.id());
         try {
             if (stopping) return conclude(run, RunResult.failed(run.id(), "coordinator_restart"), null);
-            return run(run, new PreparedRun(cwd, prompt, role, null, false, 0, null), timeout, notOnHost);
+            return run(run, new PreparedRun(cwd, prompt, role, null, false, 0, null), timeout, notOnHost,
+                    listener);
         } finally {
             inFlight.remove(run.id());
         }
@@ -274,7 +292,8 @@ public class WorkerRunner implements RunExecutor {
 
     // ─────────────────────────── one run ───────────────────────────
 
-    private RunResult run(Run run, PreparedRun prep, Duration timeout, Set<String> notOnHost) {
+    private RunResult run(Run run, PreparedRun prep, Duration timeout, Set<String> notOnHost,
+                          Consumer<RunEvent> listener) {
         RouteDecision route;
         String systemPrompt;
         try {
@@ -349,7 +368,8 @@ public class WorkerRunner implements RunExecutor {
             }
             if (mcpToken != null) {
                 try {
-                    mcpConfig = mcpConfigs.write(runDir, mcpToken, contained);
+                    mcpConfig = mcpConfigs.write(runDir, mcpToken, contained,
+                            run.kind() == RunKind.CHAT ? SteeringMcpConfig.PATH : WorkerMcpConfig.PATH);
                 } catch (IOException e) {
                     log.error("run {}: could not write its MCP config: {}", run.id(), e.getMessage());
                     return conclude(run, RunResult.failed(run.id(), "start_failed"), null);
@@ -361,8 +381,8 @@ public class WorkerRunner implements RunExecutor {
             RunSpec spec = new RunSpec(run.id(), prep.prompt(), systemPrompt, route.model(), routingProps.smallModel(),
                     route.effort(), cwd, policy.tools(), policy.allowedTools(), List.of(),
                     policy.permissionMode(), mcpConfig, credentials, timeout,
-                    mcpToken == null ? List.of() : List.of(mcpToken), sandbox, policy.projectSettings());
-            return supervise(run, route, spec, key, timeout, runDir, startSha);
+                    mcpToken == null ? List.of() : List.of(mcpToken), sandbox, policy.projectSettings(), run.kind() == RunKind.CHAT);
+            return supervise(run, route, spec, key, timeout, runDir, startSha, listener);
         } finally {
             secrets.forget(run.id());
             if (ownClone) workspaces.discard(run.id(), runDir);
@@ -385,11 +405,11 @@ public class WorkerRunner implements RunExecutor {
 
     /** @param startSha for a coding run in a container, the head its clone started from; else null */
     private RunResult supervise(Run run, RouteDecision route, RunSpec spec, VirtualKey key, Duration timeout,
-                                Path runDir, String startSha) {
+                                Path runDir, String startSha, Consumer<RunEvent> listener) {
         // Last look before an agent starts: a cancel during preparation finds no process to kill.
         if (stopping) return conclude(run, RunResult.failed(run.id(), "coordinator_restart"), null);
         if (lifecycle.taskEnded(run)) return lifecycle.finishCancelled(run);
-        RunWatch watch = new RunWatch(run, route);
+        RunWatch watch = new RunWatch(run, route, listener);
         RunHandle handle;
         try {
             handle = harnesses.get(route.harness()).start(spec, watch);
@@ -555,6 +575,7 @@ public class WorkerRunner implements RunExecutor {
         private final Run run;
         private final RouteDecision route;
         private final boolean watchBudget;
+        private final Consumer<RunEvent> listener;
         private final AtomicInteger seq = new AtomicInteger();
         private final Map<String, RunEvent.Usage> usageByMessage = new ConcurrentHashMap<>();
         private final AtomicInteger anonymous = new AtomicInteger();
@@ -565,8 +586,9 @@ public class WorkerRunner implements RunExecutor {
         /** The last thing on stderr; a docker client that could not start its container says why there. */
         volatile String lastStderr;
 
-        RunWatch(Run run, RouteDecision route) {
+        RunWatch(Run run, RouteDecision route, Consumer<RunEvent> listener) {
             this.run = run;
+            this.listener = listener;
             this.route = route;
             // Gateway runs are capped by their virtual key; subscription runs only by this watch.
             this.watchBudget = route.auth() == AuthMode.SUBSCRIPTION && route.budgetUsd() != null;
@@ -574,7 +596,20 @@ public class WorkerRunner implements RunExecutor {
 
         @Override
         public void accept(RunEvent event) {
+            record(event);
+            if (listener != null) {
+                try {
+                    listener.accept(event);
+                } catch (RuntimeException e) {
+                    log.warn("run {}: its event listener failed: {}", run.id(), e.toString());
+                }
+            }
+        }
+
+        private void record(RunEvent event) {
             switch (event) {
+                // Streamed text is for the listener; the assistant message that follows is what is kept.
+                case RunEvent.TextDelta d -> { }
                 case RunEvent.Init i -> {
                     sessionId = i.sessionId();
                     persist("init", Json.mapper().createObjectNode().put("session_id", i.sessionId())
