@@ -242,6 +242,14 @@ public class RunRepository {
                 .fetchOptional().map(RunRepository::toDomain);
     }
 
+    /** The running run of {@code kind} whose MCP token hashes to {@code tokenHash}, if any. */
+    public Optional<Run> findRunningByTokenHash(String tokenHash, RunKind kind) {
+        return dsl.selectFrom(RUNS)
+                .where(RUNS.MCP_TOKEN_HASH.eq(tokenHash).and(RUNS.STATUS.eq(RunStatus.RUNNING.dbValue()))
+                        .and(RUNS.KIND.eq(kind.dbValue())))
+                .fetchOptional().map(RunRepository::toDomain);
+    }
+
     /** Finished gateway runs whose virtual key has not been deleted yet: spend may still be booked on them. */
     public List<Run> findSpendSyncCandidates() {
         return dsl.selectFrom(RUNS)

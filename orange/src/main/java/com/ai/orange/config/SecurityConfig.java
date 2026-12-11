@@ -1,6 +1,8 @@
 package com.ai.orange.config;
 
 import com.ai.orange.github.GithubProperties;
+import com.ai.orange.mcp.SteeringCaller;
+import com.ai.orange.run.RunRepository;
 import com.ai.orange.webhook.GithubWebhookHmacFilter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -37,11 +39,25 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                    GithubWebhookHmacFilter hmacFilter,
                                                    ApiToken apiToken,
-                                                   RunNetworkGuard runNetworkGuard) throws Exception {
+                                                   RunNetworkGuard runNetworkGuard,
+                                                   RunRepository runs) throws Exception {
         // Decided inside the chain, on the path Spring Security matched, so no spelling of the path
         // (percent-encoding, a trailing slash) gets around the token.
         AuthorizationManager<RequestAuthorizationContext> hasApiToken =
                 (authentication, context) -> new AuthorizationDecision(apiToken.allows(context.getRequest()));
+        // The steering tools also take a running chat run's own token (and only there). Looked at
+        // first, so a chat run is its chat even while no API token is configured; the caller rides
+        // on as a request attribute into the MCP context (SteeringMcpConfig).
+        AuthorizationManager<RequestAuthorizationContext> steering = (authentication, context) -> {
+            HttpServletRequest request = context.getRequest();
+            var chat = SteeringCaller.fromRunToken(request, runs);
+            if (chat.isPresent()) {
+                request.setAttribute(SteeringCaller.ATTRIBUTE, chat.get());
+                return new AuthorizationDecision(true);
+            }
+            request.removeAttribute(SteeringCaller.ATTRIBUTE);
+            return new AuthorizationDecision(apiToken.allows(request));
+        };
         http
                 .csrf(csrf -> csrf.disable())  // we expose no browser forms; all writes are HMAC- or token-authenticated
                 .authorizeHttpRequests(auth -> auth
@@ -63,7 +79,7 @@ public class SecurityConfig {
                         .requestMatchers("/events/**").access(hasApiToken)           // live narration feed
                         .requestMatchers("/sessions", "/sessions/**").access(hasApiToken)
                         .requestMatchers("/attention", "/attention/**").access(hasApiToken)
-                        .requestMatchers("/mcp/steering").access(hasApiToken)
+                        .requestMatchers("/mcp/steering").access(steering)  // or a running chat run's token
                         .requestMatchers("/steering", "/steering/**").access(hasApiToken)  // the steering tab's start context
                         .requestMatchers("/brief").access(hasApiToken)  // the latest brief
                         .requestMatchers("/dev-envs", "/dev-envs/**").access(hasApiToken)

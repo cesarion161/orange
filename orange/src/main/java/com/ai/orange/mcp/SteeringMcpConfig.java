@@ -22,10 +22,12 @@ import com.ai.orange.session.SessionRepository;
 import com.ai.orange.status.StatusService;
 import com.ai.orange.task.TaskEventRepository;
 import com.ai.orange.task.TaskRepository;
+import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpStatelessSyncServer;
 import io.modelcontextprotocol.server.transport.HttpServletStatelessServerTransport;
+import java.util.Map;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -33,8 +35,10 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * The steering MCP endpoint, {@code /mcp/steering} (project-space spec §10): the user's own
- * Claude Code sessions talk to orange here. Stateless like the worker endpoint; authenticated by
- * the API token ({@link com.ai.orange.config.ApiToken}) when one is configured.
+ * Claude Code sessions and chat runs talk to orange here. Stateless like the worker endpoint;
+ * authenticated by the API token ({@link com.ai.orange.config.ApiToken}) when one is configured,
+ * or by a running chat run's own token. Who called rides into the handlers as a
+ * {@link SteeringCaller} ({@link SteeringCaller#of}): the user, or the user through a chat.
  */
 @Configuration
 public class SteeringMcpConfig {
@@ -46,6 +50,11 @@ public class SteeringMcpConfig {
         return HttpServletStatelessServerTransport.builder()
                 .jsonMapper(workerMcpJsonMapper)
                 .messageEndpoint(PATH)
+                .contextExtractor(request -> {
+                    Object caller = request.getAttribute(SteeringCaller.ATTRIBUTE);
+                    return caller == null ? McpTransportContext.EMPTY
+                            : McpTransportContext.create(Map.of(SteeringCaller.KEY, caller));
+                })
                 .build();
     }
 
