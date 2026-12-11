@@ -370,7 +370,7 @@ public class WorkerRunner implements RunExecutor {
                 try {
                     mcpConfig = mcpConfigs.write(runDir, mcpToken, contained,
                             run.kind() == RunKind.CHAT ? SteeringMcpConfig.PATH : WorkerMcpConfig.PATH);
-                } catch (IOException e) {
+                } catch (IOException | RuntimeException e) {
                     log.error("run {}: could not write its MCP config: {}", run.id(), e.getMessage());
                     return conclude(run, RunResult.failed(run.id(), "start_failed"), null);
                 }

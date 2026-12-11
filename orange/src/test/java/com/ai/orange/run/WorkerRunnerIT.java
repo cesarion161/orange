@@ -360,4 +360,27 @@ class WorkerRunnerIT {
         assertThat(runs.existsForSlot(RunKind.PLAN, slot + "-other")).isFalse();
         assertThat(runs.existsForSlot(RunKind.BRIEF, slot)).as("another kind's run is not this kind's").isFalse();
     }
+
+    /** Streamed text goes to the listener and nowhere else: it is not a run event, the assistant message is. */
+    @Test
+    void aTextDeltaReachesTheListenerButIsNotStored() throws Exception {
+        java.util.List<com.ai.orange.harness.RunEvent> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Path cwd = Files.createTempDirectory("chat-run-");
+
+        RunResult result = runner.runDirect(RunKind.CHAT, "chat", cwd, "hi [[fake:partial]]", Duration.ofMinutes(1),
+                JSONB.valueOf("{}"), seen::add);
+
+        assertThat(result.status()).as(String.valueOf(result.reason())).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(seen).contains(new com.ai.orange.harness.RunEvent.TextDelta("Hel"),
+                new com.ai.orange.harness.RunEvent.TextDelta("lo"));
+        assertThat(seen).anyMatch(e -> e instanceof com.ai.orange.harness.RunEvent.Result);
+        assertThat(runEventTypes(runEvents, result.runId())).contains("assistant", "result")
+                .noneMatch(t -> t.contains("delta") || t.contains("text_delta"));
+        assertThat(runEventsText(runEvents, result.runId())).doesNotContain("Hel\"");
+        assertThat(runEvents.findByRunSince(result.runId(), 0, 500)).hasSameSizeAs(
+                seen.stream().filter(e -> !(e instanceof com.ai.orange.harness.RunEvent.TextDelta)
+                        && !(e instanceof com.ai.orange.harness.RunEvent.Usage)
+                        && !(e instanceof com.ai.orange.harness.RunEvent.Stderr)
+                        && !(e instanceof com.ai.orange.harness.RunEvent.Unparsed)).toList());
+    }
 }

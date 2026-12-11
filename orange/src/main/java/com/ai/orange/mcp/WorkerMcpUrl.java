@@ -40,7 +40,7 @@ public class WorkerMcpUrl {
 
     /** The URL of another MCP endpoint of this coordinator ({@link WorkerMcpConfig#PATH} or {@link SteeringMcpConfig#PATH}). */
     public String url(boolean contained, String path) {
-        String worker = url(contained);
+        String worker = url(contained).replaceAll("/+$", "");
         if (WorkerMcpConfig.PATH.equals(path)) return worker;
         if (!worker.endsWith(WorkerMcpConfig.PATH)) {
             throw new IllegalStateException("the worker MCP URL " + worker + " does not end in " + WorkerMcpConfig.PATH

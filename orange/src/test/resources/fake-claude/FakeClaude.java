@@ -115,6 +115,13 @@ public class FakeClaude {
                 callTool("report_result", "{\"status\":\"done\",\"summary\":" + q("Implemented: " + firstLine) + "}");
                 finishOk(model, session, "Done.");
             }
+            case "partial" -> {
+                for (String piece : new String[]{"Hel", "lo"}) {
+                    emit("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,"
+                            + "\"delta\":{\"type\":\"text_delta\",\"text\":" + q(piece) + "}}}");
+                }
+                finishOk(model, session, "Hello");
+            }
             case "no-commit" -> {
                 callTool("report_result", "{\"status\":\"done\",\"summary\":\"Nothing to change.\"}");
                 finishOk(model, session, "Done without changes.");

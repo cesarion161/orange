@@ -29,4 +29,17 @@ class WorkerMcpConfigWriterTest {
         assertThat(url(file)).isEqualTo("http://127.0.0.1:8080/mcp/steering");
         assertThat(Files.readString(file)).contains("Bearer tok");
     }
+
+    @Test
+    void aTrailingSlashOfTheConfiguredUrlIsAccepted(@TempDir Path dir) throws Exception {
+        var w = new WorkerMcpConfigWriter(new WorkerMcpUrl("http://127.0.0.1:8080/mcp/worker/"));
+        assertThat(url(w.write(dir, "tok", false, SteeringMcpConfig.PATH))).isEqualTo("http://127.0.0.1:8080/mcp/steering");
+    }
+
+    @Test
+    void anUnrelatedUrlCannotNameTheSteeringEndpoint(@TempDir Path dir) {
+        var w = new WorkerMcpConfigWriter(new WorkerMcpUrl("http://127.0.0.1:8080/elsewhere"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> w.write(dir, "tok", false, SteeringMcpConfig.PATH))
+                .isInstanceOf(IllegalStateException.class);
+    }
 }
