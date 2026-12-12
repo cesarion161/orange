@@ -95,6 +95,15 @@ public class EvidenceTrialRepository {
                         .and(RUNS.STATUS.in("queued", "running"))));
     }
 
+    /** The run of the project's pending trial (still {@code running}, its run queued or running), newest first. */
+    public Optional<UUID> pendingRun(UUID projectId) {
+        return dsl.select(EVIDENCE_TRIALS.RUN_ID).from(EVIDENCE_TRIALS).join(RUNS).on(RUNS.ID.eq(EVIDENCE_TRIALS.RUN_ID))
+                .where(EVIDENCE_TRIALS.PROJECT_ID.eq(projectId)
+                        .and(EVIDENCE_TRIALS.RESULT.eq(EvidenceTrial.RUNNING))
+                        .and(RUNS.STATUS.in("queued", "running")))
+                .orderBy(RUNS.QUEUED_AT.desc()).limit(1).fetchOptional(EVIDENCE_TRIALS.RUN_ID);
+    }
+
     /** A trial left {@code running} whose run has ended, and how the run ended. */
     public record Ended(EvidenceTrial trial, String runError) {}
 

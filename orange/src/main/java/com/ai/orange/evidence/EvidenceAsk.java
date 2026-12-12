@@ -50,9 +50,10 @@ public class EvidenceAsk {
     /**
      * What a trial that failed or could not run tells the user: the project's one item is filed, or
      * rewritten while it is open, with the commands, the head they ran on and the end of their output.
-     * Once the user answered it, orange stays silent (a failing head is no news) until the user sets the
-     * project's {@code evidence} or {@code done} convention again: a trial after that files one new item,
-     * keyed by that setting.
+     * Once the user answered it, orange stays silent (a failing head is no news) until the user sets or
+     * drops the project's {@code evidence} or {@code done} convention: a trial after that files one new
+     * item, keyed by that change. An item orange resolved itself (its trial passed) never silences: when
+     * trials resume and fail, a new item is filed, keyed by the one orange resolved.
      */
     public void trialFailed(Project project, EvidenceTrial trial) {
         if (project == null || trial == null) return;
@@ -80,9 +81,12 @@ public class EvidenceAsk {
         String dedupe = key(project);
         Optional<AttentionItem> filed = attentionItems.findByKey(dedupe);
         for (int hops = 0; filed.isPresent() && AttentionItem.RESOLVED.equals(filed.get().status()); hops++) {
-            Optional<SpaceItem> since = userSettingAfter(project, filed.get().resolvedAt());
-            if (since.isEmpty() || hops > 20) return;
-            dedupe = key(project) + ":" + since.get().id();
+            if (hops > 20) return;
+            AttentionItem answered = filed.get();
+            Optional<String> rearm = "orange".equals(answered.resolvedBy()) ? Optional.of(answered.id().toString())
+                    : userChangeAfter(project, answered.resolvedAt());
+            if (rearm.isEmpty()) return;
+            dedupe = key(project) + ":" + rearm.get();
             filed = attentionItems.findByKey(dedupe);
         }
         if (filed.isPresent()) {
@@ -92,14 +96,24 @@ public class EvidenceAsk {
         attention.raise(EVIDENCE_MISSING, dedupe, AttentionItem.NORMAL, project.id(), null, title, body.toString());
     }
 
-    /** The newest project-wide {@code evidence} or {@code done} convention the user set after {@code at}. */
-    private Optional<SpaceItem> userSettingAfter(Project project, OffsetDateTime at) {
-        return spaceItems.find(project.id(), Set.of(SpaceItem.ACTIVE, SpaceItem.SUPERSEDED)).stream()
+    /**
+     * The newest change the user made to the project-wide {@code evidence} or {@code done} convention
+     * after {@code at}, as the token that keys the next item: a value set ({@code <item id>}, by when it
+     * was created) or a value dropped ({@code <item id>:dropped}, by when it changed: a drop is in place).
+     */
+    private Optional<String> userChangeAfter(Project project, OffsetDateTime at) {
+        record Change(String token, OffsetDateTime when) {}
+        return spaceItems.find(project.id(), Set.of(SpaceItem.ACTIVE, SpaceItem.SUPERSEDED, SpaceItem.DROPPED))
+                .stream()
                 .filter(i -> SpaceItem.CONVENTION.equals(i.kind()) && i.sessionId() == null
                         && SpaceItem.USER.equals(i.authorKind())
-                        && (WorkConventions.EVIDENCE.equals(i.key()) || WorkConventions.DONE.equals(i.key()))
-                        && (at == null || i.createdAt().isAfter(at)))
-                .max(Comparator.comparing(SpaceItem::createdAt));
+                        && (WorkConventions.EVIDENCE.equals(i.key()) || WorkConventions.DONE.equals(i.key())))
+                .map(i -> SpaceItem.DROPPED.equals(i.status())
+                        ? new Change(i.id() + ":dropped", spaceItems.updatedAt(i.id()).orElse(i.createdAt()))
+                        : new Change(i.id().toString(), i.createdAt()))
+                .filter(c -> at == null || c.when().isAfter(at))
+                .max(Comparator.comparing(Change::when))
+                .map(Change::token);
     }
 
     /** Files the item, once per project (a user who dropped the proposal does not get it again). */

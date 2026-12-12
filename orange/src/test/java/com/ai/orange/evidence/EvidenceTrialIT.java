@@ -30,6 +30,7 @@ import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunResult;
 import com.ai.orange.run.RunStatus;
 import com.ai.orange.run.RunTestSupport;
+import com.ai.orange.run.RunWorkspaces;
 import com.ai.orange.run.RunsProperties;
 import com.ai.orange.run.SchedulerPause;
 import java.math.BigDecimal;
@@ -51,6 +52,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * The evidence trial (inbox spec §5.2, decision D1): the commands orange detected run once on the
@@ -94,6 +96,7 @@ class EvidenceTrialIT {
     @Autowired SchedulerPause pause;
     @Autowired DSLContext dsl;
     @Autowired ApplicationEvents events;
+    @MockitoSpyBean RunWorkspaces workspaces;
 
     @BeforeEach
     void unpause() {
@@ -349,6 +352,61 @@ class EvidenceTrialIT {
         GITHUB.commit(key, "main", "Makefile", "test:\n\techo ok\n");
         assertThat(trials.request(p.id())).as("a new head is read").isPresent();
         assertThat(trials.detections()).isEqualTo(before + 2);
+    }
+
+    /** A drop is a change too: the user drops their done = [committed], trials resume, and a failure is told. */
+    @Test
+    void theUsersDropOfDoneReArmsTheItem() throws Exception {
+        Fixture f = project("echo first; exit 3");
+        execute(trials.request(f.project().id()).orElseThrow());
+        AttentionItem first = attention.findByKey(EvidenceAsk.key(f.project())).orElseThrow();
+        attentionService.resolve(first.id(), "no checks here", "user");
+        SpaceItem done = spaceService.setConvention(f.project().id(), null, WorkConventions.DONE,
+                com.ai.orange.json.Json.mapper().readTree("[\"committed\"]"), SpaceService.Author.USER);
+        GITHUB.commit(f.key(), "main", "test.sh", "echo second; exit 3\n");
+        assertThat(trials.request(f.project().id())).as("no evidence needed: no trial").isEmpty();
+
+        spaceService.drop(done.id());
+        execute(trials.request(f.project().id()).orElseThrow());
+
+        AttentionItem again = attention.findByKey(EvidenceAsk.key(f.project()) + ":" + done.id() + ":dropped")
+                .orElseThrow();
+        assertThat(again.status()).isEqualTo(AttentionItem.OPEN);
+        assertThat(again.body()).contains("second");
+    }
+
+    /** An item orange resolved itself (its trial passed) never silences a later failure. */
+    @Test
+    void anItemOrangeResolvedDoesNotSilenceALaterFailure() {
+        Fixture f = project("exit 0");
+        evidenceAsk.ask(f.project(), List.of("make test"));
+        execute(trials.request(f.project().id()).orElseThrow());
+        AttentionItem resolved = attention.findByKey(EvidenceAsk.key(f.project())).orElseThrow();
+        assertThat(resolved.resolvedBy()).isEqualTo("orange");
+
+        // The user drops orange's commands; the tests now fail on a new head.
+        spaceService.drop(evidenceInForce(f.project()).orElseThrow().id());
+        GITHUB.commit(f.key(), "main", "test.sh", "echo now-broken; exit 3\n");
+        execute(trials.request(f.project().id()).orElseThrow());
+
+        AttentionItem told = attention.findByKey(EvidenceAsk.key(f.project()) + ":" + resolved.id()).orElseThrow();
+        assertThat(told.status()).isEqualTo(AttentionItem.OPEN);
+        assertThat(told.body()).contains("now-broken");
+    }
+
+    /** A clone that failed says nothing about the head: it is read again next time. */
+    @Test
+    void aHeadThatCouldNotBeReadIsNotRememberedAsEmpty() throws Exception {
+        Fixture f = project("exit 0");
+        org.mockito.Mockito.doThrow(new java.io.IOException("disk full")).when(workspaces).cloneRef(
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.startsWith("refs/remotes/origin/"),
+                org.mockito.ArgumentMatchers.any());
+        try {
+            assertThat(trials.request(f.project().id())).as("the clone failed").isEmpty();
+        } finally {
+            org.mockito.Mockito.reset(workspaces);
+        }
+        assertThat(trials.request(f.project().id())).as("the same head is read again").isPresent();
     }
 
     List<AttentionItem> evidenceItems(Project p) {

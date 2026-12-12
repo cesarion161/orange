@@ -236,7 +236,9 @@ public class EvidenceTrials {
         String seen = projectId + "/" + repo.id() + "/" + head;
         if (nothingDetected.contains(seen)) return Optional.empty();
         List<String> detected = detect(mirror, ref);
+        if (detected == null) return Optional.empty();
         if (detected.isEmpty()) {
+            // Only a clean read is remembered: a clone that failed says nothing about the head.
             nothingDetected.add(seen);
             log.info("no evidence trial for {}: nothing detected at {}@{}", p.name(), base, shortSha(head));
             return Optional.empty();
@@ -274,7 +276,7 @@ public class EvidenceTrials {
                 .orElse("main");
     }
 
-    /** {@link EvidenceDetector} on a checkout of {@code ref} that no container sees; nothing when it cannot be read. */
+    /** {@link EvidenceDetector} on a checkout of {@code ref} that no container sees; null when it cannot be read. */
     private List<String> detect(Path mirror, String ref) {
         detections.incrementAndGet();
         Path dir = harness.runRoot().resolve("trial-detect-" + UUID.randomUUID()).toAbsolutePath();
@@ -282,7 +284,7 @@ public class EvidenceTrials {
             return EvidenceDetector.detect(workspaces.cloneRef(mirror, ref, dir));
         } catch (IOException | RuntimeException e) {
             log.warn("could not read {} to detect evidence commands: {}", ref, e.toString());
-            return List.of();
+            return null;
         } finally {
             workspaces.discard(dir);
             try {

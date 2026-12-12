@@ -4,6 +4,7 @@ import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.chat.CriticalActions;
+import com.ai.orange.evidence.EvidenceTrialRepository;
 import com.ai.orange.json.Json;
 import com.ai.orange.planner.Plan;
 import com.ai.orange.planner.PlanRepository;
@@ -53,7 +54,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>Time ({@link #sweep}): a decide run that has not ended within {@code orange.inbox.decide-grace}, or
  * ended without a word, files the item; a paused scheduler files at once. A plan waiting for its
- * project's evidence trial asks once it has waited longer than the verify timeout plus that grace.
+ * project's evidence trial asks once the trial's run started longer ago than the verify timeout plus
+ * that grace (never while the run is queued).
  */
 @Component
 public class InboxDecisions {
@@ -93,13 +95,14 @@ public class InboxDecisions {
     private final SchedulerPause pause;
     private final InboxProperties props;
     private final RunsProperties runProps;
+    private final EvidenceTrialRepository trials;
     private final TransactionTemplate tx;
 
     public InboxDecisions(RunRepository runs, PlanRepository plans, PlanService planService, TaskRepository tasks,
                           TaskEventRepository events, TaskAttention taskAttention, StuckBranches branches,
                           AttentionService attention, AttentionRepository items, Conventions conventions,
                           SchedulerPause pause, InboxProperties props, RunsProperties runProps,
-                          PlatformTransactionManager txManager) {
+                          EvidenceTrialRepository trials, PlatformTransactionManager txManager) {
         this.runs = runs;
         this.plans = plans;
         this.planService = planService;
@@ -113,6 +116,7 @@ public class InboxDecisions {
         this.pause = pause;
         this.props = props;
         this.runProps = runProps;
+        this.trials = trials;
         this.tx = new TransactionTemplate(txManager);
     }
 
@@ -378,13 +382,21 @@ public class InboxDecisions {
     }
 
     /**
-     * A plan has waited for its evidence trial longer than a trial may take: the verify timeout, plus
-     * {@code decide-grace} for it to be queued and claimed, counted from when the plan began to wait.
+     * A plan has waited for its evidence trial longer than the trial may take: its pending run started
+     * more than the verify timeout plus {@code decide-grace} ago. Never while that run is queued (it may
+     * wait behind task verifies on the shared verify slots), and a retried trial counts from its new run.
      */
     private boolean waitedTooLong(Plan plan) {
-        OffsetDateTime since = plan.updatedAt() == null ? plan.createdAt() : plan.updatedAt();
-        Duration limit = runProps.timeout(RunKind.VERIFY).plus(props.decideGrace());
-        return since != null && since.plus(limit).isBefore(OffsetDateTime.now());
+        Run run = trials.pendingRun(plan.projectId()).flatMap(runs::findById).orElse(null);
+        return run != null && tooLong(run.status(), run.startedAt(),
+                runProps.timeout(RunKind.VERIFY).plus(props.decideGrace()), OffsetDateTime.now());
+    }
+
+    /** Pure: a trial run that is running and started more than {@code limit} before {@code now}. */
+    static boolean tooLong(com.ai.orange.run.RunStatus status, OffsetDateTime startedAt, Duration limit,
+                           OffsetDateTime now) {
+        return status == com.ai.orange.run.RunStatus.RUNNING && startedAt != null
+                && startedAt.plus(limit).isBefore(now);
     }
 
     /** Why orange gives up deciding with {@code run}, or null while it may still answer. */

@@ -441,8 +441,8 @@ public class PlanService implements AttentionResolver {
 
     /**
      * Whether {@code answer} to a {@code plan_approval} item approves the plan (and dispatches it):
-     * {@code approve}, {@code approved}, {@code yes} or {@code ok}, in any case, with trailing punctuation
-     * ({@code "Approve."}, {@code "ok!"}). Anything longer ({@code "approve but split task 3"}) is a
+     * {@code approve}, {@code approved}, {@code yes} or {@code ok}, in any case, with a trailing full stop or
+     * exclamation mark ({@code "Approve."}, {@code "ok!"}); never a question ({@code "approve?"}). Anything longer ({@code "approve but split task 3"}) is a
      * revision note.
      */
     public static boolean approves(String answer) {
@@ -461,10 +461,13 @@ public class PlanService implements AttentionResolver {
         return approves(answer) ? "approve" : answer.strip();
     }
 
-    /** {@code answer} stripped, lower-cased and without trailing punctuation, for comparing; never null. */
+    /**
+     * {@code answer} stripped, lower-cased and without trailing full stops and exclamation marks, for
+     * comparing; never null. A question mark stays: "approve?" asks, it does not approve.
+     */
     public static String normalized(String answer) {
         if (answer == null) return "";
-        return answer.strip().toLowerCase(Locale.ROOT).replaceAll("[\\p{Punct}\\s]+$", "");
+        return answer.strip().toLowerCase(Locale.ROOT).replaceAll("[.!\\s]+$", "");
     }
 
     /**

@@ -1,6 +1,7 @@
 package com.ai.orange.inbox;
 
 import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
+import static com.ai.orange.db.jooq.Tables.EVIDENCE_TRIALS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
 import static com.ai.orange.db.jooq.Tables.TASKS;
 import static com.ai.orange.run.RunTestSupport.runningTask;
@@ -10,6 +11,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.ai.orange.TestcontainersConfiguration;
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.evidence.EvidenceTrial;
 import com.ai.orange.evidence.EvidenceTrialRepository;
 import com.ai.orange.evidence.TrialFinished;
 import com.ai.orange.json.Json;
@@ -236,36 +238,66 @@ class InboxDecisionsIT {
         assertThat(items.findByKey("plan_approval:" + asks.id())).isPresent();
     }
 
-    /** A trial that never ends does not hold a plan for good: past the verify timeout plus the grace, it asks. */
+    /**
+     * A trial that never ends does not hold a plan for good: once its run has run longer than the verify
+     * timeout plus the grace, the plan asks. A run still queued (behind task verifies) never makes it ask.
+     */
     @Test
-    void aPlanThatWaitedTooLongForItsTrialAsks() throws Exception {
+    void aPlanAsksOnlyWhenItsTrialRunRanTooLong() throws Exception {
         Project p = project(false);
         Run trialRun = runs.queueDetached(RunKind.EVIDENCE_TRIAL, "verify", 50, JSONB.valueOf("{}"));
-        trials.insert(p.id(), repos.ofProject(p.id()).getFirst().id(), "0".repeat(40), List.of("sh test.sh"),
-                trialRun.id()).orElseThrow();
+        EvidenceTrial trial = trials.insert(p.id(), repos.ofProject(p.id()).getFirst().id(), "0".repeat(40),
+                List.of("sh test.sh"), trialRun.id()).orElseThrow();
         try {
             Plan plan = decidingPlan(p, InboxDecisions.WAITING_FOR_TRIAL, true);
+            backdatePlan(plan, 120);
 
+            // Queued for two hours, the plan waiting as long: queued is never too long.
+            dsl.update(RUNS).set(RUNS.QUEUED_AT, OffsetDateTime.now().minusHours(2)).where(RUNS.ID.eq(trialRun.id()))
+                    .execute();
             decisions.sweep();
-            assertThat(fresh(plan).status()).as("the trial is still pending").isEqualTo(Plan.DECIDING);
+            assertThat(fresh(plan).status()).as("the trial run is still queued").isEqualTo(Plan.DECIDING);
 
-            // Waiting since longer ago than the verify timeout (30m) plus decide-grace (5m); the trigger
-            // that touches updated_at is off for this one update.
-            tx.executeWithoutResult(s -> {
-                dsl.execute("SET LOCAL session_replication_role = replica");
-                var t = com.ai.orange.db.jooq.Tables.PLANS;
-                dsl.update(t).set(t.UPDATED_AT, OffsetDateTime.now().minusMinutes(36)).where(t.ID.eq(plan.id())).execute();
-            });
+            // Running, but within the verify timeout (30m) plus decide-grace (5m).
+            dsl.update(RUNS).set(RUNS.STATUS, RunStatus.RUNNING.dbValue())
+                    .set(RUNS.STARTED_AT, OffsetDateTime.now().minusMinutes(20)).where(RUNS.ID.eq(trialRun.id()))
+                    .execute();
+            decisions.sweep();
+            assertThat(fresh(plan).status()).as("within the limit").isEqualTo(Plan.DECIDING);
+
+            // Started longer ago than the limit.
+            dsl.update(RUNS).set(RUNS.STARTED_AT, OffsetDateTime.now().minusMinutes(36))
+                    .where(RUNS.ID.eq(trialRun.id())).execute();
             decisions.sweep();
 
-            Plan asked = fresh(plan);
-            assertThat(asked.status()).isEqualTo(Plan.ASKING);
+            assertThat(fresh(plan).status()).isEqualTo(Plan.ASKING);
             AttentionItem item = items.findByKey("plan_approval:" + plan.id()).orElseThrow();
             assertThat(item.body()).contains("orange waited too long for the evidence trial");
         } finally {
             dsl.update(RUNS).set(RUNS.STATUS, RunStatus.CANCELLED.dbValue()).set(RUNS.FINISHED_AT, OffsetDateTime.now())
                     .where(RUNS.ID.eq(trialRun.id())).execute();
+            dsl.deleteFrom(EVIDENCE_TRIALS).where(EVIDENCE_TRIALS.ID.eq(trial.id())).execute();
         }
+    }
+
+    @Test
+    void tooLongCountsOnlyARunningTrialRunFromItsStart() {
+        OffsetDateTime now = OffsetDateTime.now();
+        Duration limit = Duration.ofMinutes(35);
+        assertThat(InboxDecisions.tooLong(RunStatus.QUEUED, null, limit, now)).isFalse();
+        assertThat(InboxDecisions.tooLong(RunStatus.RUNNING, now.minusMinutes(34), limit, now)).isFalse();
+        assertThat(InboxDecisions.tooLong(RunStatus.RUNNING, now.minusMinutes(36), limit, now)).isTrue();
+        assertThat(InboxDecisions.tooLong(RunStatus.RUNNING, null, limit, now)).isFalse();
+    }
+
+    /** Backdates when the plan began to wait; the trigger that touches updated_at is off for this update. */
+    void backdatePlan(Plan plan, int minutes) {
+        tx.executeWithoutResult(s -> {
+            dsl.execute("SET LOCAL session_replication_role = replica");
+            var t = com.ai.orange.db.jooq.Tables.PLANS;
+            dsl.update(t).set(t.UPDATED_AT, OffsetDateTime.now().minusMinutes(minutes)).where(t.ID.eq(plan.id()))
+                    .execute();
+        });
     }
 
     /**

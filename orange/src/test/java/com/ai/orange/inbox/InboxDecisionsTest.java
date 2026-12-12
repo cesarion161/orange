@@ -88,6 +88,11 @@ class InboxDecisionsTest {
             assertThat(CriticalActions.forOrange(PLAN, d.answer(), false, true)).as(approve).isTrue();
             assertThat(InboxDecisions.judge(TASK, d, 0.8, false)).as("never a task's note").isEqualTo(FILE_WITH_ANSWER);
         }
+        for (String question : new String[] {"approved?", "approve?", "ok?", "yes?", "Approve?!"}) {
+            assertThat(PlanService.approves(question)).as(question).isFalse();
+            assertThat(PlanService.canonical(question)).as(question).isEqualTo(question);
+            assertThat(CriticalActions.forOrange(PLAN, question, false, true)).as(question).isFalse();
+        }
         String note = "approve but split task 3";
         assertThat(PlanService.approves(note)).isFalse();
         assertThat(PlanService.canonical("  " + note + " ")).isEqualTo(note);
