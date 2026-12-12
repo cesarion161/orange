@@ -241,6 +241,7 @@ public final class BriefFixtures {
         private int pausedProjects;
         private Integer promptsTotal;
         private final List<Item> elsewhere = new ArrayList<>();
+        private final List<BriefSnapshot.Decided> decided = new ArrayList<>();
         private Integer elsewhereTotal;
         private TaskFacts tasks = new TaskFacts(Map.of(), 0, List.of());
 
@@ -288,6 +289,11 @@ public final class BriefFixtures {
             return this;
         }
 
+        public SnapshotBuilder decided(BriefSnapshot.Decided d) {
+            this.decided.add(d);
+            return this;
+        }
+
         public SnapshotBuilder tasks(TaskFacts tasks) {
             this.tasks = tasks;
             return this;
@@ -297,7 +303,7 @@ public final class BriefFixtures {
             int prompts = projects.stream().mapToInt(ProjectFacts::prompts).sum();
             return new BriefSnapshot(at, since, zone, projects, otherProjects, proposedProjects, pausedProjects,
                     promptsTotal != null ? promptsTotal : prompts, elsewhere,
-                    elsewhereTotal != null ? elsewhereTotal : elsewhere.size(), tasks);
+                    elsewhereTotal != null ? elsewhereTotal : elsewhere.size(), tasks, decided);
         }
     }
 }

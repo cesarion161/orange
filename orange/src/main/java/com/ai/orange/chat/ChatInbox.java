@@ -87,7 +87,7 @@ public class ChatInbox {
     public void resolved(AttentionItem item) {
         if (item == null || !KINDS.contains(item.kind())) return;
         safely("close the chat of item " + item.id(), () -> chats.findByAttention(item.id()).ifPresent(chat -> {
-            String line = closing(item.resolvedBy(), item.resolution(), chat.id());
+            String line = closing(item.resolvedBy(), item.resolution(), item.rationale(), chat.id());
             if (line == null) chats.touch(chat.id());
             else chats.addMessage(chat.id(), ChatMessage.ORANGE, line, null, ChatMessage.COMPLETE);
         }));
@@ -160,8 +160,20 @@ public class ChatInbox {
      * steering tab and REST both record plain {@code user}, so they are named together.
      */
     static String closing(String resolvedBy, String resolution, UUID chatId) {
+        return closing(resolvedBy, resolution, null, chatId);
+    }
+
+    /**
+     * As above; an item orange decided itself ({@code resolved_by = orange}) with its answer and its
+     * reasons reads {@code orange decided: <answer>. Why: <rationale>} (inbox spec §7), so the user
+     * sees what was done and can undo it.
+     */
+    static String closing(String resolvedBy, String resolution, String rationale, UUID chatId) {
         String by = resolvedBy == null ? "" : resolvedBy.strip();
         if (by.equals(CHAT_PREFIX + chatId)) return null;
+        if ("orange".equals(by) && notBlank(resolution) && notBlank(rationale)) {
+            return "orange decided: " + resolution.strip() + ". Why: " + rationale.strip();
+        }
         String where;
         if (by.startsWith(CHAT_PREFIX)) where = "resolved from another chat";
         else if (by.equals("user")) where = "resolved from the terminal or REST";
@@ -176,6 +188,10 @@ public class ChatInbox {
         } catch (RuntimeException e) {
             log.warn("chat inbox: could not {}: {}", what, e.toString());
         }
+    }
+
+    private static boolean notBlank(String s) {
+        return s != null && !s.isBlank();
     }
 
     private static String firstNonBlank(String a, String b) {

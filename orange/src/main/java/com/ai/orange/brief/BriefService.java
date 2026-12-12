@@ -31,9 +31,11 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -60,6 +62,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class BriefService {
 
     private static final Logger log = LoggerFactory.getLogger(BriefService.class);
+    private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("EEE d MMM HH:mm", Locale.ENGLISH);
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH);
 
     static final String ROLE = "brief";
@@ -268,6 +271,7 @@ public class BriefService {
                         words.note(), words.runId(), pushable, RunTokens.newToken());
                 if (inserted.isEmpty()) return null;
                 if (words.content() != null) fileUrgent(inserted.get(), snapshot, words.content());
+                if (slotAt != null) supersedeUrgent(inserted.get(), snapshot, words.content(), at.getZone());
                 inbox.ifAvailable(i -> i.brief(inserted.get()));
                 return inserted.get();
             });
@@ -347,6 +351,27 @@ public class BriefService {
             String why = BriefSnapshot.one(urgent.why(), BriefContent.MAX_WHY);
             attention.raise(AttentionItem.BRIEF_URGENT, "brief:" + brief.id() + ":" + projectId, AttentionItem.NORMAL,
                     projectId, null, project.get().name() + ": " + title, why);
+        }
+    }
+
+    /**
+     * A scheduled brief ends the {@code brief_urgent} items before it (inbox spec §5.6): the new brief
+     * says whether the thing still stands. A project it flags again keeps its item, which is the one
+     * item per project the rule above allows.
+     */
+    private void supersedeUrgent(Brief brief, BriefSnapshot snapshot, BriefContent content, ZoneId zone) {
+        Set<UUID> flagged = new HashSet<>();
+        if (content != null) {
+            for (BriefContent.Urgent u : content.urgent()) {
+                snapshot.projects().stream().filter(p -> u.project().equals(p.name()))
+                        .findFirst().ifPresent(p -> flagged.add(uuid(p.id())));
+            }
+        }
+        String why = "superseded by the brief of " + WHEN.format(brief.slotAt().atZoneSameInstant(zone));
+        for (AttentionItem item : attentionItems.findUnresolved(Set.of(AttentionItem.BRIEF_URGENT))) {
+            if (item.dedupeKey() != null && item.dedupeKey().startsWith("brief:" + brief.id() + ":")) continue;
+            if (item.projectId() != null && flagged.contains(item.projectId())) continue;
+            attention.resolve(item.id(), why, "orange");
         }
     }
 

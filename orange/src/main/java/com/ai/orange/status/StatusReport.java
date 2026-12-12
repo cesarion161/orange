@@ -22,15 +22,17 @@ import java.util.Map;
  * @param unplaced        unfinished tasks of no project (the legacy base repo), stuck first, at most
  *                        {@link StatusService#MAX_TASKS}
  * @param unplacedByState all of them counted by status, before the lines are cut
+ * @param decided         what orange decided itself in the last day (inbox spec §7)
  */
 public record StatusReport(String at, Pause pause, List<ProjectStatus> projects, int openAttention,
                            int urgentAttention, int runningRuns, List<TaskLine> unplaced,
-                           Map<String, Integer> unplacedByState) {
+                           Map<String, Integer> unplacedByState, Decided decided) {
 
     private static final ObjectMapper SNAKE = Json.mapper().copy()
             .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
 
     public StatusReport {
+        if (decided == null) decided = new Decided(0, null);
         projects = projects == null ? List.of() : List.copyOf(projects);
         unplaced = unplaced == null ? List.of() : List.copyOf(unplaced);
         unplacedByState = unplacedByState == null ? Map.of()
@@ -40,8 +42,16 @@ public record StatusReport(String at, Pause pause, List<ProjectStatus> projects,
     /** A report whose tasks of no project are all in {@code unplaced}: counted from its lines. */
     public StatusReport(String at, Pause pause, List<ProjectStatus> projects, int openAttention, int urgentAttention,
                         int runningRuns, List<TaskLine> unplaced) {
-        this(at, pause, projects, openAttention, urgentAttention, runningRuns, unplaced, countLines(unplaced));
+        this(at, pause, projects, openAttention, urgentAttention, runningRuns, unplaced, countLines(unplaced), null);
     }
+
+    public StatusReport(String at, Pause pause, List<ProjectStatus> projects, int openAttention, int urgentAttention,
+                        int runningRuns, List<TaskLine> unplaced, Map<String, Integer> unplacedByState) {
+        this(at, pause, projects, openAttention, urgentAttention, runningRuns, unplaced, unplacedByState, null);
+    }
+
+    /** @param count how many items orange resolved itself since {@code since}; @param since a time in words */
+    public record Decided(int count, String since) {}
 
     private static Map<String, Integer> countLines(List<TaskLine> lines) {
         Map<String, Integer> counts = new LinkedHashMap<>();

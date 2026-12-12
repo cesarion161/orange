@@ -34,4 +34,12 @@ class ChatInboxTest {
                 "evidence_missing", "project_proposed", "repo_not_on_github", "brief_urgent");
         assertThat(ChatInbox.KINDS).noneMatch(k -> k.startsWith("session_"));
     }
+
+    @Test
+    void orangesDecisionNamesItsReason() {
+        assertThat(ChatInbox.closing("orange", "approve", "small and covered by tests", CHAT))
+                .isEqualTo("orange decided: approve. Why: small and covered by tests");
+        assertThat(ChatInbox.closing("orange", "stale: its task is gone", null, CHAT))
+                .isEqualTo("resolved by orange: stale: its task is gone");
+    }
 }

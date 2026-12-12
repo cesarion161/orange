@@ -49,6 +49,40 @@ class StatusTextTest {
     }
 
     @Test
+    void startContextSaysWhatOrangeDecided() {
+        StatusReport report = new StatusReport("2026-11-16T10:00Z", null, List.of(project("quiet", 0, 0, null)), 0, 0, 0,
+                List.of(), Map.of(), new StatusReport.Decided(3, "Sun 15 Nov 10:00"));
+
+        String context = StatusText.startContext(report);
+
+        assertThat(context).contains("orange decided 3 things since Sun 15 Nov 10:00; orange_attention status=resolved lists them");
+        assertThat(context.lines().toList().getLast()).isEqualTo(
+                "Ask \"what's the status\" or hand over work: \"build X in <project>\".");
+    }
+
+    @Test
+    void theDecidedLineTakesTheHintsPlaceWhenTheLinesRunOut() {
+        List<ProjectStatus> many = new ArrayList<>();
+        for (int i = 0; i < 15; i++) many.add(project("project-" + i, 2, 1, behind("beta " + i)));
+        StatusReport report = new StatusReport("2026-11-16T10:00Z", null, many, 15, 3, 30, List.of(), Map.of(),
+                new StatusReport.Decided(1, "Sun 15 Nov 10:00"));
+
+        List<String> lines = StatusText.startContext(report).lines().toList();
+
+        assertThat(lines).hasSizeLessThanOrEqualTo(8);
+        assertThat(lines.getLast()).startsWith("orange decided 1 thing since");
+        assertThat(String.join("\n", lines)).doesNotContain("Ask \"what's the status\"");
+    }
+
+    @Test
+    void noDecisionsNoLine() {
+        StatusReport report = new StatusReport("2026-11-16T10:00Z", null, List.of(project("quiet", 0, 0, null)), 0, 0, 0,
+                List.of());
+
+        assertThat(StatusText.startContext(report)).doesNotContain("orange decided");
+    }
+
+    @Test
     void startContextSaysNothingWaitsWhenNothingDoes() {
         StatusReport report = new StatusReport("2026-11-16T10:00Z", null, List.of(project("quiet", 0, 0, null)), 0, 0, 0,
                 List.of());

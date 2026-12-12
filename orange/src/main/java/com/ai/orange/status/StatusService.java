@@ -49,6 +49,8 @@ public class StatusService {
     /** At most this many task lines per project, and of tasks of no project. */
     public static final int MAX_TASKS = 10;
     private static final int MAX_TEXT = 160;
+    private static final java.time.format.DateTimeFormatter SINCE =
+            java.time.format.DateTimeFormatter.ofPattern("EEE d MMM HH:mm", java.util.Locale.ENGLISH);
 
     /** Unfinished statuses, in the order they are shown: what wants a person first. */
     static final List<TaskStatus> UNFINISHED = List.of(TaskStatus.NEEDS_HUMAN, TaskStatus.RUNNING,
@@ -162,7 +164,16 @@ public class StatusService {
                 .thenComparing(ProjectStatus::name, String.CASE_INSENSITIVE_ORDER));
 
         return new StatusReport(at.toString(), paused, projects, open[0], urgent[0], runningRuns,
-                lines(unplaced, t -> Optional.empty()), counts(unplaced));
+                lines(unplaced, t -> Optional.empty()), counts(unplaced), decided(now));
+    }
+
+    /** Items orange resolved itself in the last day, and since when that counts. */
+    private StatusReport.Decided decided(ZonedDateTime now) {
+        ZonedDateTime since = now.minusDays(1);
+        int n = dsl.fetchCount(ATTENTION_ITEMS, ATTENTION_ITEMS.STATUS.eq(AttentionItem.RESOLVED)
+                .and(ATTENTION_ITEMS.RESOLVED_BY.eq("orange"))
+                .and(ATTENTION_ITEMS.RESOLVED_AT.ge(since.toOffsetDateTime())));
+        return new StatusReport.Decided(n, SINCE.format(since));
     }
 
     /** What wants the user first, then what is in flight, then the quiet ones. */

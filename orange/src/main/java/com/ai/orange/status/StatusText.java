@@ -40,7 +40,13 @@ public final class StatusText {
         if (r.projects().isEmpty()) {
             body.addFirst("No active project yet: say \"start a project <name> on <owner/name>\".");
         }
-        List<String> tail = List.of(waitingLine(r), HINT);
+        List<String> tail = new ArrayList<>(List.of(waitingLine(r), HINT));
+        // What orange decided is news, and it takes the hint's place when the lines run out.
+        String decided = decidedLine(r);
+        if (decided != null) {
+            if (head.size() + body.size() + tail.size() < MAX_CONTEXT_LINES) tail.add(tail.size() - 1, decided);
+            else tail.set(tail.size() - 1, decided);
+        }
 
         int room = MAX_CONTEXT_LINES - head.size() - tail.size();
         if (body.size() > room) {
@@ -53,6 +59,14 @@ public final class StatusText {
         lines.addAll(body);
         lines.addAll(tail);
         return String.join("\n", lines);
+    }
+
+    /** {@code orange decided 3 things since Sat 12 Dec 09:00; orange_attention status=resolved lists them}; null for none. */
+    static String decidedLine(StatusReport r) {
+        int n = r.decided().count();
+        if (n <= 0) return null;
+        return "orange decided " + n + (n == 1 ? " thing" : " things") + " since " + one(r.decided().since())
+                + "; orange_attention status=resolved lists them";
     }
 
     /** Everything in the report, for {@code orange_status}. */

@@ -144,6 +144,36 @@ class BriefSnapshotIT {
     // ─────────────────────────── projects ───────────────────────────
 
     @Test
+    void listsOrangesDecisions() {
+        active("alpha");
+        AttentionItem mine = attention.raise(AttentionItem.PLAN_APPROVAL, "decided-" + sid(), AttentionItem.URGENT,
+                null, null, "Plan\nof alpha", "body", "approve");
+        attention.resolve(mine.id(), "approve", "orange", "small plan");
+        AttentionItem theirs = attention.raise(AttentionItem.PLAN_APPROVAL, "decided-" + sid(), AttentionItem.URGENT,
+                null, null, "Another", "body", "approve");
+        attention.resolve(theirs.id(), "approve", "user");
+        AttentionItem old = attention.raise(AttentionItem.TASK_NEEDS_HUMAN, "decided-" + sid(), AttentionItem.URGENT,
+                null, null, "Old", "body", null);
+        attention.resolve(old.id(), "retry", "orange", "first failure");
+        dsl.update(ATTENTION_ITEMS).set(ATTENTION_ITEMS.RESOLVED_AT, since.minusHours(2))
+                .where(ATTENTION_ITEMS.ID.eq(old.id())).execute();
+        AttentionItem urgent = attention.raise(AttentionItem.BRIEF_URGENT, "decided-" + sid(), AttentionItem.NORMAL,
+                null, null, "Urgent", "body", null);
+        attention.resolve(urgent.id(), "superseded by the brief", "orange");
+
+        List<BriefSnapshot.Decided> decided = read().decided();
+
+        assertThat(decided).singleElement().satisfies(d -> {
+            assertThat(d.kind()).isEqualTo(AttentionItem.PLAN_APPROVAL);
+            assertThat(d.title()).isEqualTo("Plan of alpha");
+            assertThat(d.answer()).isEqualTo("approve");
+            assertThat(d.rationale()).isEqualTo("small plan");
+            assertThat(d.at()).isNotBlank();
+        });
+        assertThat(BriefSnapshot.parse(read().toJsonb()).decided()).hasSize(1);
+    }
+
+    @Test
     void anEmptyDatabaseGivesAnEmptySnapshot() {
         BriefSnapshot s = read();
 

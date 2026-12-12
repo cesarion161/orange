@@ -50,6 +50,25 @@ class BriefTextTest {
     }
 
     @Test
+    void decidedBlockIsPrintedByRule() {
+        BriefSnapshot s = snapshot(project("blog"))
+                .decided(new BriefSnapshot.Decided("plan_approval", "Plan: retry\nwith backoff", "approve",
+                        "two small tasks, evidence in force", "2026-11-10T08:00:00Z"))
+                .decided(new BriefSnapshot.Decided("task_needs_human", "Stuck", "moved to the brief", null,
+                        "2026-11-10T08:30:00Z")).build();
+
+        String text = BriefText.text(brief(s, null, null));
+
+        assertThat(text).contains("Decided by orange\n- ").contains("plan_approval: Plan: retry with backoff"
+                + " \u2192 approve. Why: two small tasks, evidence in force\n- ")
+                .contains("task_needs_human: Stuck \u2192 moved to the brief\n");
+        assertThat(text.indexOf("Decided by orange")).isLessThan(text.indexOf("Waiting on you"));
+        assertThat(BriefText.html(brief(s, null, null))).contains("<h2>Decided by orange</h2>")
+                .contains("approve. Why: two small tasks");
+        assertThat(BriefText.text(brief(snapshot(project("blog")).build(), null, null))).doesNotContain("Decided by orange");
+    }
+
+    @Test
     void theRuleLineIsBuiltFromTheCounts() {
         assertThat(BriefText.ruleLine(project("p").build())).isEqualTo("nothing moved");
         assertThat(BriefText.ruleLine(project("p").session(session(BriefSnapshot.STOPPED, null, null)).build()))

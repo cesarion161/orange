@@ -316,6 +316,17 @@ class ChatInboxIT {
     }
 
     @Test
+    void orangesDecisionPostsWhy() {
+        AttentionItem item = raise(AttentionItem.PLAN_APPROVAL, AttentionItem.URGENT, "Plan " + tag);
+        Chat chat = chats.findByAttention(item.id()).orElseThrow();
+
+        attention.resolve(item.id(), "approve", "orange", "two small tasks with evidence in force");
+
+        assertThat(chats.messages(chat.id())).last().satisfies(m -> assertThat(m.body())
+                .isEqualTo("orange decided: approve. Why: two small tasks with evidence in force"));
+    }
+
+    @Test
     void raisedUrgencyPostsALine() {
         AttentionItem item = raise(AttentionItem.TASK_NEEDS_HUMAN, AttentionItem.NORMAL, "Stuck " + tag);
         Chat chat = chats.findByAttention(item.id()).orElseThrow();
