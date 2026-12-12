@@ -206,7 +206,7 @@ Its shape is the judge's: no tools but its MCP tool, an empty directory, facts f
   - the trial puts `sh test.sh` in force on orange-sandbox (already in force: skipped) and fails on orange-ai (Docker needed: filed with the reason, until R5);
   - the old idle and stale session items are gone.
 
-## 10. Decisions for the user
+## 10. Decisions for the user (answered 2026-12-12: yes to D1, D2 and D3)
 - **D1, orange's own evidence.** May orange put the commands it detected in force itself, once they pass on the base in a container? Recommended: yes. The commands come from orange's fixed table, not from the repo or a model, and the trial proves them. The planner's proposed commands stay a tap.
 - **D2, proposed projects.** Should every repo with a GitHub remote that the user works in become an active project without asking? Recommended: yes, with archiving as a tap from a chat. The alternative is one item per new repo, as today.
 - **D3, idle notes.** Should "finished and is idle" stop being an inbox item and become a line in the brief? Recommended: yes. Pushes for questions and permission prompts stay.
