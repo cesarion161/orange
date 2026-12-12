@@ -38,6 +38,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -89,6 +90,11 @@ public class PlanService implements AttentionResolver {
     private final ObjectProvider<EvidenceTrials> trials;
     private final ObjectProvider<InboxDecisions> decisions;
     private final TransactionTemplate tx;
+    /**
+     * A transaction of its own: a trial's end is published from the afterCommit of the trial's
+     * transaction, where a joined transaction would leave a half-done dispatch to be committed anyway.
+     */
+    private final TransactionTemplate ownTx;
 
     /** Plans this instance is planning right now: never failed as leftovers of a restart. */
     private final Set<UUID> inFlight = ConcurrentHashMap.newKeySet();
@@ -112,6 +118,8 @@ public class PlanService implements AttentionResolver {
         this.attention = attention;
         this.pause = pause;
         this.tx = new TransactionTemplate(txManager);
+        this.ownTx = new TransactionTemplate(txManager);
+        this.ownTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     /**
@@ -325,7 +333,10 @@ public class PlanService implements AttentionResolver {
         return Boolean.TRUE.equals(moved);
     }
 
-    /** A project's trial ended: every plan of it that waited decides again. */
+    /**
+     * A project's trial ended: every plan of it that waited decides again, each in a transaction of its
+     * own (this runs in the afterCommit of the trial's), so a failure rolls that plan back whole.
+     */
     @EventListener
     void onTrialFinished(TrialFinished event) {
         for (Plan p : plans.findByStatus(List.of(Plan.DECIDING))) {
@@ -333,7 +344,7 @@ public class PlanService implements AttentionResolver {
                 continue;
             }
             try {
-                redecide(p.id());
+                ownTx.execute(s -> redecide(p.id()));
             } catch (RuntimeException e) {
                 log.warn("plan {}: could not decide again after the evidence trial: {}", p.id(), e.toString());
             }
@@ -480,6 +491,11 @@ public class PlanService implements AttentionResolver {
     private void approve(Plan plan, SpaceService.Author approver) {
         PlanJson pj = parse(plan.plan());
         if (!pj.evidence().isEmpty() && !evidenceInForce(plan.projectId())) {
+            if (SpaceItem.ORANGE.equals(approver.kind())) {
+                // Only the user puts a planner's proposed commands in force (inbox spec §12.3, §12.4).
+                throw new IllegalStateException("orange does not approve a plan whose proposed tests would go in "
+                        + "force; that is the user's to do");
+            }
             // The user's approval is the user putting these commands in force (builder's call 12).
             space.setConvention(plan.projectId(), null, WorkConventions.EVIDENCE,
                     Json.mapper().valueToTree(pj.evidence()), approver);

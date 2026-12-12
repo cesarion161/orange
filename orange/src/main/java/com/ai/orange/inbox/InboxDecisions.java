@@ -222,14 +222,25 @@ public class InboxDecisions {
         Act act = judge(Subject.PLAN, d, threshold, critical);
         if (act == Act.ACT) {
             try {
-                Boolean acted = tx.execute(s -> {
+                String acted = tx.execute(s -> {
                     Optional<AttentionItem> item = planService.askDeciding(planId, d.answer(), null);
-                    if (item.isEmpty()) return false;
+                    if (item.isEmpty()) return "moved";
+                    // Again under the plan's lock: evidence dropped since the check makes the approve critical.
+                    Plan locked = plans.findById(planId).orElseThrow();
+                    if (CriticalActions.forOrange(Subject.PLAN, d.answer(),
+                            planService.evidenceInForce(locked.projectId()), planService.carriesEvidence(locked))) {
+                        s.setRollbackOnly();
+                        return "critical";
+                    }
                     attention.resolve(item.get().id(), d.answer().strip(), ORANGE, rationale(d));
-                    return true;
+                    return "acted";
                 });
-                if (Boolean.TRUE.equals(acted)) log.info("plan {}: orange answered \"{}\" itself", planId, d.answer());
-                return;
+                if (!"critical".equals(acted)) {
+                    if ("acted".equals(acted)) log.info("plan {}: orange answered \"{}\" itself", planId, d.answer());
+                    return;
+                }
+                critical = true;
+                act = Act.FILE_WITH_ANSWER;
             } catch (RuntimeException e) {
                 // Rolled back (a revision while the scheduler is paused, say): the plan is still deciding.
                 log.warn("plan {}: orange could not act on its answer; asking instead: {}", planId, e.toString());

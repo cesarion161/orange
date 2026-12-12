@@ -13,10 +13,14 @@ import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.evidence.TrialFinished;
 import com.ai.orange.json.Json;
 import com.ai.orange.planner.Plan;
+import com.ai.orange.planner.PlanGraphService;
 import com.ai.orange.planner.PlanRepository;
 import com.ai.orange.planner.PlanService;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectService;
+import com.ai.orange.project.SpaceItem;
+import com.ai.orange.project.SpaceRepository;
+import com.ai.orange.attention.AttentionService;
 import com.ai.orange.project.SpaceService;
 import com.ai.orange.repo.FakeGithub;
 import com.ai.orange.repo.RepoKey;
@@ -51,6 +55,10 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * orange decides its own inbox (inbox spec §5.1, §5.3, §5.6, §6, §12.1): a plan whose planner asks first
@@ -91,6 +99,10 @@ class InboxDecisionsIT {
     @Autowired SchedulerPause pause;
     @Autowired ApplicationEventPublisher publisher;
     @Autowired DSLContext dsl;
+    @Autowired TransactionTemplate tx;
+    @MockitoSpyBean PlanGraphService graph;
+    @Autowired SpaceRepository spaceItems;
+    @Autowired AttentionService attention;
 
     @BeforeEach
     void clean() {
@@ -214,6 +226,92 @@ class InboxDecisionsIT {
         assertThat(asked.status()).isEqualTo(Plan.ASKING);
         assertThat(asked.reason()).isEqualTo("no tests in force yet");
         assertThat(items.findByKey("plan_approval:" + asks.id())).isPresent();
+    }
+
+    /**
+     * The real trial publishes its end from the afterCommit of its own transaction. The plan it wakes
+     * decides in a transaction of its own: an ingest that fails half-way leaves no task behind and the
+     * plan still waiting, never half-dispatched.
+     */
+    @Test
+    void aTrialsEndDecidesInATransactionOfItsOwn() throws Exception {
+        Project p = project(false);
+        Plan plan = plans.insert(p.id(), "Build it.", null, null, null);
+        plans.finishPlanning(plan.id(), Plan.DECIDING, null, InboxDecisions.WAITING_FOR_TRIAL,
+                JSONB.valueOf("{\"tasks\":[{\"key\":\"a\",\"title\":\"Build it\"},{\"key\":\"b\",\"title\":"
+                        + "\"Test it\"}],\"edges\":[],\"ask_first\":false}"), null, null, null, null);
+        space.setConvention(p.id(), null, "evidence", Json.mapper().readTree("[\"sh test.sh\"]"),
+                SpaceService.Author.ORANGE);
+        // The ingest writes its tasks, then fails.
+        org.mockito.Mockito.doAnswer(inv -> {
+            inv.callRealMethod();
+            throw new IllegalStateException("boom after the inserts");
+        }).when(graph).ingest(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq(plan.id()),
+                org.mockito.ArgumentMatchers.any());
+        tx.executeWithoutResult(s -> TransactionSynchronizationManager.registerSynchronization(
+                new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        publisher.publishEvent(new TrialFinished(p.id(), true));
+                    }
+                }));
+        org.mockito.Mockito.reset(graph);
+
+        assertThat(dsl.fetchCount(TASKS, TASKS.PLAN_ID.eq(plan.id()))).as("no half-dispatched plan").isZero();
+        assertThat(fresh(plan).status()).isEqualTo(Plan.DECIDING);
+
+        // Without the failure the same path dispatches, and it sticks.
+        tx.executeWithoutResult(s -> TransactionSynchronizationManager.registerSynchronization(
+                new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        publisher.publishEvent(new TrialFinished(p.id(), true));
+                    }
+                }));
+        assertThat(fresh(plan).status()).isEqualTo(Plan.DISPATCHED);
+        assertThat(dsl.fetchCount(TASKS, TASKS.PLAN_ID.eq(plan.id()))).isEqualTo(2);
+    }
+
+    /**
+     * orange never puts a planner's proposed commands in force: with none in force when it would act
+     * (the user dropped them after the plan went to orange), its approve is filed for the user instead.
+     */
+    @Test
+    void evidenceDroppedBeforeOrangeActsPutsNothingInForce() throws Exception {
+        Project p = project(true);
+        Plan deciding = settled(planService.start(p.name(), "Build it. [[fake:plan-ask]] [[fake:plan-evidence]]",
+                null));
+        assertThat(deciding.status()).isEqualTo(Plan.DECIDING);
+        space.drop(spaceItems.activeConvention(p.id(), null, "evidence").orElseThrow().id());
+
+        runDecide();
+
+        assertThat(fresh(deciding).status()).isEqualTo(Plan.ASKING);
+        assertThat(spaceItems.activeConvention(p.id(), null, "evidence")).isEmpty();
+        assertThat(dsl.fetchCount(TASKS, TASKS.PLAN_ID.eq(deciding.id()))).isZero();
+        AttentionItem item = items.findByKey("plan_approval:" + deciding.id()).orElseThrow();
+        assertThat(item.status()).isEqualTo(AttentionItem.OPEN);
+        assertThat(item.proposedAnswer()).isEqualTo("approve");
+    }
+
+    /** The last guard: an approve resolved as orange never puts proposed commands in force, whoever calls it. */
+    @Test
+    void orangesApproveNeverPutsProposedEvidenceInForce() throws Exception {
+        Project p = project(false);
+        Plan plan = plans.insert(p.id(), "Build it.", null, null, null);
+        plans.finishPlanning(plan.id(), Plan.DECIDING, true, "the planner asks first",
+                JSONB.valueOf("{\"tasks\":[{\"key\":\"a\",\"title\":\"Build it\"}],\"edges\":[],"
+                        + "\"ask_first\":true,\"evidence\":[\"sh test.sh\"]}"), null, null, null, null);
+        AttentionItem item = planService.askDeciding(plan.id(), null, null).orElseThrow();
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> attention.resolve(item.id(), "approve", InboxDecisions.ORANGE, "fits"))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(spaceItems.activeConvention(p.id(), null, "evidence")).isEmpty();
+        assertThat(fresh(plan).status()).isEqualTo(Plan.ASKING);
+        assertThat(items.findById(item.id()).orElseThrow().status()).isEqualTo(AttentionItem.OPEN);
     }
 
     @Test
