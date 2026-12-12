@@ -25,61 +25,69 @@ class PlanApprovalTest {
         return plan(false, null, tasks.toArray(PlanJson.PlanTask[]::new));
     }
 
+    private static final PlanApproval.Evidence IN = PlanApproval.Evidence.IN_FORCE;
+
+    private static Decision d(String convention, PlanApproval.Evidence e, PlanJson p) {
+        return PlanApproval.decide(convention, e, p);
+    }
+
     @Test
-    void noEvidenceAlwaysAsksEvenUnderNever() {
-        assertThat(PlanApproval.decide("never", false, safe(1), 6))
-                .isEqualTo(new Decision(true, "no tests in force yet"));
-        assertThat(PlanApproval.decide("auto", false, safe(1), 6).ask()).isTrue();
+    void noEvidenceAndPlannerCommandsAsks() {
+        PlanJson p = new PlanJson(List.of(task("a", false, null)), List.of(), null, null, false, null, null,
+                List.of("./gradlew test"));
+        assertThat(d("never", PlanApproval.Evidence.NONE, p))
+                .isEqualTo(new Decision(PlanApproval.Outcome.ASK, "approving puts its proposed tests in force"));
+    }
+
+    @Test
+    void noEvidenceAndNoCommandsAsks() {
+        assertThat(d("auto", PlanApproval.Evidence.NONE, safe(1)))
+                .isEqualTo(new Decision(PlanApproval.Outcome.ASK, "no tests in force yet"));
+    }
+
+    @Test
+    void trialPendingWaits() {
+        assertThat(d("auto", PlanApproval.Evidence.TRIAL_PENDING, safe(1)).outcome())
+                .isEqualTo(PlanApproval.Outcome.WAIT_TRIAL);
     }
 
     @Test
     void alwaysAsks() {
-        assertThat(PlanApproval.decide("always", true, safe(1), 6))
-                .isEqualTo(new Decision(true, "plan-approval is always"));
+        assertThat(d("always", IN, safe(1)))
+                .isEqualTo(new Decision(PlanApproval.Outcome.ASK, "plan-approval is always"));
     }
 
     @Test
-    void neverDispatchesARiskyPlan() {
+    void neverDispatches() {
         PlanJson risky = plan(true, "big change", task("a", true, "touches the migrations"));
-        assertThat(PlanApproval.decide("never", true, risky, 6)).isEqualTo(new Decision(false, null));
+        assertThat(d("never", IN, risky).outcome()).isEqualTo(PlanApproval.Outcome.DISPATCH);
     }
 
     @Test
-    void plannerAskFirstCarriesItsReason() {
-        assertThat(PlanApproval.decide("auto", true, plan(true, "the request is ambiguous", task("a", null, null)), 6))
-                .isEqualTo(new Decision(true, "the request is ambiguous"));
-        assertThat(PlanApproval.decide("auto", true, plan(true, "  ", task("a", null, null)), 6))
-                .isEqualTo(new Decision(true, "the planner asks first"));
+    void askFirstGoesToADecision() {
+        assertThat(d("auto", IN, plan(true, "the request is ambiguous", task("a", null, null))))
+                .isEqualTo(new Decision(PlanApproval.Outcome.DECIDE, "the request is ambiguous"));
+        assertThat(d("auto", IN, plan(true, "  ", task("a", null, null))))
+                .isEqualTo(new Decision(PlanApproval.Outcome.DECIDE, "the planner asks first"));
     }
 
     @Test
-    void aLargePlanAsks() {
-        assertThat(PlanApproval.decide("auto", true, safe(7), 6))
-                .isEqualTo(new Decision(true, "7 tasks (more than 6)"));
-        assertThat(PlanApproval.decide("auto", true, safe(6), 6).ask()).isFalse();
+    void riskyDispatches() {
+        PlanJson risky = plan(false, null, task("a", false, null), task("b", true, "touches the migrations"));
+        assertThat(d("auto", IN, risky).outcome()).isEqualTo(PlanApproval.Outcome.DISPATCH);
     }
 
     @Test
-    void aRiskyTaskAsksWithItsReason() {
-        PlanJson risky = plan(false, null, task("a", false, null), task("b", true, "touches the migrations"),
-                task("c", true, "deletes data"));
-        assertThat(PlanApproval.decide("auto", true, risky, 6))
-                .isEqualTo(new Decision(true, "Task b is risky: touches the migrations"));
-        assertThat(PlanApproval.decide("auto", true, plan(false, null, task("a", true, null)), 6))
-                .isEqualTo(new Decision(true, "Task a is risky: flagged by the planner"));
+    void largeDispatches() {
+        assertThat(d("auto", IN, safe(12)).outcome()).isEqualTo(PlanApproval.Outcome.DISPATCH);
     }
 
     @Test
-    void aSmallSafePlanDispatches() {
-        assertThat(PlanApproval.decide("auto", true, safe(3), 6)).isEqualTo(new Decision(false, null));
-        assertThat(PlanApproval.decide(null, true, safe(1), 6)).isEqualTo(new Decision(false, null));
-    }
-
-    @Test
-    void anUnknownConventionIsAuto() {
-        assertThat(PlanApproval.decide("sometimes", true, safe(1), 6)).isEqualTo(new Decision(false, null));
-        assertThat(PlanApproval.decide("sometimes", true, safe(7), 6).ask()).isTrue();
-        assertThat(PlanApproval.decide(" ALWAYS ", true, safe(1), 6).ask()).isTrue();
+    void blankConventionIsAuto() {
+        assertThat(d(null, IN, safe(1)).outcome()).isEqualTo(PlanApproval.Outcome.DISPATCH);
+        assertThat(d("  ", IN, safe(1)).outcome()).isEqualTo(PlanApproval.Outcome.DISPATCH);
+        assertThat(d("sometimes", IN, safe(1)).outcome()).isEqualTo(PlanApproval.Outcome.DISPATCH);
+        assertThat(d(" ALWAYS ", IN, safe(1)).ask()).isTrue();
     }
 
     @Test

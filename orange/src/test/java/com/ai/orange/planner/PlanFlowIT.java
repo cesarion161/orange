@@ -135,36 +135,21 @@ class PlanFlowIT {
     }
 
     @Test
-    void aRiskyPlanAsksFirstAndApproveDispatches() throws Exception {
+    void aRiskyPlanDispatchesOnItsOwn() throws Exception {
         Project p = project(true);
 
-        Plan asking = settled(service.start(p.name(), "Build a TODO app. [[fake:plan-risky]]", null));
+        Plan done = settled(service.start(p.name(), "Build a TODO app. [[fake:plan-risky]]", null));
 
-        assertThat(asking.status()).isEqualTo(Plan.ASKING);
-        assertThat(asking.askFirst()).isTrue();
-        assertThat(asking.reason()).isEqualTo("Build auth module is risky: touches the migrations");
-        assertThat(tasksOf(asking)).isEmpty();
-        AttentionItem item = approvalItem(asking);
-        assertThat(asking.attentionId()).isEqualTo(item.id());
-        assertThat(item.urgency()).isEqualTo(AttentionItem.URGENT);
-        assertThat(item.kind()).isEqualTo(AttentionItem.PLAN_APPROVAL);
-        assertThat(item.projectId()).isEqualTo(p.id());
-        assertThat(item.title()).isEqualTo("Approve the plan for " + p.name()
-                + "? Build auth module is risky: touches the migrations");
-        assertThat(item.body()).contains("Build auth module (risky: touches the migrations)");
-        assertThat(item.proposedAnswer()).isEqualTo("approve");
-
-        attention.resolve(item.id(), "approve", "user");
-
-        assertThat(fresh(asking).status()).isEqualTo(Plan.DISPATCHED);
-        assertThat(tasksOf(asking)).hasSize(3);
-        assertThat(attentionItems.findById(item.id()).orElseThrow().status()).isEqualTo(AttentionItem.RESOLVED);
+        assertThat(done.status()).isEqualTo(Plan.DISPATCHED);
+        assertThat(done.askFirst()).isFalse();
+        assertThat(tasksOf(done)).hasSize(3);
+        assertThat(done.attentionId()).isNull();
     }
 
     @Test
     void approvingTwiceDispatchesOnce() throws Exception {
         Project p = project(true);
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-risky]]", null));
+        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
         AttentionItem item = approvalItem(asking);
 
         attention.resolve(item.id(), "approve", "user");
@@ -206,7 +191,7 @@ class PlanFlowIT {
     @Test
     void aNoteRevisesThePlan() throws Exception {
         Project p = project(true);
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-risky]]", null));
+        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
 
         // The note reaches the planner's prompt: its marker makes the revised plan ask for its own reason.
         String note = "keep auth out of it [[fake:plan-ask]]";
@@ -249,7 +234,7 @@ class PlanFlowIT {
     @Test
     void approvingKeepsTheEvidenceTheProjectAlreadyHas() throws Exception {
         Project p = project(true);
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-risky]] [[fake:plan-evidence]]", null));
+        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]] [[fake:plan-evidence]]", null));
         UUID before = spaceItems.activeConvention(p.id(), null, "evidence").orElseThrow().id();
 
         attention.resolve(approvalItem(asking).id(), "approve", "user");
@@ -411,7 +396,7 @@ class PlanFlowIT {
         assertThat(runFile(done, "fake-prompt.txt")).contains(first.key() + " is checked out read-only at repo/")
                 .contains("Tasks go to " + first.key());
 
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-risky]]", null));
+        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
         attention.resolve(approvalItem(asking).id(), "approve", "user");
 
         assertThat(fresh(asking).status()).isEqualTo(Plan.DISPATCHED);
@@ -421,7 +406,7 @@ class PlanFlowIT {
     @Test
     void aSecondRevisionCarriesBothNotesAndThePlanItRevises() throws Exception {
         Project p = project(true);
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-risky]]", null));
+        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
 
         attention.resolve(approvalItem(asking).id(), "note one: keep auth small [[fake:plan-ask]]", "user");
         Plan first = settled(plans.findRecent(p.id(), 10).getFirst());

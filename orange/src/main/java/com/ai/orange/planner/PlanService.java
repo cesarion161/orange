@@ -205,8 +205,14 @@ public class PlanService implements AttentionResolver {
         String convention = conventions.resolve(PLAN_APPROVAL, plan.projectId(), null)
                 .map(v -> v.asText(PlanApproval.AUTO)).orElse(PlanApproval.AUTO);
         boolean evidenceInForce = evidenceInForce(plan.projectId());
-        PlanApproval.Decision decision = PlanApproval.decide(convention, evidenceInForce, pj, props.askAboveTasks());
-        if (!decision.ask()) {
+        PlanApproval.Decision decision = PlanApproval.decide(convention,
+                evidenceInForce ? PlanApproval.Evidence.IN_FORCE : PlanApproval.Evidence.NONE, pj);
+        // Until the decision run exists (a later task), a plan that is to be decided or to wait asks the user.
+        boolean dispatch = decision.outcome() == PlanApproval.Outcome.DISPATCH;
+        if (decision.outcome() == PlanApproval.Outcome.WAIT_TRIAL) {
+            decision = PlanApproval.Decision.ask("tests are being tried");
+        }
+        if (dispatch) {
             plans.finishPlanning(planId, Plan.PLANNING, false, null, json, architecture, null, result.runId(), milestone);
             int n = graph.ingest(pj, plan.projectId().toString(), repoOf(plan.projectId(), pj), planId, milestone).size();
             plans.move(planId, Plan.PLANNING, Plan.DISPATCHED);

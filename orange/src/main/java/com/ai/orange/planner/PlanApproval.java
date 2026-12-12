@@ -18,39 +18,46 @@ public final class PlanApproval {
     private PlanApproval() {
     }
 
-    /**
-     * @param ask    whether to hold the plan for the user's answer
-     * @param reason one line for the user; never null when {@code ask}
-     */
-    public record Decision(boolean ask, String reason) {
+    /** What orange does with a plan; {@code DECIDE} and {@code WAIT_TRIAL} are not the user's to answer. */
+    public enum Outcome { DISPATCH, ASK, DECIDE, WAIT_TRIAL }
 
-        static final Decision DISPATCH = new Decision(false, null);
+    /** Whether the project's tests are in force, being tried, or missing. */
+    public enum Evidence { IN_FORCE, TRIAL_PENDING, NONE }
+
+    /**
+     * @param outcome what to do with the plan
+     * @param reason  one line; never null for {@code ASK} and {@code DECIDE}
+     */
+    public record Decision(Outcome outcome, String reason) {
+
+        static final Decision DISPATCH = new Decision(Outcome.DISPATCH, null);
 
         static Decision ask(String reason) {
-            return new Decision(true, reason);
+            return new Decision(Outcome.ASK, reason);
+        }
+
+        public boolean ask() {
+            return outcome == Outcome.ASK;
         }
     }
 
     /**
-     * The first rule that matches wins: no evidence in force asks; {@code always} asks; {@code never}
-     * dispatches; otherwise (auto, blank or unknown) the planner's {@code ask_first}, a plan larger than
-     * {@code askAboveTasks} and a risky task each ask, and anything else dispatches.
+     * The first rule that matches wins: no evidence in force asks (approving puts the planner's proposed
+     * commands in force); a trial of proposed commands still running waits; {@code always} asks;
+     * {@code never} dispatches; otherwise (auto, blank or unknown) the planner's {@code ask_first} goes to a
+     * decision run and anything else dispatches. Size and risk no longer hold a plan back.
      */
-    public static Decision decide(String convention, boolean evidenceInForce, PlanJson plan, int askAboveTasks) {
-        if (!evidenceInForce) return Decision.ask("no tests in force yet");
+    public static Decision decide(String convention, Evidence evidence, PlanJson plan) {
+        if (evidence == Evidence.NONE) {
+            boolean proposed = plan.evidence() != null && !plan.evidence().isEmpty();
+            return Decision.ask(proposed ? "approving puts its proposed tests in force" : "no tests in force yet");
+        }
+        if (evidence == Evidence.TRIAL_PENDING) return new Decision(Outcome.WAIT_TRIAL, null);
         String c = convention == null ? AUTO : convention.strip().toLowerCase(Locale.ROOT);
         if (ALWAYS.equals(c)) return Decision.ask("plan-approval is always");
         if (NEVER.equals(c)) return Decision.DISPATCH;
-        if (plan.askFirst()) return Decision.ask(blank(plan.reason()) ? "the planner asks first" : line(plan.reason()));
-        int n = plan.tasks() == null ? 0 : plan.tasks().size();
-        if (n > askAboveTasks) return Decision.ask(n + " tasks (more than " + askAboveTasks + ")");
-        if (plan.tasks() != null) {
-            for (PlanJson.PlanTask t : plan.tasks()) {
-                if (Boolean.TRUE.equals(t.risk())) {
-                    String why = blank(t.riskReason()) ? "flagged by the planner" : line(t.riskReason());
-                    return Decision.ask(line(t.title()) + " is risky: " + why);
-                }
-            }
+        if (plan.askFirst()) {
+            return new Decision(Outcome.DECIDE, blank(plan.reason()) ? "the planner asks first" : line(plan.reason()));
         }
         return Decision.DISPATCH;
     }
