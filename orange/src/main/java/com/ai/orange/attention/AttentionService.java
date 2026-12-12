@@ -1,7 +1,9 @@
 package com.ai.orange.attention;
 
+import com.ai.orange.chat.ChatInbox;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectRepository;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -25,12 +27,18 @@ public class AttentionService {
     private final ProjectRepository projects;
     /** Through a provider: resolvers (plans, tasks) file items through this service themselves. */
     private final ObjectProvider<AttentionResolver> resolvers;
+    /**
+     * Through a provider as well: the chats orange opens for its own items (steering-chats spec §6.2).
+     * Its hooks run in the caller's transaction and never fail the item's write.
+     */
+    private final ObjectProvider<ChatInbox> inbox;
 
     public AttentionService(AttentionRepository items, ProjectRepository projects,
-                            ObjectProvider<AttentionResolver> resolvers) {
+                            ObjectProvider<AttentionResolver> resolvers, ObjectProvider<ChatInbox> inbox) {
         this.items = items;
         this.projects = projects;
         this.resolvers = resolvers;
+        this.inbox = inbox;
     }
 
     /** Files an item, or returns the one already filed under {@code dedupeKey}. */
@@ -52,6 +60,7 @@ public class AttentionService {
                 title, body, proposedAnswer);
         if (created.isPresent()) {
             log.info("attention: {} {} item {} — {}", urgency, kind, created.get().id(), title);
+            inbox.ifAvailable(i -> i.opened(created.get()));
             return created.get();
         }
         return items.findByKey(dedupeKey).orElseThrow();
@@ -97,7 +106,44 @@ public class AttentionService {
         }
         resolvers.orderedStream().filter(r -> r.kinds().contains(item.kind())).findFirst()
                 .ifPresent(r -> r.onResolve(item, answer));
-        items.resolve(id, by, answer);
-        return items.findById(id);
+        boolean resolved = items.resolve(id, by, answer);
+        Optional<AttentionItem> after = items.findById(id);
+        if (resolved) after.ifPresent(this::closed);
+        return after;
+    }
+
+    /** Resolves every unresolved item of a task (a reopen, a replay, a cancel); the number resolved. */
+    @Transactional
+    public int resolveForTask(UUID taskId, String by, String resolution) {
+        return closed(items.resolveForTask(taskId, by, resolution));
+    }
+
+    /** Resolves every unresolved item of a session; the number resolved. */
+    @Transactional
+    public int resolveForSession(UUID sessionId, String by, String resolution) {
+        return closed(items.resolveForSession(sessionId, by, resolution));
+    }
+
+    /** Resolves the item filed under {@code dedupeKey}, if it is not resolved yet; the number resolved. */
+    @Transactional
+    public int resolveByKey(String dedupeKey, String by, String resolution) {
+        return closed(items.resolveByKey(dedupeKey, by, resolution));
+    }
+
+    /** Raises a session's open {@code normal} items of these kinds to {@code urgency}; the number raised. */
+    @Transactional
+    public int escalateForSession(UUID sessionId, Collection<String> kinds, String urgency) {
+        List<AttentionItem> raised = items.escalateForSession(sessionId, kinds, urgency);
+        raised.forEach(item -> inbox.ifAvailable(i -> i.raised(item)));
+        return raised.size();
+    }
+
+    private int closed(List<AttentionItem> resolved) {
+        resolved.forEach(this::closed);
+        return resolved.size();
+    }
+
+    private void closed(AttentionItem item) {
+        inbox.ifAvailable(i -> i.resolved(item));
     }
 }

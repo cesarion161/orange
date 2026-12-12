@@ -1,6 +1,6 @@
 package com.ai.orange.run;
 
-import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.attention.AttentionService;
 import com.ai.orange.task.StuckBranches;
 import com.ai.orange.task.Task;
 import com.ai.orange.task.TaskRepository;
@@ -23,12 +23,12 @@ public class TaskCancellation {
     private final TaskRepository tasks;
     private final RunRepository runs;
     private final WorkerRunner runner;
-    private final AttentionRepository attention;
+    private final AttentionService attention;
     private final StuckBranches stuckBranches;
     private final TransactionTemplate tx;
 
     public TaskCancellation(TaskRepository tasks, RunRepository runs, WorkerRunner runner,
-                            AttentionRepository attention, StuckBranches stuckBranches,
+                            AttentionService attention, StuckBranches stuckBranches,
                             PlatformTransactionManager txManager) {
         this.attention = attention;
         this.stuckBranches = stuckBranches;

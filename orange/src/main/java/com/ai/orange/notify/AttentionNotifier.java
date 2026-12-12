@@ -2,6 +2,8 @@ package com.ai.orange.notify;
 
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.brief.BriefLinks;
+import com.ai.orange.chat.ChatInbox;
 import com.ai.orange.listener.PgNotificationEvent;
 import com.ai.orange.project.Conventions;
 import java.time.ZonedDateTime;
@@ -15,7 +17,8 @@ import org.springframework.stereotype.Component;
 /**
  * Pushes urgent and critical attention items to the user's phone, by {@link PushPlanner}'s
  * discipline. One push carries every item that is due. An item counts as pushed only once ntfy
- * took it, so a failed push is tried again at the next sweep.
+ * took it, so a failed push is tried again at the next sweep. With a public url a push opens the
+ * item's chat.
  */
 @Component
 public class AttentionNotifier {
@@ -28,12 +31,17 @@ public class AttentionNotifier {
     private final NtfyClient ntfy;
     private final NotifyProperties props;
     private final Conventions conventions;
+    private final ChatInbox inbox;
+    private final BriefLinks links;
 
-    public AttentionNotifier(AttentionRepository items, NtfyClient ntfy, NotifyProperties props, Conventions conventions) {
+    public AttentionNotifier(AttentionRepository items, NtfyClient ntfy, NotifyProperties props, Conventions conventions,
+                             ChatInbox inbox, BriefLinks links) {
         this.items = items;
         this.ntfy = ntfy;
         this.props = props;
         this.conventions = conventions;
+        this.inbox = inbox;
+        this.links = links;
     }
 
     /** Pushes what is due now; returns how many items went out. */
@@ -45,7 +53,7 @@ public class AttentionNotifier {
         if (due.isEmpty()) return 0;
         boolean critical = due.stream().anyMatch(AttentionItem::critical);
         try {
-            ntfy.publish(props.ntfy().attentionTopic(), title(due), message(due), critical ? 5 : 4);
+            ntfy.publish(props.ntfy().attentionTopic(), title(due), message(due), critical ? 5 : 4, click(due));
         } catch (NtfyClient.NotifyException e) {
             log.warn("could not push {} attention item(s), will retry: {}", due.size(), e.getMessage());
             return 0;
@@ -53,6 +61,19 @@ public class AttentionNotifier {
         items.markPushed(due.stream().map(AttentionItem::id).toList(), now.toOffsetDateTime());
         log.info("pushed {} attention item(s)", due.size());
         return due.size();
+    }
+
+    /**
+     * Where a tap on the push leads (steering-chats spec §8.5): one item's chat, or the chat list for
+     * several; nothing without a public url, or for one item that has no chat (a session's).
+     */
+    String click(List<AttentionItem> due) {
+        try {
+            return due.size() == 1 ? inbox.link(due.getFirst().id()) : links.app();
+        } catch (RuntimeException e) {
+            log.warn("could not find the chat of a push: {}", e.toString());
+            return null;
+        }
     }
 
     static String title(List<AttentionItem> due) {

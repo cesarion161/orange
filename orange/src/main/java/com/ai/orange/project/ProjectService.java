@@ -1,7 +1,6 @@
 package com.ai.orange.project;
 
 import com.ai.orange.attention.AttentionItem;
-import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.repo.Repo;
 import com.ai.orange.repo.RepoKey;
@@ -29,19 +28,17 @@ public class ProjectService {
 
     private final ProjectRepository projects;
     private final AttentionService attention;
-    private final AttentionRepository attentionItems;
     private final SessionRepository sessions;
     private final RepoRepository repos;
     private final RepoProperties repoProps;
 
-    public ProjectService(ProjectRepository projects, AttentionService attention, AttentionRepository attentionItems,
+    public ProjectService(ProjectRepository projects, AttentionService attention,
                           SessionRepository sessions, RepoRepository repos, RepoProperties repoProps) {
         this.sessions = sessions;
         this.repos = repos;
         this.repoProps = repoProps;
         this.projects = projects;
         this.attention = attention;
-        this.attentionItems = attentionItems;
     }
 
     static String proposedKey(UUID projectId) {
@@ -184,7 +181,7 @@ public class ProjectService {
         }
         projects.update(id, newName, newStatus, summary == null ? p.summary() : blankToNull(summary));
         if (Project.PROPOSED.equals(p.status()) && !Project.PROPOSED.equals(newStatus)) {
-            attentionItems.resolveByKey(proposedKey(id), "user", newStatus);
+            attention.resolveByKey(proposedKey(id), "user", newStatus);
         }
         return projects.findById(id).orElseThrow();
     }

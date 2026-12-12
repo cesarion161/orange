@@ -164,7 +164,7 @@ public class SessionService {
                     .put("stop_hook_active", e.payload().path("stop_hook_active").asBoolean(false));
             runs.queueForSession(s.id(), RunKind.JUDGE, "judge", JUDGE_PRIORITY, JSONB.valueOf(input.toString()));
         }
-        if (d.resolveOpen()) attentionItems.resolveForSession(s.id(), d.resolvedBy(), null);
+        if (d.resolveOpen()) attention.resolveForSession(s.id(), d.resolvedBy(), null);
         if (d.raise() != null) raise(next, project, d.raise(), e.payloadText("message"));
         return next;
     }
@@ -188,7 +188,7 @@ public class SessionService {
                     Duration.between(s.waitingSince(), now), props.waitingEscalateAfter(), props.idleAfter(),
                     s.steering() || project != null && project.archived());
             if (sweep.escalate()) {
-                int n = attentionItems.escalateForSession(s.id(),
+                int n = attention.escalateForSession(s.id(),
                         List.of(AttentionItem.SESSION_QUESTION, AttentionItem.SESSION_WAITING), AttentionItem.URGENT);
                 if (n > 0) log.info("session {} has waited since {}: its item is urgent now", s.id(), s.waitingSince());
                 changed += n;

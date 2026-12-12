@@ -84,6 +84,11 @@ public class ChatRepository {
                 .where(CHATS.ID.eq(id).and(CHATS.TITLE_SET.isFalse())).execute() == 1;
     }
 
+    /** Marks a chat changed without changing what it shows (its item was resolved): the list hears of it. */
+    public void touch(UUID id) {
+        dsl.update(CHATS).set(CHATS.UPDATED_AT, OffsetDateTime.now()).where(CHATS.ID.eq(id)).execute();
+    }
+
     public void archive(UUID id) {
         dsl.update(CHATS).set(CHATS.STATUS, Chat.ARCHIVED).where(CHATS.ID.eq(id)).execute();
     }

@@ -74,4 +74,17 @@ class BriefDeliveryTest {
         assertThat(BriefDelivery.pick(List.of(onDemand, nothingNew, delivered), NOW, NIGHT, CATCH_UP)).isEmpty();
         assertThat(BriefDelivery.pick(List.of(onDemand, nothingNew, delivered, due), NOW, NIGHT, CATCH_UP)).contains(due);
     }
+
+    @Test
+    void thePushOpensTheBriefsChatWhenAPhoneCanReachIt() {
+        Brief b = briefFrom(Duration.ofMinutes(10));
+        java.util.UUID chat = java.util.UUID.randomUUID();
+        assertThat(BriefDelivery.click(BriefLinksTest.links("https://orange.example"), b, chat))
+                .isEqualTo("https://orange.example/app/c/" + chat);
+        // No chat (it could not be opened): the page, as before.
+        assertThat(BriefDelivery.click(BriefLinksTest.links("https://orange.example"), b, null))
+                .isEqualTo("https://orange.example/brief/" + b.id() + "?k=" + b.pageKey());
+        // No public url: no link at all, as before.
+        assertThat(BriefDelivery.click(BriefLinksTest.links(""), b, chat)).isNull();
+    }
 }

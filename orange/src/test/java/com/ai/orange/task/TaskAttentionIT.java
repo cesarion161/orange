@@ -266,8 +266,8 @@ class TaskAttentionIT {
         Task a = stuckTask();
         Task b = stuckTask();
 
-        assertThat(items.resolveForTask(a.id(), "user", "done")).isEqualTo(1);
-        assertThat(items.resolveForTask(a.id(), "user", "again")).isZero();
+        assertThat(items.resolveForTask(a.id(), "user", "done")).hasSize(1);
+        assertThat(items.resolveForTask(a.id(), "user", "again")).isEmpty();
 
         assertThat(theItem(a.id()).resolution()).isEqualTo("done");
         assertThat(theItem(b.id()).status()).isEqualTo(AttentionItem.OPEN);
