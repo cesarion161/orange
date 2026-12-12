@@ -5,6 +5,7 @@ import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.util.Optional;
 import java.util.UUID;
 import org.jooq.JSONB;
@@ -52,6 +53,30 @@ public record DecideInput(String subject, UUID id) {
     /** Queues a {@code decide} run about this subject; the scheduler starts it in a decide slot. */
     public Run queue(RunRepository runs) {
         return runs.queueDetached(RunKind.DECIDE, ROLE, PRIORITY, toJsonb());
+    }
+
+    /**
+     * As {@link #queue(RunRepository)}, with more of what the decision is about in the input ({@code extra}:
+     * for a task, the stuck episode's event and why it is stuck).
+     */
+    public Run queue(RunRepository runs, ObjectNode extra) {
+        ObjectNode in = Json.mapper().createObjectNode().put("subject", subject)
+                .put(isPlan() ? "plan_id" : "task_id", id.toString());
+        if (extra != null) extra.properties().forEach(e -> {
+            if (!in.has(e.getKey())) in.set(e.getKey(), e.getValue());
+        });
+        return runs.queueDetached(RunKind.DECIDE, ROLE, PRIORITY, JSONB.valueOf(in.toString()));
+    }
+
+    /** The input's {@code key} of {@code run}, or null. */
+    public static JsonNode input(Run run, String key) {
+        if (run == null || run.input() == null) return null;
+        try {
+            JsonNode v = Json.mapper().readTree(run.input().data()).get(key);
+            return v == null || v.isNull() ? null : v;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /** The subject of {@code run}; empty when it is not a decide run or its input does not say. */

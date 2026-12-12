@@ -224,6 +224,9 @@ orange:
     auto-answer: routine
     always-ask: []
     auto-answer-confidence: 0.8
+    # How sure orange's decide run must be to act on a plan that asks first or a stuck task itself;
+    # below it, the item is filed with orange's answer proposed (inbox spec §6).
+    auto-decide-confidence: 0.8
     brief-times: ["09:00", "14:00"]
     # Only critical items are pushed between these two times.
     quiet-hours: ["22:00", "08:00"]

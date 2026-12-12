@@ -9,6 +9,7 @@ import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.db.jooq.tables.records.TasksRecord;
+import com.ai.orange.inbox.InboxDecisions;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectService;
@@ -68,6 +69,7 @@ class PlanFlowIT {
     @Autowired SchedulerPause pause;
     @Autowired DSLContext dsl;
     @Autowired TransactionTemplate tx;
+    @Autowired InboxDecisions decisions;
 
     @AfterEach
     void resume() {
@@ -92,6 +94,22 @@ class PlanFlowIT {
 
     Plan settled(Plan p) throws InterruptedException {
         await("plan " + p.id() + " leaves planning", () -> !Plan.PLANNING.equals(fresh(p).status()));
+        return fresh(p);
+    }
+
+    /**
+     * A plan whose planner asks first goes to orange's decide run, and the run loop is off here: a sweep
+     * with the scheduler paused files it as an ask at once, the way a plan asks the user.
+     */
+    Plan asked(Plan p) throws InterruptedException {
+        Plan deciding = settled(p);
+        assertThat(deciding.status()).isEqualTo(Plan.DECIDING);
+        pause.pause("test", null);
+        try {
+            decisions.sweep();
+        } finally {
+            pause.resume();
+        }
         return fresh(p);
     }
 
@@ -149,7 +167,7 @@ class PlanFlowIT {
     @Test
     void approvingTwiceDispatchesOnce() throws Exception {
         Project p = project(true);
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
+        Plan asking = asked(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
         AttentionItem item = approvalItem(asking);
 
         attention.resolve(item.id(), "approve", "user");
@@ -164,7 +182,7 @@ class PlanFlowIT {
     @Test
     void dropLeavesNoTasks() throws Exception {
         Project p = project(true);
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
+        Plan asking = asked(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
         assertThat(asking.reason()).isEqualTo("the request is ambiguous");
 
         attention.resolve(approvalItem(asking).id(), "drop", "user");
@@ -177,7 +195,7 @@ class PlanFlowIT {
     @Test
     void aBlankAnswerIsRefusedAndTheItemStaysOpen() throws Exception {
         Project p = project(true);
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
+        Plan asking = asked(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
         AttentionItem item = approvalItem(asking);
 
         assertThatThrownBy(() -> attention.resolve(item.id(), "  ", "user"))
@@ -191,7 +209,7 @@ class PlanFlowIT {
     @Test
     void aNoteRevisesThePlan() throws Exception {
         Project p = project(true);
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
+        Plan asking = asked(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
 
         // The note reaches the planner's prompt: its marker makes the revised plan ask for its own reason.
         String note = "keep auth out of it [[fake:plan-ask]]";
@@ -203,7 +221,7 @@ class PlanFlowIT {
         assertThat(revision.revisesId()).isEqualTo(asking.id());
         assertThat(revision.note()).isEqualTo(note);
         assertThat(revision.request()).isEqualTo(asking.request());
-        Plan revised = settled(revision);
+        Plan revised = asked(revision);
         assertThat(revised.status()).isEqualTo(Plan.ASKING);
         assertThat(revised.reason()).isEqualTo("the request is ambiguous");
         assertThat(approvalItem(revised).status()).isEqualTo(AttentionItem.OPEN);
@@ -234,7 +252,7 @@ class PlanFlowIT {
     @Test
     void approvingKeepsTheEvidenceTheProjectAlreadyHas() throws Exception {
         Project p = project(true);
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]] [[fake:plan-evidence]]", null));
+        Plan asking = asked(service.start(p.name(), "Build it. [[fake:plan-ask]] [[fake:plan-evidence]]", null));
         UUID before = spaceItems.activeConvention(p.id(), null, "evidence").orElseThrow().id();
 
         attention.resolve(approvalItem(asking).id(), "approve", "user");
@@ -314,10 +332,15 @@ class PlanFlowIT {
     void aFailedPlannerFilesAnItem() throws Exception {
         Project p = project(true);
 
-        Plan failed = settled(service.start(p.name(), "Build it. [[fake:error]]", null));
+        Plan first = settled(service.start(p.name(), "Build it. [[fake:error]]", null));
+        assertThat(first.status()).isEqualTo(Plan.FAILED);
 
-        assertThat(failed.status()).isEqualTo(Plan.FAILED);
+        // orange plans a failed request once more; the second failure files the item.
+        await("the retry fails", () -> plans.findRecent(p.id(), 10).size() == 2
+                && Plan.FAILED.equals(plans.findRecent(p.id(), 10).getFirst().status()));
+        Plan failed = plans.findRecent(p.id(), 10).getFirst();
         assertThat(failed.failure()).isEqualTo("failure");
+        assertThat(attentionItems.findByKey("plan_failed:" + first.id())).isEmpty();
         assertThat(attentionItems.findByKey("plan_failed:" + failed.id()).orElseThrow().title())
                 .isEqualTo("Plan for " + p.name() + " failed: failure");
     }
@@ -396,7 +419,7 @@ class PlanFlowIT {
         assertThat(runFile(done, "fake-prompt.txt")).contains(first.key() + " is checked out read-only at repo/")
                 .contains("Tasks go to " + first.key());
 
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
+        Plan asking = asked(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
         attention.resolve(approvalItem(asking).id(), "approve", "user");
 
         assertThat(fresh(asking).status()).isEqualTo(Plan.DISPATCHED);
@@ -406,10 +429,10 @@ class PlanFlowIT {
     @Test
     void aSecondRevisionCarriesBothNotesAndThePlanItRevises() throws Exception {
         Project p = project(true);
-        Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
+        Plan asking = asked(service.start(p.name(), "Build it. [[fake:plan-ask]]", null));
 
         attention.resolve(approvalItem(asking).id(), "note one: keep auth small [[fake:plan-ask]]", "user");
-        Plan first = settled(plans.findRecent(p.id(), 10).getFirst());
+        Plan first = asked(plans.findRecent(p.id(), 10).getFirst());
         assertThat(first.status()).isEqualTo(Plan.ASKING);
         attention.resolve(approvalItem(first).id(), "note two: no UI yet", "user");
         Plan second = settled(plans.findRecent(p.id(), 10).getFirst());

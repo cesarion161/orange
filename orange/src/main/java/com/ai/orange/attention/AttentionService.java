@@ -96,13 +96,22 @@ public class AttentionService {
      */
     @Transactional
     public Optional<AttentionItem> resolve(UUID id, String answer, String by) {
+        return resolve(id, answer, by, null);
+    }
+
+    /**
+     * As above, with why the answer was given ({@code rationale}): orange deciding an item itself keeps
+     * its reasons on the item, for the user to audit (inbox spec §7).
+     */
+    @Transactional
+    public Optional<AttentionItem> resolve(UUID id, String answer, String by, String rationale) {
         Optional<AttentionItem> found = items.findById(id);
         if (found.isEmpty()) return Optional.empty();
         if (AttentionItem.RESOLVED.equals(found.get().status())) return found;
         // Marked resolved first, with who answered and what: what the answer does (a reopen, a project's
         // fate) then sees the item as answered by them and cannot resolve it a second time under another
         // name. A refused answer throws, which rolls the mark back with everything else.
-        if (!items.resolve(id, by, answer)) return items.findById(id);
+        if (!items.resolve(id, by, answer, rationale)) return items.findById(id);
         AttentionItem item = items.findById(id).orElseThrow();
         if (AttentionItem.PROJECT_PROPOSED.equals(item.kind()) && item.projectId() != null) {
             String a = answer == null ? "" : answer.strip().toLowerCase(Locale.ROOT);

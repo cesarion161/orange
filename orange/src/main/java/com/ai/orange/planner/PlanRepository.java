@@ -83,6 +83,12 @@ public class PlanRepository {
                 .execute() > 0;
     }
 
+    /** Records orange's decision about a plan: its status, whether it asks and why. */
+    public void decision(UUID id, String status, Boolean askFirst, String reason) {
+        dsl.update(PLANS).set(PLANS.STATUS, status).set(PLANS.ASK_FIRST, askFirst).set(PLANS.REASON, reason)
+                .where(PLANS.ID.eq(id)).execute();
+    }
+
     public void setAttention(UUID id, UUID attentionId) {
         dsl.update(PLANS).set(PLANS.ATTENTION_ID, attentionId).where(PLANS.ID.eq(id)).execute();
     }

@@ -80,6 +80,30 @@ public class RunRepository {
                 .fetchOne());
     }
 
+    /**
+     * The detached runs of {@code kind} whose input names {@code id} under {@code key} (a decide run's
+     * {@code plan_id} or {@code task_id}), newest first.
+     */
+    public List<Run> findDetached(RunKind kind, String key, UUID id) {
+        return dsl.selectFrom(RUNS).where(detached(kind, key, id))
+                .orderBy(RUNS.QUEUED_AT.desc(), RUNS.ID.desc()).fetch().map(RunRepository::toDomain);
+    }
+
+    /** Cancels those of them that have not started; returns how many. */
+    public int cancelQueuedDetached(RunKind kind, String key, UUID id) {
+        return dsl.update(RUNS)
+                .set(RUNS.STATUS, RunStatus.CANCELLED.dbValue())
+                .set(RUNS.ERROR, "cancelled")
+                .set(RUNS.FINISHED_AT, OffsetDateTime.now())
+                .where(detached(kind, key, id).and(RUNS.STATUS.eq(RunStatus.QUEUED.dbValue())))
+                .execute();
+    }
+
+    private static Condition detached(RunKind kind, String key, UUID id) {
+        return RUNS.KIND.eq(kind.dbValue()).and(RUNS.TASK_ID.isNull()).and(RUNS.ATTENDED_SESSION_ID.isNull())
+                .and(DSL.field("{0} ->> {1}", String.class, RUNS.INPUT, DSL.inline(key)).eq(id.toString()));
+    }
+
     /** Cancels a session's runs that have not started; returns how many. */
     public int cancelQueuedForSession(UUID sessionId) {
         return dsl.update(RUNS)

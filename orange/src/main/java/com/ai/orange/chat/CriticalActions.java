@@ -1,5 +1,6 @@
 package com.ai.orange.chat;
 
+import com.ai.orange.inbox.InboxDecisions;
 import com.ai.orange.json.Json;
 import com.ai.orange.planner.PlanService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -92,6 +93,21 @@ public final class CriticalActions {
     private static final java.util.Set<String> ARCHIVING = java.util.Set.of("ignore", "no", "archive");
 
     private CriticalActions() {}
+
+    /**
+     * Whether an answer orange's own {@code decide} run gave is critical, so orange files the item instead
+     * of acting on it (inbox spec §12.4). A decide run reaches only a closed list (a plan's approve or
+     * revision note, a stuck task's reopen note: {@link InboxDecisions#judge}), and its one critical case
+     * is an approve that would put the plan's proposed evidence commands in force: only the user does that.
+     *
+     * @param evidenceInForce     the project has evidence commands in force
+     * @param planCarriesEvidence the plan carries the planner's proposed commands (or cannot be read)
+     */
+    public static boolean forOrange(InboxDecisions.Subject subject, String answer, boolean evidenceInForce,
+                                    boolean planCarriesEvidence) {
+        return subject == InboxDecisions.Subject.PLAN && PlanService.approves(answer) && !evidenceInForce
+                && planCarriesEvidence;
+    }
 
     public static Verdict check(String tool, JsonNode args, Lookups lookups) {
         if (tool == null) return Verdict.NONE;

@@ -3,6 +3,9 @@ package com.ai.orange.planner;
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionResolver;
 import com.ai.orange.attention.AttentionService;
+import com.ai.orange.evidence.EvidenceTrials;
+import com.ai.orange.evidence.TrialFinished;
+import com.ai.orange.inbox.InboxDecisions;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
@@ -30,6 +33,7 @@ import java.util.stream.Stream;
 import org.jooq.JSONB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -51,6 +55,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Only the user puts evidence in force (builder's call 12): commands the planner proposes become the
  * project's {@code evidence} convention when the user approves the plan that carries them, and only
  * when none is in force.
+ *
+ * <p>orange decides before it asks (inbox spec §5.1, §12.1): a plan whose planner asks first is
+ * {@code deciding} while a {@code decide} run answers in the user's place ({@link InboxDecisions}), and one
+ * of a project whose tests are being tried waits, {@code deciding}, for the trial's end. A planner that
+ * fails is planned once more before the failure is filed.
  */
 @Service
 public class PlanService implements AttentionResolver {
@@ -60,6 +69,8 @@ public class PlanService implements AttentionResolver {
     /** The convention that overrides the planner's judgement: {@code auto}, {@code always} or {@code never}. */
     public static final String PLAN_APPROVAL = "plan-approval";
     static final String RESTARTED = "coordinator restarted";
+    /** The note of the one revision orange makes of a plan whose planner failed. */
+    static final String RETRIED = "orange retried: ";
     private static final String APPROVAL_KEY = AttentionItem.PLAN_APPROVAL + ":";
     private static final int MAX_ARCHITECTURE = 100_000;
     private static final int MAX_TITLE = 240;
@@ -75,6 +86,8 @@ public class PlanService implements AttentionResolver {
     private final Mirrors mirrors;
     private final AttentionService attention;
     private final SchedulerPause pause;
+    private final ObjectProvider<EvidenceTrials> trials;
+    private final ObjectProvider<InboxDecisions> decisions;
     private final TransactionTemplate tx;
 
     /** Plans this instance is planning right now: never failed as leftovers of a restart. */
@@ -83,7 +96,10 @@ public class PlanService implements AttentionResolver {
     public PlanService(PlanRepository plans, PlannerService planner, PlannerProperties props, PlanGraphService graph,
                        ProjectService projects, SpaceService space, Conventions conventions, WorkConventions work,
                        Mirrors mirrors, AttentionService attention, SchedulerPause pause,
+                       ObjectProvider<EvidenceTrials> trials, ObjectProvider<InboxDecisions> decisions,
                        PlatformTransactionManager txManager) {
+        this.trials = trials;
+        this.decisions = decisions;
         this.plans = plans;
         this.planner = planner;
         this.props = props;
@@ -172,6 +188,15 @@ public class PlanService implements AttentionResolver {
                 fail(planId, result.status(), result.runId());
                 return;
             }
+            // A project without tests: a trial of what orange detects may start now (inbox spec §12.5),
+            // and the plan then waits for it. Outside the transaction: it fetches and clones.
+            if (!evidenceInForce(plan.projectId())) {
+                try {
+                    trials.getObject().request(plan.projectId());
+                } catch (RuntimeException e) {
+                    log.warn("plan {}: could not start an evidence trial: {}", planId, e.toString());
+                }
+            }
             try {
                 tx.executeWithoutResult(s -> decide(planId, result));
             } catch (RuntimeException e) {
@@ -186,11 +211,13 @@ public class PlanService implements AttentionResolver {
         }
     }
 
-    /** Records what the planner delivered and dispatches it or asks the user, in the caller's transaction. */
+    /**
+     * Records what the planner delivered and then what orange decided, in the caller's transaction:
+     * dispatch, ask, decide itself or wait for the project's evidence trial.
+     */
     private void decide(UUID planId, PlannerService.PlanResult result) {
         Plan plan = plans.lock(planId).orElse(null);
         if (plan == null || !Plan.PLANNING.equals(plan.status())) return;
-        Project project = projects.find(plan.projectId().toString()).orElseThrow();
         PlanJson pj = result.plan();
         // Commands that could read one way and run another are not shown to the user to approve.
         String refused = PlanJson.evidenceRefusal(pj.evidence()).orElse(null);
@@ -198,35 +225,159 @@ public class PlanService implements AttentionResolver {
             log.warn("plan {}: refused the planner's proposed evidence commands: {}", planId, refused);
             pj = pj.withoutEvidence();
         }
-        JSONB json = json(pj);
-        String architecture = architecture(result.architectureMd());
         UUID milestone = plan.milestoneId() != null ? plan.milestoneId()
                 : pj.milestone() == null ? null : milestoneById(plan.projectId(), pj.milestone()).orElse(null);
-        String convention = conventions.resolve(PLAN_APPROVAL, plan.projectId(), null)
-                .map(v -> v.asText(PlanApproval.AUTO)).orElse(PlanApproval.AUTO);
-        boolean evidenceInForce = evidenceInForce(plan.projectId());
-        PlanApproval.Decision decision = PlanApproval.decide(convention,
-                evidenceInForce ? PlanApproval.Evidence.IN_FORCE : PlanApproval.Evidence.NONE, pj);
-        // Until the decision run exists (a later task), a plan that is to be decided or to wait asks the user.
-        boolean dispatch = decision.outcome() == PlanApproval.Outcome.DISPATCH;
-        if (decision.outcome() == PlanApproval.Outcome.WAIT_TRIAL) {
-            decision = PlanApproval.Decision.ask("tests are being tried");
+        plans.finishPlanning(planId, Plan.PLANNING, null, null, json(pj), architecture(result.architectureMd()), null,
+                result.runId(), milestone);
+        plan = plans.findById(planId).orElseThrow();
+        boolean inForce = evidenceInForce(plan.projectId());
+        route(plan, pj, PlanApproval.decide(convention(plan.projectId()), evidence(plan.projectId(), inForce), pj),
+                inForce, refused);
+    }
+
+    /**
+     * Does what {@code decision} says with {@code plan} (planning, or deciding while it waited for a trial):
+     * dispatches it, asks the user, queues orange's decide run, or waits for the trial. A paused scheduler,
+     * and a plan orange revised itself already, ask instead of deciding again.
+     */
+    private void route(Plan plan, PlanJson pj, PlanApproval.Decision decision, boolean inForce, String refused) {
+        String name = projects.find(plan.projectId().toString()).map(Project::name).orElse("a project");
+        PlanApproval.Outcome outcome = decision.outcome();
+        if (outcome == PlanApproval.Outcome.DECIDE && (pause.current().isPresent() || revisedByOrange(plan))) {
+            outcome = PlanApproval.Outcome.ASK;
         }
-        if (dispatch) {
-            plans.finishPlanning(planId, Plan.PLANNING, false, null, json, architecture, null, result.runId(), milestone);
-            int n = graph.ingest(pj, plan.projectId().toString(), repoOf(plan.projectId(), pj), planId, milestone).size();
-            plans.move(planId, Plan.PLANNING, Plan.DISPATCHED);
-            log.info("plan {} for {}: dispatched {} tasks", planId, project.name(), n);
-            return;
+        switch (outcome) {
+            case DISPATCH -> {
+                int n = graph.ingest(pj, plan.projectId().toString(), repoOf(plan.projectId(), pj), plan.id(),
+                        plan.milestoneId()).size();
+                plans.decision(plan.id(), plan.status(), false, null);
+                plans.move(plan.id(), plan.status(), Plan.DISPATCHED);
+                log.info("plan {} for {}: dispatched {} tasks", plan.id(), name, n);
+            }
+            case ASK -> {
+                ask(plan, decision.reason(), inForce, refused, "approve", null);
+                log.info("plan {} for {}: asks first ({})", plan.id(), name, decision.reason());
+            }
+            case DECIDE -> {
+                plans.decision(plan.id(), Plan.DECIDING, true, decision.reason());
+                decisions.getObject().decidePlan(plan.id());
+                log.info("plan {} for {}: orange decides ({})", plan.id(), name, decision.reason());
+            }
+            case WAIT_TRIAL -> {
+                plans.decision(plan.id(), Plan.DECIDING, null, InboxDecisions.WAITING_FOR_TRIAL);
+                log.info("plan {} for {}: waits for the evidence trial", plan.id(), name);
+            }
         }
-        plans.finishPlanning(planId, Plan.ASKING, true, decision.reason(), json, architecture, null, result.runId(),
-                milestone);
-        AttentionItem item = attention.raise(AttentionItem.PLAN_APPROVAL, APPROVAL_KEY + planId, AttentionItem.URGENT,
-                plan.projectId(), null, null,
-                title("Approve the plan for " + project.name() + "? " + decision.reason()),
-                PlanText.body(plan.request(), decision.reason(), pj, evidenceInForce, refused), "approve");
-        plans.setAttention(planId, item.id());
-        log.info("plan {} for {}: asks first ({})", planId, project.name(), decision.reason());
+    }
+
+    /** Files the plan's urgent {@code plan_approval} item and moves it to {@code asking}. */
+    private AttentionItem ask(Plan plan, String reason, boolean inForce, String refused, String proposed,
+                              String orangesView) {
+        plans.decision(plan.id(), Plan.ASKING, true, reason);
+        String name = projects.find(plan.projectId().toString()).map(Project::name).orElse("a project");
+        String body = PlanText.body(plan.request(), reason, parse(plan.plan()), inForce, refused);
+        if (orangesView != null && !orangesView.isBlank()) body = body + "\n\n" + orangesView.strip();
+        AttentionItem item = attention.raise(AttentionItem.PLAN_APPROVAL, APPROVAL_KEY + plan.id(), AttentionItem.URGENT,
+                plan.projectId(), null, null, title("Approve the plan for " + name + "? " + reason), body, proposed);
+        plans.setAttention(plan.id(), item.id());
+        return item;
+    }
+
+    /**
+     * Files the {@code plan_approval} item of a plan orange was deciding (it did not act, gave up, or was
+     * restarted): the plan asks, with orange's answer proposed ({@code proposed}; null proposes approve) and
+     * its view in the body. Joins the caller's transaction.
+     *
+     * @return the item; empty when the plan is no longer deciding
+     */
+    public Optional<AttentionItem> askDeciding(UUID planId, String proposed, String orangesView) {
+        return tx.execute(s -> {
+            Plan plan = plans.lock(planId).orElse(null);
+            if (plan == null || !Plan.DECIDING.equals(plan.status())) return Optional.<AttentionItem>empty();
+            String reason = InboxDecisions.WAITING_FOR_TRIAL.equals(plan.reason()) || plan.reason() == null
+                    ? "no tests in force yet" : plan.reason();
+            AttentionItem item = ask(plan, reason, evidenceInForce(plan.projectId()), null,
+                    proposed == null || proposed.isBlank() ? "approve" : proposed, orangesView);
+            log.info("plan {}: asks the user ({})", planId, reason);
+            return Optional.of(item);
+        });
+    }
+
+    /**
+     * Decides again about a plan that waited for its project's evidence trial (inbox spec §12.2): it
+     * dispatches, decides or asks now, or keeps waiting while a trial is still pending.
+     *
+     * @return whether the plan stopped waiting
+     */
+    public boolean redecide(UUID planId) {
+        Boolean moved = tx.execute(s -> {
+            Plan plan = plans.lock(planId).orElse(null);
+            if (plan == null || !Plan.DECIDING.equals(plan.status())
+                    || !InboxDecisions.WAITING_FOR_TRIAL.equals(plan.reason())) return false;
+            PlanJson pj = parse(plan.plan());
+            boolean inForce = evidenceInForce(plan.projectId());
+            PlanApproval.Decision d = PlanApproval.decide(convention(plan.projectId()),
+                    evidence(plan.projectId(), inForce), pj);
+            if (d.outcome() == PlanApproval.Outcome.WAIT_TRIAL) return false;
+            route(plan, pj, d, inForce, null);
+            return true;
+        });
+        return Boolean.TRUE.equals(moved);
+    }
+
+    /** A project's trial ended: every plan of it that waited decides again. */
+    @EventListener
+    void onTrialFinished(TrialFinished event) {
+        for (Plan p : plans.findByStatus(List.of(Plan.DECIDING))) {
+            if (!p.projectId().equals(event.projectId()) || !InboxDecisions.WAITING_FOR_TRIAL.equals(p.reason())) {
+                continue;
+            }
+            try {
+                redecide(p.id());
+            } catch (RuntimeException e) {
+                log.warn("plan {}: could not decide again after the evidence trial: {}", p.id(), e.toString());
+            }
+        }
+    }
+
+    /** Whether the project's evidence trial is pending, when nothing is in force. */
+    private PlanApproval.Evidence evidence(UUID projectId, boolean inForce) {
+        if (inForce) return PlanApproval.Evidence.IN_FORCE;
+        return trials.getObject().state(projectId) == PlanApproval.Evidence.TRIAL_PENDING
+                ? PlanApproval.Evidence.TRIAL_PENDING : PlanApproval.Evidence.NONE;
+    }
+
+    private String convention(UUID projectId) {
+        return conventions.resolve(PLAN_APPROVAL, projectId, null).map(v -> v.asText(PlanApproval.AUTO))
+                .orElse(PlanApproval.AUTO);
+    }
+
+    /**
+     * Whether a plan revises one whose item orange answered itself: orange revises a request once, and
+     * the revision that still asks first goes to the user, so a decision never loops.
+     */
+    private boolean revisedByOrange(Plan plan) {
+        Set<UUID> seen = new HashSet<>();
+        UUID at = plan.revisesId();
+        while (at != null && seen.add(at)) {
+            Plan before = plans.findById(at).orElse(null);
+            if (before == null) return false;
+            if (before.attentionId() != null && attention.find(before.attentionId())
+                    .map(i -> InboxDecisions.ORANGE.equals(i.resolvedBy())).orElse(false)) return true;
+            at = before.revisesId();
+        }
+        return false;
+    }
+
+    /** Whether the plan, or one it revises, is already orange's retry of a failed planner. */
+    private boolean retriedByOrange(Plan plan) {
+        Set<UUID> seen = new HashSet<>();
+        Plan at = plan;
+        while (at != null && seen.add(at.id())) {
+            if (at.note() != null && at.note().startsWith(RETRIED)) return true;
+            at = at.revisesId() == null ? null : plans.findById(at.revisesId()).orElse(null);
+        }
+        return false;
     }
 
     @Override
@@ -265,6 +416,18 @@ public class PlanService implements AttentionResolver {
         }
     }
 
+    /**
+     * Whether the plan carries the planner's proposed evidence commands, which approving it would put in
+     * force; a plan that cannot be read counts as carrying some.
+     */
+    public boolean carriesEvidence(Plan plan) {
+        try {
+            return !parse(plan.plan()).evidence().isEmpty();
+        } catch (RuntimeException unreadable) {
+            return true;
+        }
+    }
+
     /** Whether {@code answer} to a {@code plan_approval} item approves the plan (and dispatches it). */
     public static boolean approves(String answer) {
         if (answer == null) return false;
@@ -297,9 +460,11 @@ public class PlanService implements AttentionResolver {
 
     /**
      * Who approved, as the space records it: the user through a chat ({@code resolved_by}
-     * {@code user:chat:<id>}) as {@code user} with ref {@code chat:<id>}, anyone else as the user.
+     * {@code user:chat:<id>}) as {@code user} with ref {@code chat:<id>}, orange deciding itself as orange,
+     * anyone else as the user.
      */
     static SpaceService.Author approver(String resolvedBy) {
+        if (InboxDecisions.ORANGE.equals(resolvedBy)) return SpaceService.Author.ORANGE;
         String prefix = "user:chat:";
         if (resolvedBy != null && resolvedBy.startsWith(prefix)) {
             try {
@@ -329,7 +494,7 @@ public class PlanService implements AttentionResolver {
         refuseWhilePaused();
         plans.move(plan.id(), Plan.ASKING, Plan.DROPPED);
         Plan next = plans.insert(plan.projectId(), plan.request(), note, plan.id(), plan.milestoneId());
-        log.info("plan {}: revised by the user as plan {}", plan.id(), next.id());
+        log.info("plan {}: revised as plan {}", plan.id(), next.id());
         afterCommit(() -> spawn(next.id()));
     }
 
@@ -367,22 +532,47 @@ public class PlanService implements AttentionResolver {
         return new Revision(notes.reversed(), previous);
     }
 
-    /** At start: a plan left {@code planning} by a previous instance will never finish; it fails and says so. */
+    /**
+     * At start: a plan left {@code planning} by a previous instance will never finish; it fails and says
+     * so. One left {@code deciding} asks the user instead (inbox spec §12.1), unless it waited for a trial
+     * that is still pending; it then decides again when that trial ends.
+     */
     @EventListener(ApplicationReadyEvent.class)
     public void failLeftovers() {
         for (Plan p : plans.findByStatus(List.of(Plan.PLANNING))) {
             if (inFlight.contains(p.id())) continue;
             fail(p.id(), RESTARTED, null);
         }
+        for (Plan p : plans.findByStatus(List.of(Plan.DECIDING))) {
+            try {
+                if (InboxDecisions.WAITING_FOR_TRIAL.equals(p.reason())) redecide(p.id());
+                else decisions.getObject().fileDecidingPlan(p.id(), null);
+            } catch (RuntimeException e) {
+                log.warn("plan {}: could not ask after the restart: {}", p.id(), e.toString());
+            }
+        }
     }
 
-    /** The plan fails with {@code failure} (when it is still planning) and files a normal {@code plan_failed} item. */
+    /**
+     * The plan fails with {@code failure} (when it is still planning). The first failure of a request is
+     * planned once more by orange, with the failure as the revision's note (inbox spec §5.6); a second one,
+     * a restart, a shutdown or a paused scheduler files a normal {@code plan_failed} item.
+     */
     private void fail(UUID planId, String failure, UUID runId) {
         try {
             tx.executeWithoutResult(s -> {
                 Plan plan = plans.lock(planId).orElse(null);
                 if (plan == null || !Plan.PLANNING.equals(plan.status())) return;
                 plans.finishPlanning(planId, Plan.FAILED, null, null, null, null, failure, runId, plan.milestoneId());
+                boolean retry = !RESTARTED.equals(failure) && !"interrupted".equals(failure)
+                        && pause.current().isEmpty() && !retriedByOrange(plan);
+                if (retry) {
+                    Plan next = plans.insert(plan.projectId(), plan.request(), RETRIED + failure, planId,
+                            plan.milestoneId());
+                    log.warn("plan {} failed ({}): orange plans it once more as plan {}", planId, failure, next.id());
+                    afterCommit(() -> spawn(next.id()));
+                    return;
+                }
                 String name = projects.find(plan.projectId().toString()).map(Project::name).orElse("a project");
                 attention.raise(AttentionItem.PLAN_FAILED, AttentionItem.PLAN_FAILED + ":" + planId, AttentionItem.NORMAL,
                         plan.projectId(), null, null, title("Plan for " + name + " failed: " + failure),
@@ -490,7 +680,7 @@ public class PlanService implements AttentionResolver {
      * commands in force, or its {@code done} convention asks for none. A convention that is not a list
      * of commands counts as in force: the user set it, and the verify run says what is wrong with it.
      */
-    private boolean evidenceInForce(UUID projectId) {
+    public boolean evidenceInForce(UUID projectId) {
         if (!work.done(projectId, null).contains(WorkConventions.EVIDENCE)) return true;
         try {
             return !work.evidence(projectId, null).isEmpty();
