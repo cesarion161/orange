@@ -14,6 +14,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -22,7 +23,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 /**
  * The web app's live updates (steering-chats spec §8.3): one {@code text/event-stream} per open page
  * with the events {@code list}, {@code message}, {@code chunk} and {@code action}, each with JSON
- * {@code data}, and a comment every {@link #HEARTBEAT} so proxies keep it open. No replay: a page
+ * {@code data}, and a comment every {@code orange.web.stream-heartbeat} (25 s) so proxies keep it open. No replay: a page
  * that reconnects reads again what it shows.
  *
  * <p>{@link ChatEvents} publishes on the thread that wrote the event (a reply's chunks on its run's
@@ -35,29 +36,32 @@ public class AppStreamController {
 
     private static final Logger log = LoggerFactory.getLogger(AppStreamController.class);
 
-    static final Duration HEARTBEAT = Duration.ofSeconds(25);
     static final int QUEUE = 2_000;
 
     private final ChatEvents events;
     private final ApiToken apiToken;
     private final WebSessions sessions;
+    private final Duration heartbeat;
 
-    public AppStreamController(ChatEvents events, ApiToken apiToken, WebSessions sessions) {
+    public AppStreamController(ChatEvents events, ApiToken apiToken, WebSessions sessions,
+                               @Value("${orange.web.stream-heartbeat:PT25S}") Duration heartbeat) {
         this.events = events;
         this.apiToken = apiToken;
         this.sessions = sessions;
+        this.heartbeat = heartbeat;
     }
 
     /**
-     * A stream opened with the session cookie ends at the first heartbeat after the session did
-     * (signed out, expired); one opened with the API token, or while none is configured, does not.
+     * A stream opened with the session cookie is checked every heartbeat, busy or not, and ends once
+     * the session did (signed out, expired); one opened with the API token, or while none is
+     * configured, is not.
      */
     @GetMapping(path = "/app/api/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(HttpServletRequest request) {
         BooleanSupplier live = apiToken.allows(request) ? () -> true
                 : sessions.liveness(request).orElse(() -> false);
         SseEmitter emitter = new SseEmitter(0L);  // no timeout: the heartbeat finds a client that left
-        new Stream(emitter, events, live).start();
+        new Stream(emitter, events, live, heartbeat).start();
         return emitter;
     }
 
@@ -68,13 +72,15 @@ public class AppStreamController {
         private final BlockingQueue<ChatEvents.ChatEvent> queue = new ArrayBlockingQueue<>(QUEUE);
         private final AutoCloseable subscription;
         private final BooleanSupplier live;
+        private final long heartbeatNanos;
         private volatile boolean ended;
         private volatile boolean overflowed;
-        private Thread writer;
+        private volatile Thread writer;
 
-        Stream(SseEmitter emitter, ChatEvents events, BooleanSupplier live) {
+        Stream(SseEmitter emitter, ChatEvents events, BooleanSupplier live, Duration heartbeat) {
             this.emitter = emitter;
             this.live = live;
+            this.heartbeatNanos = heartbeat.toNanos();
             this.subscription = events.subscribe(e -> {
                 if (!ended && !queue.offer(e)) {
                     overflowed = true;
@@ -94,14 +100,17 @@ public class AppStreamController {
             try {
                 // At once, so the response starts and the page knows it is listening.
                 emitter.send(SseEmitter.event().comment("connected"));
+                long nextBeat = System.nanoTime() + heartbeatNanos;
                 while (!ended) {
-                    ChatEvents.ChatEvent e = queue.poll(HEARTBEAT.toMillis(), TimeUnit.MILLISECONDS);
+                    ChatEvents.ChatEvent e = queue.poll(Math.max(0, nextBeat - System.nanoTime()), TimeUnit.NANOSECONDS);
                     if (ended) break;
-                    if (e == null) {
+                    if (System.nanoTime() - nextBeat >= 0) {
+                        // Every heartbeat, however busy the stream: a session that ended ends it.
                         if (!live.getAsBoolean()) break;  // signed out or expired: the page signs in again
-                        emitter.send(SseEmitter.event().comment("ping"));
-                        continue;
+                        if (e == null) emitter.send(SseEmitter.event().comment("ping"));
+                        nextBeat = System.nanoTime() + heartbeatNanos;
                     }
+                    if (e == null) continue;
                     Map.Entry<String, Map<String, Object>> view = AppViews.event(e);
                     String data;
                     try {

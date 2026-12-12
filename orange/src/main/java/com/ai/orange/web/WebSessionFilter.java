@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Set;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -54,7 +55,10 @@ public final class WebSessionFilter extends OncePerRequestFilter {
             response.getWriter().write("{\"error\":\"a write needs the header " + WRITE_HEADER + ": 1\"}");
             return;
         }
-        if (sessions.valid(request)) request.setAttribute(WebSessions.ATTRIBUTE, Boolean.TRUE);
+        sessions.use(request).ifPresent(use -> {
+            request.setAttribute(WebSessions.ATTRIBUTE, Boolean.TRUE);
+            use.renewed().ifPresent(c -> response.addHeader(HttpHeaders.SET_COOKIE, c.toString()));
+        });
         chain.doFilter(request, response);
     }
 }

@@ -1,9 +1,18 @@
 package com.ai.orange.web;
 
+import static com.ai.orange.db.jooq.Tables.RUNS;
 import static com.ai.orange.db.jooq.Tables.WEB_SESSIONS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ai.orange.TestcontainersConfiguration;
+import com.ai.orange.mcp.RunTokens;
+import com.ai.orange.run.Run;
+import com.ai.orange.run.RunKind;
+import com.ai.orange.run.RunRepository;
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.util.UUID;
+import org.jooq.JSONB;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,6 +29,9 @@ import java.util.stream.Collectors;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -35,6 +47,7 @@ import org.springframework.test.context.NestedTestConfiguration.EnclosingConfigu
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "orange.api.token=t0ken")
 @Import(TestcontainersConfiguration.class)
+@ExtendWith(OutputCaptureExtension.class)
 class WebAuthIT {
 
     @LocalServerPort int port;
@@ -81,9 +94,11 @@ class WebAuthIT {
         assertThat(cookies).hasSize(1);
         List<String> parts = Arrays.stream(cookies.getFirst().split(";")).map(String::strip).toList();
         assertThat(parts.getFirst()).matches("orange_session=[A-Za-z0-9_-]{43}");
-        assertThat(Set.copyOf(parts.subList(1, parts.size())))
-                .isEqualTo(Set.of("HttpOnly", "Secure", "SameSite=Strict", "Path=/app"));
-        assertThat(parts).hasSize(5);
+        // Kept 30 days, the session's idle limit, so the phone's home-screen app stays signed in.
+        assertThat(parts.stream().filter(p -> p.startsWith("Expires=")).toList()).hasSize(1);
+        assertThat(Set.copyOf(parts.subList(1, parts.size()).stream().filter(p -> !p.startsWith("Expires=")).toList()))
+                .isEqualTo(Set.of("HttpOnly", "Secure", "SameSite=Strict", "Path=/app", "Max-Age=2592000"));
+        assertThat(parts).hasSize(7);
         assertThat(send("GET", "/app/api/me", null, "Cookie", parts.getFirst()).statusCode()).isEqualTo(200);
     }
 
@@ -167,6 +182,52 @@ class WebAuthIT {
     }
 
     @Test
+    void cookieRenewedOnUseAtMostDaily() throws Exception {
+        String cookie = loggedIn();
+        String hash = sha256(cookie.substring("orange_session=".length()));
+
+        HttpResponse<String> fresh = send("GET", "/app/api/me", null, "Cookie", cookie);
+        assertThat(fresh.statusCode()).isEqualTo(200);
+        assertThat(fresh.headers().allValues("Set-Cookie")).isEmpty();
+
+        dsl.update(WEB_SESSIONS).set(WEB_SESSIONS.LAST_USED_AT, OffsetDateTime.now().minusHours(25))
+                .where(WEB_SESSIONS.ID_HASH.eq(hash)).execute();
+        HttpResponse<String> dayLater = send("GET", "/app/api/chats", null, "Cookie", cookie);
+        assertThat(dayLater.statusCode()).isEqualTo(200);
+        List<String> renewed = dayLater.headers().allValues("Set-Cookie");
+        assertThat(renewed).singleElement().satisfies(c -> {
+            assertThat(c.split(";")[0].strip()).isEqualTo(cookie);  // the same session, kept 30 more days
+            assertThat(c).contains("Max-Age=2592000").contains("HttpOnly").contains("Secure")
+                    .contains("SameSite=Strict").contains("Path=/app");
+        });
+
+        // Once renewed, not again the same day.
+        assertThat(send("GET", "/app/api/me", null, "Cookie", cookie).headers().allValues("Set-Cookie")).isEmpty();
+    }
+
+    @Test
+    void cookieDoesNotOpenOtherSpellings() throws Exception {
+        String cookie = loggedIn();
+
+        for (String path : List.of("/app/api/../tasks", "/app/api/%2e%2e/tasks", "/app/api;x/chats",
+                "/app/api/chats;x", "/APP/api/chats", "/app/API/chats", "/app//api/chats", "/app/api/%2e%2e/attention")) {
+            int status = send("GET", path, null, "Cookie", cookie).statusCode();
+            assertThat(status).as(path).isIn(400, 403);
+        }
+        assertThat(send("GET", "/app/api/chats", null, "Cookie", cookie).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void malformedLoginIsNotLogged(CapturedOutput output) throws Exception {
+        HttpResponse<String> res = send("POST", "/app/api/login", "{\"token\":\"t0ken-SECRET-x7q", "X-Orange-Request", "1");
+
+        assertThat(res.statusCode()).isEqualTo(400);
+        assertThat(res.body()).doesNotContain("SECRET-x7q");
+        assertThat(res.headers().allValues("Set-Cookie")).isEmpty();
+        assertThat(output.getAll()).doesNotContain("SECRET-x7q");
+    }
+
+    @Test
     void logoutEndsSession() throws Exception {
         String cookie = loggedIn();
 
@@ -217,6 +278,8 @@ class WebAuthIT {
     class NoTokenConfigured {
 
         @LocalServerPort int openPort;
+        @Autowired RunRepository runs;
+        @Autowired DSLContext openDsl;  // this context's database, not the enclosing test's
 
         @Test
         void noTokenConfiguredIsOpen() throws Exception {
@@ -228,6 +291,28 @@ class WebAuthIT {
             HttpResponse<String> login = login(openPort, "anything");
             assertThat(login.statusCode()).isEqualTo(204);
             assertThat(login.headers().allValues("Set-Cookie")).isEmpty();
+        }
+
+        @Test
+        void aRunsTokenIsRefusedEvenWhenOpen() throws Exception {
+            String token = RunTokens.newToken();
+            Run run = runs.insertRunning(RunKind.CHAT, "chat", null, "w", Duration.ofMinutes(5),
+                    JSONB.valueOf("{\"chat_id\":\"" + UUID.randomUUID() + "\"}"));
+            runs.recordRoute(run.id(), "medium", "claude-sonnet-5-5", "medium", "claude-code", "subscription",
+                    new BigDecimal("4"), null, RunTokens.hash(token), null);
+            try {
+                assertThat(send(openPort, "GET", "/app/api/chats", null, "Authorization", "Bearer " + token)
+                        .statusCode()).isEqualTo(403);
+                assertThat(send(openPort, "GET", "/app/api/stream", null, "Authorization", "Bearer " + token)
+                        .statusCode()).isEqualTo(403);
+                assertThat(send(openPort, "POST", "/app/api/chats", "{\"text\":\"hi\"}", "Authorization",
+                        "Bearer " + token, "X-Orange-Request", "1").statusCode()).isEqualTo(403);
+                // Any other bearer is no run's: open, as without one.
+                assertThat(send(openPort, "GET", "/app/api/chats", null, "Authorization", "Bearer whatever")
+                        .statusCode()).isEqualTo(200);
+            } finally {
+                openDsl.deleteFrom(RUNS).where(RUNS.ID.eq(run.id())).execute();
+            }
         }
     }
 }

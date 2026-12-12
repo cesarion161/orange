@@ -6,6 +6,9 @@ import com.ai.orange.chat.ChatEvents;
 import com.ai.orange.chat.ChatRepository;
 import com.ai.orange.chat.ChatService;
 import com.ai.orange.config.ApiToken;
+import com.ai.orange.json.Json;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -61,10 +64,16 @@ public class AppApiController {
      * configured the app is open: 204 without a cookie.
      */
     @PostMapping("/login")
-    public ResponseEntity<Object> login(@RequestBody(required = false) Map<String, Object> body,
-                                        HttpServletRequest request) {
+    public ResponseEntity<Object> login(@RequestBody(required = false) String body, HttpServletRequest request) {
         if (!apiToken.configured()) return ResponseEntity.noContent().build();
-        String token = body != null && body.get("token") instanceof String s ? s : null;
+        // Read here, not by the JSON converter: its parse errors are logged and may quote the token.
+        String token;
+        try {
+            JsonNode node = body == null ? null : Json.mapper().readTree(body);
+            token = node != null && node.path("token").isTextual() ? node.path("token").asText() : null;
+        } catch (JsonProcessingException e) {
+            return ResponseEntity.badRequest().body(Map.of("error", "the body is {\"token\": \"<orange's API token>\"}"));
+        }
         Optional<ResponseCookie> cookie = sessions.signIn(token, request.getHeader(HttpHeaders.USER_AGENT));
         if (cookie.isEmpty()) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "that is not orange's API token"));

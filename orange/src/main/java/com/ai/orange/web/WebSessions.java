@@ -8,6 +8,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Optional;
@@ -20,7 +21,7 @@ import org.springframework.stereotype.Component;
 /**
  * The web app's sign-in (steering-chats spec §8.2): the API token, once, buys a random session id
  * that travels only in the {@code orange_session} cookie ({@code HttpOnly; Secure; SameSite=Strict;
- * Path=/app}). Only its SHA-256 is stored; a session idle for {@link #IDLE} is gone. The id is never
+ * Path=/app; Max-Age} of {@link #IDLE}, so the phone's home-screen app stays signed in). Only its SHA-256 is stored; a session idle for {@link #IDLE} is gone. The id is never
  * logged, put in a URL or returned in a body.
  *
  * <p>The cookie is read only by {@link WebSessionFilter}, which runs only for {@code /app/api/**},
@@ -36,6 +37,8 @@ public class WebSessions {
     public static final String PATH = "/app";
     /** A session unused for this long is gone. */
     public static final Duration IDLE = Duration.ofDays(30);
+    /** A cookie is issued again when its session was last used longer ago than this. */
+    public static final Duration RENEW_AFTER = Duration.ofDays(1);
     /** The request attribute {@link WebSessionFilter} sets when the request's cookie names a live session. */
     public static final String ATTRIBUTE = WebSessions.class.getName() + ".signedIn";
 
@@ -64,17 +67,29 @@ public class WebSessions {
         repo.insert(hash(id), userAgent == null ? null
                 : userAgent.substring(0, Math.min(userAgent.length(), USER_AGENT_MAX)));
         log.info("web app: signed in");
-        return Optional.of(cookie(id, null));
+        return Optional.of(cookie(id, IDLE));
     }
 
-    /** Whether the request's cookie names a live session; marks it used. An expired one is deleted. */
-    public boolean valid(HttpServletRequest request) {
+    /** A live session the request's cookie named; {@code renewed} is its cookie again when it is due. */
+    public record Use(Optional<ResponseCookie> renewed) {}
+
+    /**
+     * Whether the request's cookie names a live session; marks it used. An expired one is deleted.
+     * The browser keeps the cookie {@link #IDLE}, so once a session was last used more than
+     * {@link #RENEW_AFTER} ago its cookie is issued again (same id), keeping the browser's expiry in
+     * step with the server's sliding one at one {@code Set-Cookie} a day at most.
+     */
+    public Optional<Use> use(HttpServletRequest request) {
         Optional<String> id = id(request);
-        if (id.isEmpty()) return false;
+        if (id.isEmpty()) return Optional.empty();
         String hash = hash(id.get());
-        if (repo.touch(hash, IDLE)) return true;
-        repo.delete(hash);  // unknown, or idle too long: an expired row goes now rather than at the sweep
-        return false;
+        Optional<OffsetDateTime> before = repo.use(hash, IDLE);
+        if (before.isEmpty()) {
+            repo.delete(hash);  // unknown, or idle too long: an expired row goes now rather than at the sweep
+            return Optional.empty();
+        }
+        boolean due = before.get().isBefore(OffsetDateTime.now().minus(RENEW_AFTER));
+        return Optional.of(new Use(due ? Optional.of(cookie(id.get(), IDLE)) : Optional.empty()));
     }
 
     /**
@@ -98,10 +113,8 @@ public class WebSessions {
     }
 
     private static ResponseCookie cookie(String value, Duration maxAge) {
-        ResponseCookie.ResponseCookieBuilder b = ResponseCookie.from(COOKIE, value)
-                .httpOnly(true).secure(true).sameSite("Strict").path(PATH);
-        if (maxAge != null) b.maxAge(maxAge);
-        return b.build();
+        return ResponseCookie.from(COOKIE, value).httpOnly(true).secure(true).sameSite("Strict").path(PATH)
+                .maxAge(maxAge).build();
     }
 
     private static Optional<String> id(HttpServletRequest request) {

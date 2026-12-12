@@ -1,6 +1,7 @@
 package com.ai.orange.config;
 
 import com.ai.orange.github.GithubProperties;
+import com.ai.orange.mcp.RunTokens;
 import com.ai.orange.mcp.SteeringAccess;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.web.WebSessionFilter;
@@ -58,10 +59,15 @@ public class SecurityConfig {
         // The web app's JSON API: the API token, or the cookie of a live web session that
         // WebSessionFilter (run for /app/api/** only) found. Only this rule reads what it found, so the
         // cookie opens nothing else. A chat run's token is neither, so it is refused here.
+        // With no API token configured the app is open, but a run's token is still never the user
+        // (as on /mcp/steering): a request that presents one is refused.
         AuthorizationManager<RequestAuthorizationContext> appApi = (authentication, context) -> {
             HttpServletRequest request = context.getRequest();
-            return new AuthorizationDecision(WebSessionFilter.writeAllowed(request)
-                    && (apiToken.allows(request) || Boolean.TRUE.equals(request.getAttribute(WebSessions.ATTRIBUTE))));
+            if (!WebSessionFilter.writeAllowed(request)) return new AuthorizationDecision(false);
+            if (Boolean.TRUE.equals(request.getAttribute(WebSessions.ATTRIBUTE))) return new AuthorizationDecision(true);
+            if (apiToken.configured()) return new AuthorizationDecision(apiToken.allows(request));
+            boolean runToken = RunTokens.bearer(request).map(t -> runs.existsByTokenHash(RunTokens.hash(t))).orElse(false);
+            return new AuthorizationDecision(!runToken);
         };
         http
                 // No browser forms: writes are HMAC- or token-authenticated, and the web app's cookie writes

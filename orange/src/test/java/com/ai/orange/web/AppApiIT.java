@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.ai.orange.TestcontainersConfiguration;
 import com.ai.orange.chat.Chat;
 import com.ai.orange.chat.ChatAction;
+import com.ai.orange.chat.ChatEvents;
 import com.ai.orange.chat.ChatMessage;
 import com.ai.orange.chat.ChatRepository;
 import com.ai.orange.chat.ChatService;
@@ -34,6 +35,11 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.web.servlet.HandlerMapping;
+import org.springframework.web.servlet.handler.SimpleUrlHandlerMapping;
+import org.springframework.web.servlet.resource.CachingResourceResolver;
+import org.springframework.web.servlet.resource.ResourceHttpRequestHandler;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
@@ -42,7 +48,7 @@ import org.springframework.test.context.DynamicPropertySource;
 
 /** The web app's JSON API and live stream (steering-chats spec §8), signed in with the cookie. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "orange.api.token=t0ken")
+        properties = {"orange.api.token=t0ken", "orange.web.stream-heartbeat=PT1S"})
 @Import(TestcontainersConfiguration.class)
 class AppApiIT {
 
@@ -57,6 +63,8 @@ class AppApiIT {
     @Autowired ChatRepository chats;
     @Autowired ChatService service;
     @Autowired DSLContext dsl;
+    @Autowired ChatEvents events;
+    @Autowired @Qualifier("resourceHandlerMapping") HandlerMapping resources;
 
     final String tag = "app-api-" + UUID.randomUUID();
     final List<UUID> created = new CopyOnWriteArrayList<>();
@@ -146,6 +154,56 @@ class AppApiIT {
         } finally {
             reader.cancel(true);
             stream.body().close();
+        }
+    }
+
+    @Test
+    void streamEndsAfterLogoutEvenWhileBusy() throws Exception {
+        HttpResponse<Stream<String>> stream = WebAuthIT.HTTP.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/app/api/stream"))
+                        .header("Cookie", cookie).GET().build(),
+                HttpResponse.BodyHandlers.ofLines());
+        assertThat(stream.statusCode()).isEqualTo(200);
+        List<String> lines = new CopyOnWriteArrayList<>();
+        CompletableFuture<Void> reader = CompletableFuture.runAsync(() -> stream.body().forEach(lines::add));
+        // Events keep coming, faster than the heartbeat: the stream is never idle.
+        Thread busy = Thread.ofVirtual().start(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                events.publish(new ChatEvents.ListChanged(UUID.randomUUID()));
+                try {
+                    TimeUnit.MILLISECONDS.sleep(100);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        });
+        try {
+            waitFor(() -> lines.stream().filter(l -> l.equals("event:list")).count() >= 3, Duration.ofSeconds(10));
+            assertThat(reader).isNotDone();
+
+            assertThat(write("POST", "/app/api/logout", null).statusCode()).isEqualTo(204);
+
+            reader.get(10, TimeUnit.SECONDS);  // the server ended the stream
+        } finally {
+            busy.interrupt();
+            reader.cancel(true);
+        }
+    }
+
+    @Test
+    void indexFallbackIsNotCachedPerPath() throws Exception {
+        ResourceHttpRequestHandler app = (ResourceHttpRequestHandler) ((SimpleUrlHandlerMapping) resources)
+                .getUrlMap().get("/app/**");
+        assertThat(app.getResourceResolvers()).noneMatch(r -> r instanceof CachingResourceResolver);
+
+        for (int i = 0; i < 5; i++) {
+            HttpResponse<String> page = WebAuthIT.send(port, "GET", "/app/c/" + UUID.randomUUID(), null);
+            assertThat(page.statusCode()).isEqualTo(200);
+            assertThat(page.body()).contains("orange-app-test-index");
+        }
+        // A missing file is a 404, not the page.
+        for (String path : List.of("/app/icons/missing.png", "/app/manifest.webmanifest", "/app/assets/missing.js")) {
+            assertThat(WebAuthIT.send(port, "GET", path, null).statusCode()).as(path).isEqualTo(404);
         }
     }
 

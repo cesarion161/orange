@@ -4,6 +4,7 @@ import static com.ai.orange.db.jooq.Tables.WEB_SESSIONS;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.util.Optional;
 import org.jooq.DSLContext;
 import org.springframework.stereotype.Repository;
 
@@ -19,6 +20,17 @@ public class WebSessionRepository {
 
     public void insert(String idHash, String userAgent) {
         dsl.insertInto(WEB_SESSIONS).set(WEB_SESSIONS.ID_HASH, idHash).set(WEB_SESSIONS.USER_AGENT, userAgent).execute();
+    }
+
+    /**
+     * Marks the session used now and returns when it was last used before; empty when it is unknown
+     * or was idle longer than {@code idle}.
+     */
+    public Optional<OffsetDateTime> use(String idHash, Duration idle) {
+        OffsetDateTime before = dsl.select(WEB_SESSIONS.LAST_USED_AT).from(WEB_SESSIONS)
+                .where(WEB_SESSIONS.ID_HASH.eq(idHash)).fetchOne(WEB_SESSIONS.LAST_USED_AT);
+        if (before == null || !touch(idHash, idle)) return Optional.empty();
+        return Optional.of(before);
     }
 
     /** Marks the session used now; false when it is unknown or was idle longer than {@code idle}. */
