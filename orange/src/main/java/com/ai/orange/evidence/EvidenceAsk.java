@@ -6,11 +6,15 @@ import com.ai.orange.attention.AttentionService;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.SpaceItem;
+import com.ai.orange.project.SpaceRepository;
 import com.ai.orange.project.SpaceService;
 import com.ai.orange.project.WorkConventions;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import java.time.OffsetDateTime;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.stereotype.Component;
 
 /**
@@ -29,9 +33,12 @@ public class EvidenceAsk {
     private final SpaceService space;
     private final AttentionService attention;
     private final AttentionRepository attentionItems;
+    private final SpaceRepository spaceItems;
 
-    public EvidenceAsk(SpaceService space, AttentionService attention, AttentionRepository attentionItems) {
+    public EvidenceAsk(SpaceService space, AttentionService attention, AttentionRepository attentionItems,
+                       SpaceRepository spaceItems) {
         this.space = space;
+        this.spaceItems = spaceItems;
         this.attention = attention;
         this.attentionItems = attentionItems;
     }
@@ -41,9 +48,11 @@ public class EvidenceAsk {
     }
 
     /**
-     * What a trial that failed or could not run tells the user: the item is filed, or the one still open
-     * is rewritten, with the commands, the head they ran on and the end of their output. An item that was
-     * already answered stays answered; the trial then files one of its own head.
+     * What a trial that failed or could not run tells the user: the project's one item is filed, or
+     * rewritten while it is open, with the commands, the head they ran on and the end of their output.
+     * Once the user answered it, orange stays silent (a failing head is no news) until the user sets the
+     * project's {@code evidence} or {@code done} convention again: a trial after that files one new item,
+     * keyed by that setting.
      */
     public void trialFailed(Project project, EvidenceTrial trial) {
         if (project == null || trial == null) return;
@@ -68,10 +77,29 @@ public class EvidenceAsk {
                 .append("\nIf this project needs no checks, set its \"done\" convention to [\"committed\"] or [].");
         String title = project.name() + (EvidenceTrial.FAILED.equals(trial.result())
                 ? ": the detected tests failed on the base" : ": the detected tests could not be tried");
-        Optional<AttentionItem> filed = attentionItems.findByKey(key(project));
-        if (filed.isPresent() && attentionItems.updateText(filed.get().id(), title, body.toString())) return;
-        String dedupe = filed.isPresent() ? key(project) + ":" + trial.headSha() : key(project);
+        String dedupe = key(project);
+        Optional<AttentionItem> filed = attentionItems.findByKey(dedupe);
+        for (int hops = 0; filed.isPresent() && AttentionItem.RESOLVED.equals(filed.get().status()); hops++) {
+            Optional<SpaceItem> since = userSettingAfter(project, filed.get().resolvedAt());
+            if (since.isEmpty() || hops > 20) return;
+            dedupe = key(project) + ":" + since.get().id();
+            filed = attentionItems.findByKey(dedupe);
+        }
+        if (filed.isPresent()) {
+            attentionItems.updateText(filed.get().id(), title, body.toString());
+            return;
+        }
         attention.raise(EVIDENCE_MISSING, dedupe, AttentionItem.NORMAL, project.id(), null, title, body.toString());
+    }
+
+    /** The newest project-wide {@code evidence} or {@code done} convention the user set after {@code at}. */
+    private Optional<SpaceItem> userSettingAfter(Project project, OffsetDateTime at) {
+        return spaceItems.find(project.id(), Set.of(SpaceItem.ACTIVE, SpaceItem.SUPERSEDED)).stream()
+                .filter(i -> SpaceItem.CONVENTION.equals(i.kind()) && i.sessionId() == null
+                        && SpaceItem.USER.equals(i.authorKind())
+                        && (WorkConventions.EVIDENCE.equals(i.key()) || WorkConventions.DONE.equals(i.key()))
+                        && (at == null || i.createdAt().isAfter(at)))
+                .max(Comparator.comparing(SpaceItem::createdAt));
     }
 
     /** Files the item, once per project (a user who dropped the proposal does not get it again). */

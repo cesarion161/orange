@@ -38,11 +38,18 @@ public class EvidenceTrialRepository {
                 .returning().fetchOptional().map(EvidenceTrialRepository::toDomain);
     }
 
-    public void finish(UUID id, String result, String outputTail) {
-        dsl.update(EVIDENCE_TRIALS)
+    /**
+     * Records how the trial's run {@code runId} ended. False, and nothing written, when the trial is no
+     * longer {@code running} under that run: a stale ender (the sweep finishing a run the post-run step
+     * finished, or an old run of a trial that was retried since) never overwrites a newer result.
+     */
+    public boolean finish(UUID id, UUID runId, String result, String outputTail) {
+        return dsl.update(EVIDENCE_TRIALS)
                 .set(EVIDENCE_TRIALS.RESULT, result)
                 .set(EVIDENCE_TRIALS.OUTPUT_TAIL, outputTail)
-                .where(EVIDENCE_TRIALS.ID.eq(id)).execute();
+                .where(EVIDENCE_TRIALS.ID.eq(id).and(EVIDENCE_TRIALS.RUN_ID.isNotDistinctFrom(runId))
+                        .and(EVIDENCE_TRIALS.RESULT.eq(EvidenceTrial.RUNNING)))
+                .execute() > 0;
     }
 
     /** The newest trial of a repo of a project. */

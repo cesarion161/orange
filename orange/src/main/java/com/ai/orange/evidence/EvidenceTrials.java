@@ -61,7 +61,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * run's directory, each command in a container of its own. When all pass, orange puts them in force
  * itself, authored {@code orange}, records a decision and resolves the {@code evidence_missing} item.
  * When any fails, or the trial cannot run, nothing goes in force and the item is filed or updated
- * with what happened ({@link EvidenceAsk#trialFailed}).
+ * with what happened ({@link EvidenceAsk#trialFailed}); a run that only stopped (a restart, a lease
+ * that ran out, a cancel) tells nothing, and the sweep tries the head again.
  *
  * <p>Only the detector's fixed table qualifies (orange's own strings, never text from the repo or a
  * model), only in container mode, one trial per project, repo and head, and never for a project where
@@ -107,6 +108,13 @@ public class EvidenceTrials {
     private final Duration recheck;
     /** When {@link #sweep} last looked at a project's base. */
     private final Map<UUID, Instant> looked = new ConcurrentHashMap<>();
+    /**
+     * Heads in which the detector found nothing, as {@code project/repo/head}: such a head is not cloned
+     * again at every recheck. Kept in memory; a restart reads each one once more.
+     */
+    private final Set<String> nothingDetected = ConcurrentHashMap.newKeySet();
+    /** How many times a head was cloned to detect commands; for tests. */
+    private final java.util.concurrent.atomic.AtomicLong detections = new java.util.concurrent.atomic.AtomicLong();
 
     public EvidenceTrials(ContainerRuntime containers, ProjectRepository projects, RepoRepository repos,
                           Mirrors mirrors, WorkConventions work, SpaceService space, SpaceRepository spaceItems,
@@ -186,6 +194,7 @@ public class EvidenceTrials {
      * Queues a trial for the project when it is eligible: container mode, active, nothing in force, the
      * user never dropped evidence, the detector finds commands at {@code origin/<base>}'s head, and that
      * head has no trial yet, or only one that could not run ({@code unavailable}), which is tried again. Fetches the project's mirror first.
+     * A head in which nothing was detected is remembered (in memory) and not cloned again.
      *
      * @return the queued run's id; empty when not eligible
      */
@@ -224,8 +233,11 @@ public class EvidenceTrials {
         // a lease that ran out, Docker down) said nothing about the commands, and is tried again.
         Optional<EvidenceTrial> earlier = trials.findByHead(projectId, repo.id(), head);
         if (earlier.isPresent() && !EvidenceTrial.UNAVAILABLE.equals(earlier.get().result())) return Optional.empty();
+        String seen = projectId + "/" + repo.id() + "/" + head;
+        if (nothingDetected.contains(seen)) return Optional.empty();
         List<String> detected = detect(mirror, ref);
         if (detected.isEmpty()) {
+            nothingDetected.add(seen);
             log.info("no evidence trial for {}: nothing detected at {}@{}", p.name(), base, shortSha(head));
             return Optional.empty();
         }
@@ -264,6 +276,7 @@ public class EvidenceTrials {
 
     /** {@link EvidenceDetector} on a checkout of {@code ref} that no container sees; nothing when it cannot be read. */
     private List<String> detect(Path mirror, String ref) {
+        detections.incrementAndGet();
         Path dir = harness.runRoot().resolve("trial-detect-" + UUID.randomUUID()).toAbsolutePath();
         try {
             return EvidenceDetector.detect(workspaces.cloneRef(mirror, ref, dir));
@@ -278,6 +291,11 @@ public class EvidenceTrials {
                 // left for RunRetention
             }
         }
+    }
+
+    /** How many heads were cloned to detect commands since start. */
+    long detections() {
+        return detections.get();
     }
 
     @EventListener
@@ -300,7 +318,7 @@ public class EvidenceTrials {
     public void sweep() {
         for (EvidenceTrialRepository.Ended e : trials.runningWithEndedRun()) {
             try {
-                ended(e.trial(), EvidenceTrial.UNAVAILABLE, unavailable(e.runError()));
+                ended(e.trial(), EvidenceTrial.UNAVAILABLE, unavailable(e.runError()), e.runError());
             } catch (RuntimeException ex) {
                 log.warn("could not finish evidence trial {}: {}", e.trial().id(), ex.toString());
             }
@@ -381,13 +399,10 @@ public class EvidenceTrials {
             if (v.passed()) {
                 passed(trial, inputBase(run));
             } else {
-                EvidenceGap gap = v.gaps().isEmpty() ? null : v.gaps().getFirst();
-                String tail = gap == null ? "" : "$ " + gap.command() + "  (exit " + gap.exitCode() + ")\n"
-                        + (gap.outputTail() == null ? "" : gap.outputTail());
-                ended(trial, EvidenceTrial.FAILED, tail);
+                ended(trial, EvidenceTrial.FAILED, failedTail(v.gaps().isEmpty() ? null : v.gaps().getFirst()), null);
             }
         } else {
-            ended(trial, EvidenceTrial.UNAVAILABLE, unavailable(result.reason()));
+            ended(trial, EvidenceTrial.UNAVAILABLE, unavailable(result.reason()), result.reason());
         }
     }
 
@@ -397,7 +412,10 @@ public class EvidenceTrials {
         String commands = String.join(", ", trial.commands());
         tx.executeWithoutResult(s -> {
             projects.lock(projectId);
-            trials.finish(trial.id(), EvidenceTrial.PASSED, null);
+            if (!trials.finish(trial.id(), trial.runId(), EvidenceTrial.PASSED, null)) {
+                log.info("evidence trial {}: already finished; run {} is stale", trial.id(), trial.runId());
+                return;
+            }
             Project p = projects.findById(projectId).orElse(null);
             Optional<String> why = p == null ? Optional.of("the project is gone") : whyNot(facts(p));
             if (why.isPresent()) {
@@ -429,20 +447,47 @@ public class EvidenceTrials {
         });
     }
 
-    /** A trial that failed or could not run: nothing goes in force, and the item says what happened. */
-    private void ended(EvidenceTrial trial, String result, String outputTail) {
+    /**
+     * A trial that failed or could not run: nothing goes in force, and the item says what happened,
+     * except for a run that only stopped ({@link #retried}): the sweep tries that head again, so there is
+     * nothing to tell yet.
+     *
+     * @param runError how the run ended when it could not run the trial; null for a trial that failed
+     */
+    private void ended(EvidenceTrial trial, String result, String outputTail, String runError) {
         UUID projectId = trial.projectId();
         tx.executeWithoutResult(s -> {
             projects.lock(projectId);
-            trials.finish(trial.id(), result, outputTail);
+            if (!trials.finish(trial.id(), trial.runId(), result, outputTail)) {
+                log.info("evidence trial {}: already finished; run {} is stale", trial.id(), trial.runId());
+                return;
+            }
             Project p = projects.findById(projectId).orElse(null);
-            if (p != null && Project.ACTIVE.equals(p.status()) && !evidenceInForce(projectId)) {
+            if (p != null && Project.ACTIVE.equals(p.status()) && !evidenceInForce(projectId)
+                    && !retried(runError)) {
                 ask.trialFailed(p, new EvidenceTrial(trial.id(), projectId, trial.repoId(), trial.headSha(),
                         trial.commands(), result, outputTail, trial.runId(), trial.createdAt()));
             }
             log.info("evidence trial {} of {}: {}", trial.id(), p == null ? projectId : p.name(), result);
             finished(new TrialFinished(projectId, false));
         });
+    }
+
+    /** Run ends that say nothing about the commands or the setup: the run stopped, and the sweep retries it. */
+    static boolean retried(String runError) {
+        return runError != null && Set.of("coordinator_restart", "lease_expired", "lease_lost", "cancelled")
+                .contains(runError);
+    }
+
+    /** What exit code 127 means in a trial: the command is not in the worker image. */
+    static final String EXIT_127 = "the worker image lacks this tool; build it with worker/build.sh --base "
+            + "<an image that has it>";
+
+    /** The item's lines of a failed command: the command, its exit (127 worded), the end of its output. */
+    static String failedTail(EvidenceGap gap) {
+        if (gap == null) return "";
+        String exit = "exit " + gap.exitCode() + (Integer.valueOf(127).equals(gap.exitCode()) ? ": " + EXIT_127 : "");
+        return "$ " + gap.command() + "  (" + exit + ")\n" + (gap.outputTail() == null ? "" : gap.outputTail());
     }
 
     /** What the item says of a trial that could not run, by how its run ended. */

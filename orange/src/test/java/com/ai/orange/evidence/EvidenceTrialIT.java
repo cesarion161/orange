@@ -1,5 +1,6 @@
 package com.ai.orange.evidence;
 
+import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
 import static com.ai.orange.harness.container.ContainerTestSupport.containersOf;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -7,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.ai.orange.TestcontainersConfiguration;
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.attention.AttentionService;
 import com.ai.orange.harness.FakeClaude;
 import com.ai.orange.harness.container.ContainerTestSupport;
 import com.ai.orange.planner.PlanApproval;
@@ -16,6 +18,7 @@ import com.ai.orange.project.ProjectRepository;
 import com.ai.orange.project.ProjectService;
 import com.ai.orange.project.SpaceItem;
 import com.ai.orange.project.SpaceRepository;
+import com.ai.orange.project.SpaceService;
 import com.ai.orange.project.WorkConventions;
 import com.ai.orange.repo.FakeGithub;
 import com.ai.orange.repo.Repo;
@@ -86,6 +89,8 @@ class EvidenceTrialIT {
     @Autowired SpaceRepository space;
     @Autowired WorkConventions work;
     @Autowired AttentionRepository attention;
+    @Autowired AttentionService attentionService;
+    @Autowired SpaceService spaceService;
     @Autowired SchedulerPause pause;
     @Autowired DSLContext dsl;
     @Autowired ApplicationEvents events;
@@ -262,10 +267,11 @@ class EvidenceTrialIT {
 
         trials.sweep();
 
-        // The trial could not run: the item says so, and nothing went in force.
+        // The run only stopped: nothing went in force, and there is nothing to tell the user yet.
         assertThat(evidenceInForce(f.project())).isEmpty();
-        AttentionItem item = attention.findByKey(EvidenceAsk.key(f.project())).orElseThrow();
-        assertThat(item.body()).contains("could not").contains("lease_expired");
+        assertThat(trialRows.findByRun(runId)).isEmpty();
+        assertThat(attention.findByKey(EvidenceAsk.key(f.project()))).as("no item for a run that only stopped")
+                .isEmpty();
         // That said nothing about the commands: the same head is tried again, with a new run.
         EvidenceTrial again = trialRows.latest(f.project().id(), f.repo().id()).orElseThrow();
         assertThat(again.id()).isEqualTo(trial.id());
@@ -278,6 +284,78 @@ class EvidenceTrialIT {
         // And this time it runs: its commands go in force.
         execute(again.runId());
         assertThat(evidenceInForce(f.project())).isPresent();
+    }
+
+    /** A trial docker could not start says why: that is the user's to fix (the image, the daemon). */
+    @Test
+    void aTrialDockerCouldNotStartFilesTheItem() {
+        Fixture f = project("exit 0");
+        UUID runId = trials.request(f.project().id()).orElseThrow();
+        claim(runId);
+        runs.finish(runId, RunStatus.FAILED, "container_unavailable", BigDecimal.ZERO, 0, 0, 0, null);
+
+        trials.sweep();
+
+        AttentionItem item = attention.findByKey(EvidenceAsk.key(f.project())).orElseThrow();
+        assertThat(item.body()).contains("could not").contains("container_unavailable");
+    }
+
+    /**
+     * One item per project: once the user answered it, a failing head is no news; orange speaks again
+     * only after the user set the project's {@code evidence} or {@code done} convention.
+     */
+    @Test
+    void anAnsweredItemStaysAnsweredUntilTheUserSetsEvidenceOrDone() throws Exception {
+        Fixture f = project("echo first; exit 3");
+        execute(trials.request(f.project().id()).orElseThrow());
+        AttentionItem first = attention.findByKey(EvidenceAsk.key(f.project())).orElseThrow();
+        attentionService.resolve(first.id(), "later", "user");
+
+        GITHUB.commit(f.key(), "main", "test.sh", "echo second; exit 3\n");
+        execute(trials.request(f.project().id()).orElseThrow());
+
+        assertThat(evidenceItems(f.project())).as("silent: no new item per failing head").singleElement()
+                .satisfies(i -> {
+                    assertThat(i.status()).isEqualTo(AttentionItem.RESOLVED);
+                    assertThat(i.body()).contains("first").doesNotContain("second");
+                });
+
+        SpaceItem done = spaceService.setConvention(f.project().id(), null, WorkConventions.DONE,
+                com.ai.orange.json.Json.mapper().readTree("[\"evidence\", \"integrated\"]"), SpaceService.Author.USER);
+        GITHUB.commit(f.key(), "main", "test.sh", "echo third; exit 3\n");
+        execute(trials.request(f.project().id()).orElseThrow());
+
+        AttentionItem again = attention.findByKey(EvidenceAsk.key(f.project()) + ":" + done.id()).orElseThrow();
+        assertThat(again.status()).isEqualTo(AttentionItem.OPEN);
+        assertThat(again.body()).contains("third");
+        assertThat(evidenceItems(f.project())).hasSize(2);
+    }
+
+    /** A head in which the detector found nothing is not cloned again at the next look. */
+    @Test
+    void aHeadWithNothingDetectedIsReadOnce() {
+        String tag = UUID.randomUUID().toString().substring(0, 8);
+        RepoKey key = GITHUB.create("trial/n" + tag);
+        GITHUB.commit(key, "main", "README.md", "nothing to run\n");
+        Project p = projectRows.insert("trial-n" + tag, Project.ACTIVE, null);
+        repos.insertIfAbsent(p.id(), key, "main");
+
+        long before = trials.detections();
+        assertThat(trials.request(p.id())).isEmpty();
+        assertThat(trials.detections()).isEqualTo(before + 1);
+        assertThat(trials.request(p.id())).as("the same head again").isEmpty();
+        assertThat(trials.detections()).as("not cloned again").isEqualTo(before + 1);
+
+        GITHUB.commit(key, "main", "Makefile", "test:\n\techo ok\n");
+        assertThat(trials.request(p.id())).as("a new head is read").isPresent();
+        assertThat(trials.detections()).isEqualTo(before + 2);
+    }
+
+    List<AttentionItem> evidenceItems(Project p) {
+        return dsl.selectFrom(ATTENTION_ITEMS).where(ATTENTION_ITEMS.PROJECT_ID.eq(p.id())
+                        .and(ATTENTION_ITEMS.KIND.eq(EvidenceAsk.EVIDENCE_MISSING)))
+                .orderBy(ATTENTION_ITEMS.CREATED_AT.asc()).fetch()
+                .map(r -> attention.findById(r.getId()).orElseThrow());
     }
 
     @Test

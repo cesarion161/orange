@@ -54,4 +54,23 @@ class EvidenceTrialsTest {
         assertThat(EvidenceTrials.shortSha("0123456789abcdef")).isEqualTo("0123456");
         assertThat(EvidenceTrials.shortSha("abc")).isEqualTo("abc");
     }
+
+    @Test
+    void exit127SaysTheWorkerImageLacksTheTool() {
+        String tail = EvidenceTrials.failedTail(new com.ai.orange.run.EvidenceGap("tests", "pnpm test", 127,
+                "sh: pnpm: not found"));
+        assertThat(tail).startsWith("$ pnpm test  (exit 127: the worker image lacks this tool; build it with "
+                + "worker/build.sh --base <an image that has it>)").contains("pnpm: not found");
+        assertThat(EvidenceTrials.failedTail(new com.ai.orange.run.EvidenceGap("tests", "make test", 2, "x")))
+                .startsWith("$ make test  (exit 2)\n");
+    }
+
+    @Test
+    void runsThatOnlyStoppedAreRetriedWithoutTellingTheUser() {
+        assertThat(EvidenceTrials.retried("coordinator_restart")).isTrue();
+        assertThat(EvidenceTrials.retried("lease_expired")).isTrue();
+        assertThat(EvidenceTrials.retried("cancelled")).isTrue();
+        assertThat(EvidenceTrials.retried("container_unavailable")).isFalse();
+        assertThat(EvidenceTrials.retried(null)).isFalse();
+    }
 }

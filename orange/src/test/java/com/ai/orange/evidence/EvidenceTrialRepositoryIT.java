@@ -44,12 +44,28 @@ class EvidenceTrialRepositoryIT {
         trials.insert(repo.projectId(), repo.id(), "one", List.of("a", "b"), null);
         EvidenceTrial second = trials.insert(repo.projectId(), repo.id(), "two", List.of("c"), null).orElseThrow();
         assertThat(second.result()).isEqualTo("running");
-        trials.finish(second.id(), "passed", "ok");
+        assertThat(trials.finish(second.id(), null, "passed", "ok")).isTrue();
 
         EvidenceTrial latest = trials.latest(repo.projectId(), repo.id()).orElseThrow();
         assertThat(latest.headSha()).isEqualTo("two");
         assertThat(latest.result()).isEqualTo("passed");
         assertThat(latest.outputTail()).isEqualTo("ok");
         assertThat(latest.commands()).containsExactly("c");
+    }
+
+    /** A stale ender never overwrites a newer result: only the trial's current run, and only while running. */
+    @Test
+    void finishTakesOnlyTheCurrentRunOfARunningTrial() {
+        Repo repo = newRepo();
+        UUID oldRun = UUID.randomUUID();
+        EvidenceTrial t = trials.insert(repo.projectId(), repo.id(), "abc", List.of("make test"), null).orElseThrow();
+        assertThat(trials.finish(t.id(), null, EvidenceTrial.UNAVAILABLE, "restart")).isTrue();
+        assertThat(trials.retry(t.id(), List.of("make test"), null)).isTrue();
+        // The retry carries no run in this test; an ender naming another run is stale.
+        assertThat(trials.finish(t.id(), oldRun, EvidenceTrial.UNAVAILABLE, "old run")).isFalse();
+        assertThat(trials.finish(t.id(), null, EvidenceTrial.PASSED, null)).isTrue();
+        assertThat(trials.finish(t.id(), null, EvidenceTrial.UNAVAILABLE, "late")).as("no longer running").isFalse();
+        assertThat(trials.findByHead(repo.projectId(), repo.id(), "abc").orElseThrow().result())
+                .isEqualTo(EvidenceTrial.PASSED);
     }
 }
