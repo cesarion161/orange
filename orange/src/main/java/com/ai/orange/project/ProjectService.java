@@ -47,6 +47,15 @@ public class ProjectService {
         this.attention = attention;
     }
 
+    /** Whether {@code ownerSlashName} is a repo orange already has ({@code repos.key}); false for anything else. */
+    public boolean knowsRepo(String ownerSlashName) {
+        try {
+            return repos.findByKey(RepoKey.of(ownerSlashName)).isPresent();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     static String proposedKey(UUID projectId) {
         return "project:" + projectId + ":proposed";
     }

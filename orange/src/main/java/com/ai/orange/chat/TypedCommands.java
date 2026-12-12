@@ -32,7 +32,8 @@ import java.util.regex.Pattern;
  *   add|attach|link|connect|move [the] [repo|repository|checkout] REPO [on node N] [to|into|in [the] [project] P | this project]
  * </pre>
  * Words are case-insensitive, {@code base-branch} and {@code base_branch} are the same key, a value may be
- * wrapped in backticks or quotes, and a GitHub URL ({@code https://github.com/o/n[.git]}) is its {@code o/n}.
+ * wrapped in backticks or quotes, a bare {@code owner/name} without the noun is a repo only when orange knows it
+ * (the caller passes those keys, lowercased), and a GitHub URL ({@code https://github.com/o/n[.git]}) is its {@code o/n}.
  */
 public final class TypedCommands {
 
@@ -72,6 +73,7 @@ public final class TypedCommands {
     private static final Pattern REPO_SHAPE = Pattern.compile(
             "[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+|https?://(?:www\\.)?github\\.com/\\S+|/\\S+",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern OWNER_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+");
     private static final Pattern PLEASE = Pattern.compile("^(?:please[,\\s]+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern GITHUB_URL =
             Pattern.compile("^https?://(?:www\\.)?github\\.com/([^/\\s]+/[^/\\s]+?)(?:\\.git)?/?$", Pattern.CASE_INSENSITIVE);
@@ -83,17 +85,17 @@ public final class TypedCommands {
     private TypedCommands() {}
 
     /** Whether one of the turn's messages is exactly this call; false for any other tool or key. */
-    public static boolean typed(String tool, JsonNode args, Turn turn) {
+    public static boolean typed(String tool, JsonNode args, Turn turn, Set<String> knownRepoKeys) {
         if (tool == null || args == null || !args.isObject() || turn == null) return false;
         for (String message : turn.userMessages()) {
-            Optional<Command> command = parse(message);
+            Optional<Command> command = parse(message, knownRepoKeys);
             if (command.isPresent() && matches(command.get(), tool, args, turn)) return true;
         }
         return false;
     }
 
     /** The one command a whole message is, if it is one. */
-    static Optional<Command> parse(String message) {
+    static Optional<Command> parse(String message, Set<String> knownRepoKeys) {
         if (message == null) return Optional.empty();
         String s = PLEASE.matcher(message.strip()).replaceFirst("");
         if (s.endsWith(".") || s.endsWith("!")) s = s.substring(0, s.length() - 1).stripTrailing();
@@ -114,8 +116,14 @@ public final class TypedCommands {
         }
         if ((m = ADD_REPO.matcher(s)).matches()) {
             // "add tests", "move docs to x": without the noun, only a value shaped as a repo is a repo.
-            if (!NAMES_REPO.matcher(s).lookingAt() && !REPO_SHAPE.matcher(unwrap(m.group(1))).matches()) {
-                return Optional.empty();
+            String word = unwrap(m.group(1));
+            if (!NAMES_REPO.matcher(s).lookingAt()) {
+                if (!REPO_SHAPE.matcher(word).matches()) return Optional.empty();
+                // A bare owner/name is only a repo when orange knows it ("add docs/api" may be a path or a phrase).
+                if (OWNER_NAME.matcher(word).matches()
+                        && (knownRepoKeys == null || !knownRepoKeys.contains(word.toLowerCase(Locale.ROOT)))) {
+                    return Optional.empty();
+                }
             }
             String project = m.group(3) != null ? null : unwrap(m.group(4));
             return Optional.of(new Command("orange_project_update", null, repo(unwrap(m.group(1))), project, null,

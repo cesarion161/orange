@@ -99,7 +99,7 @@ class ChatServiceIT {
 
         assertThat(reply.status()).isEqualTo(ChatMessage.COMPLETE);
         assertThat(reply.body()).isEqualTo("ok: status? " + tag);
-        assertThat(chunks(chat.id())).hasSizeGreaterThanOrEqualTo(3)
+        assertThat(chunks(chat.id())).hasSizeGreaterThanOrEqualTo(2)
                 .allSatisfy(c -> assertThat(c.messageId()).isEqualTo(reply.id()));
         assertThat(String.join("", chunks(chat.id()).stream().map(ChatEvents.Chunk::text).toList()))
                 .isEqualTo("ok: status? " + tag);
@@ -112,6 +112,33 @@ class ChatServiceIT {
         assertThat(seen).anySatisfy(e -> assertThat(e).isInstanceOfSatisfying(ChatEvents.Message.class,
                 m -> assertThat(m.m().id()).isEqualTo(reply.id())));
         assertThat(chat.title()).isEqualTo(("status? " + tag).substring(0, Math.min(60, ("status? " + tag).length())));
+    }
+
+    @Test
+    void secretSplitAcrossChunksNeverStreams() {
+        assertSecretNeverStreams("split");
+    }
+
+    @Test
+    void secretAtChunkBoundary() {
+        assertSecretNeverStreams("boundary");
+    }
+
+    @Test
+    void secretLongerThanAChunk() {
+        assertSecretNeverStreams("long");
+    }
+
+    /** The plan token streams in pieces; no chunk holds even its start, and the whole reads "see *** done". */
+    private void assertSecretNeverStreams(String how) {
+        Chat chat = start(tag + " [[fake:chat-secret:" + how + "]]");
+
+        ChatMessage reply = awaitReply(chat.id(), 1);
+
+        assertThat(reply.body()).isEqualTo("see *** done");
+        assertThat(chunks(chat.id())).isNotEmpty().allSatisfy(c -> assertThat(c.text()).doesNotContain("tes"));
+        assertThat(String.join("", chunks(chat.id()).stream().map(ChatEvents.Chunk::text).toList()))
+                .isEqualTo("see *** done");
     }
 
     private static List<String> turnOf(Run run) {
@@ -228,7 +255,8 @@ class ChatServiceIT {
         waitFor(() -> !service.replying(chat.id()), Duration.ofSeconds(30));
         ChatMessage reply = replies(chat.id()).getFirst();
         assertThat(reply.status()).isEqualTo(ChatMessage.FAILED);
-        assertThat(reply.body()).isNotBlank().isEqualTo(chunks(chat.id()).getFirst().text());
+        // What streamed is the partial text minus the end held back for a secret that might be split.
+        assertThat(reply.body()).isNotBlank().startsWith(chunks(chat.id()).getFirst().text());
         assertThat(runs.findById(reply.runId()).orElseThrow().status()).isEqualTo(RunStatus.CANCELLED);
         assertThat(service.stop(chat.id())).as("nothing runs any more").isFalse();
     }

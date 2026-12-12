@@ -66,7 +66,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.HashSet;
 import java.util.Set;
 import java.util.Optional;
 import java.util.Map;
@@ -672,7 +671,7 @@ public class SteeringTools {
                     // Critical, and more than a card can show in full: no card, so nothing to tap.
                     if (verdict.refusal() != null) return error(verdict.refusal());
                     // The user typed this very command in the turn the run answers: it acts (and is audited).
-                    boolean typed = verdict.typable() && TypedCommands.typed(name, args, turn(caller));
+                    boolean typed = verdict.typable() && TypedCommands.typed(name, args, turn(caller), knownRepos(args));
                     if (verdict.critical() && !typed) return waitForConfirmation(caller, name, req, verdict.summary());
                 }
             } catch (RuntimeException e) {
@@ -747,21 +746,27 @@ public class SteeringTools {
      */
     private TypedCommands.Turn turn(SteeringCaller caller) {
         if (caller.runId() == null || caller.actionId() != null) return TypedCommands.Turn.NONE;
-        Set<String> ids = new HashSet<>();
-        tasks.runs().findById(caller.runId()).filter(r -> r.input() != null).ifPresent(r -> {
-            try {
-                Json.mapper().readTree(r.input().data()).path("turn").forEach(id -> ids.add(id.asText()));
-            } catch (JsonProcessingException e) {
-                // no readable turn: nothing counts as typed
-            }
-        });
-        if (ids.isEmpty()) return TypedCommands.Turn.NONE;
-        List<String> texts = chats.messages(caller.chatId()).stream()
-                .filter(m -> ChatMessage.USER.equals(m.author()) && ids.contains(m.id().toString()))
-                .map(ChatMessage::body).toList();
+        // Read now, not from what the run started with: a message the user stored after it started counts.
+        // It is the user's own stored messages after the last finished reply, never anything a model wrote.
+        List<ChatMessage> all = chats.messages(caller.chatId());
+        int from = 0;
+        for (int i = 0; i < all.size(); i++) {
+            ChatMessage m = all.get(i);
+            if (ChatMessage.ASSISTANT.equals(m.author()) && !ChatMessage.STREAMING.equals(m.status())) from = i + 1;
+        }
+        List<String> texts = all.subList(from, all.size()).stream()
+                .filter(m -> ChatMessage.USER.equals(m.author())).map(ChatMessage::body).toList();
+        if (texts.isEmpty()) return TypedCommands.Turn.NONE;
         UUID projectId = chats.find(caller.chatId()).map(c -> c.projectId()).orElse(null);
         String projectName = projectId == null ? null : projects.findById(projectId).map(Project::name).orElse(null);
         return new TypedCommands.Turn(texts, projectId, projectName);
+    }
+
+    /** The repo a call names, lowercased, when orange already has it: what lets a bare owner/name be typed. */
+    private Set<String> knownRepos(JsonNode args) {
+        JsonNode repo = args.get("add_repo");
+        if (repo == null || !repo.isTextual() || !projectService.knowsRepo(repo.asText().strip())) return Set.of();
+        return Set.of(repo.asText().strip().toLowerCase(java.util.Locale.ROOT));
     }
 
     /** The author a caller's space items are recorded as: the user, or the user through a chat. */

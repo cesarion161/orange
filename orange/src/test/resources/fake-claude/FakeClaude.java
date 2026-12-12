@@ -423,6 +423,28 @@ public class FakeClaude {
         String lastLine = last.isEmpty() ? "" : last.get(last.size() - 1);
         String message = String.join("\n", last);
         boolean slow = message.contains("[[fake:chat-slow]]");
+        Matcher leak = Pattern.compile("\\[\\[fake:chat-secret:(split|boundary|long)]]").matcher(message);
+        if (leak.find()) {
+            // The run's credential streams in pieces: split in two, ending a piece, or three characters at a time.
+            String secret = System.getenv().getOrDefault("CLAUDE_CODE_OAUTH_TOKEN", "");
+            List<String> pieces = new java.util.ArrayList<>();
+            switch (leak.group(1)) {
+                case "split" -> { pieces.add("see " + secret.substring(0, 4)); pieces.add(secret.substring(4) + " done"); }
+                case "boundary" -> { pieces.add("see " + secret); pieces.add(" done"); }
+                default -> {
+                    pieces.add("see ");
+                    for (int i = 0; i < secret.length(); i += 3) pieces.add(secret.substring(i, Math.min(secret.length(), i + 3)));
+                    pieces.add(" done");
+                }
+            }
+            for (String piece : pieces) {
+                emit("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,"
+                        + "\"delta\":{\"type\":\"text_delta\",\"text\":" + q(piece) + "}}}");
+            }
+            assistant("msg_chat", model, "see " + secret + " done", 1500, 40);
+            result(false, "success", "see " + secret + " done", "0.01", session);
+            return;
+        }
         String echo = "";
         Matcher act = CHAT_ACT.matcher(message);
         if (act.find()) {

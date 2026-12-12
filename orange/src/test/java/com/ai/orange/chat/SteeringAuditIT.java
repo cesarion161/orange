@@ -97,6 +97,19 @@ class SteeringAuditIT {
     // ── typed or confirmed ──
 
     @Test
+    void aMessageStoredAfterTheRunStartedIsTyped() throws Exception {
+        McpTestClient run = reply("let's set up the repo");
+        // The user types the command while the run is going: after it started, before its call.
+        chats.addMessage(chat.id(), ChatMessage.USER, "attach repo me/new", null, ChatMessage.COMPLETE);
+
+        JsonNode answer = call(run, "orange_project_update", repoArgs("me/new"));
+
+        assertThat(answer.path("status").asText()).as(answer.toString()).isNotEqualTo("needs_confirmation");
+        assertThat(dsl.fetchCount(CHAT_ACTIONS, CHAT_ACTIONS.CHAT_ID.eq(chat.id()))).as("no card").isZero();
+        assertThat(single().provenance()).isEqualTo(AuditEntry.TYPED);
+    }
+
+    @Test
     void typedBaseBranchActsAtOnceAndIsAudited() throws Exception {
         JsonNode answer = call(reply("set the base branch to develop"), "orange_set", setArgs("base-branch", "\"develop\""));
 

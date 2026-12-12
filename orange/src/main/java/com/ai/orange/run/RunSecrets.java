@@ -27,6 +27,11 @@ public class RunSecrets {
         byRun.remove(runId);
     }
 
+    /** The length of the longest secret of {@code runId}; 0 when it has none. */
+    public int maxLength(UUID runId) {
+        return byRun.getOrDefault(runId, List.of()).stream().mapToInt(String::length).max().orElse(0);
+    }
+
     /** {@code text} with every secret of {@code runId} replaced by {@code ***}. */
     public String redact(UUID runId, String text) {
         if (text == null) return null;

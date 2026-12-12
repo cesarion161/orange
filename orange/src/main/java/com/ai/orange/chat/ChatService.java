@@ -97,6 +97,8 @@ public class ChatService {
         private final List<String> texts = new ArrayList<>();
         private final StringBuilder turn = new StringBuilder();
         private String turnSafe = "";
+        /** How much of {@code turnSafe} has been streamed. */
+        private int emitted;
         volatile UUID runId;
         volatile boolean stopped;
         volatile boolean killed;
@@ -106,16 +108,37 @@ public class ChatService {
             this.messageId = messageId;
         }
 
-        synchronized void delta(String piece, RunSecrets secrets) {
+        /**
+         * Adds a piece and returns what may be streamed now. Redacting the whole turn catches a secret split
+         * across deltas once all of it is there, but the start of one can stream before the rest arrives; so
+         * the last (longest secret - 1) characters wait for the next delta or the end of the turn. Until the
+         * run is known nothing streams.
+         */
+        synchronized String delta(String piece, RunSecrets secrets) {
             turn.append(piece);
-            // Redacting the whole turn catches a secret split across deltas once all of it is there.
-            turnSafe = runId == null ? "" : secrets.redact(runId, turn.toString());
+            if (runId == null) {
+                turnSafe = "";
+                return "";
+            }
+            turnSafe = secrets.redact(runId, turn.toString());
+            int upTo = Math.max(emitted, turnSafe.length() - Math.max(0, secrets.maxLength(runId) - 1));
+            String out = turnSafe.substring(emitted, upTo);
+            emitted = upTo;
+            return out;
+        }
+
+        /** What the turn still held back: the end of the turn lets it go. */
+        synchronized String rest() {
+            String out = emitted < turnSafe.length() ? turnSafe.substring(emitted) : "";
+            emitted = turnSafe.length();
+            return out;
         }
 
         synchronized void finished(String text) {
             if (text != null && !text.isBlank()) texts.add(text.strip());
             turn.setLength(0);
             turnSafe = "";
+            emitted = 0;
         }
 
         /** Every finished text, blank lines between. */
@@ -312,10 +335,14 @@ public class ChatService {
         if (r.stopped && !r.killed) kill(r);
         switch (event) {
             case RunEvent.TextDelta d -> {
-                r.delta(d.text(), secrets);
-                events.publish(new ChatEvents.Chunk(r.chatId, r.messageId, d.text()));
+                String out = r.delta(d.text(), secrets);
+                if (!out.isEmpty()) events.publish(new ChatEvents.Chunk(r.chatId, r.messageId, out));
             }
-            case RunEvent.AssistantText t -> r.finished(t.text());
+            case RunEvent.AssistantText t -> {
+                String rest = r.rest();
+                if (!rest.isEmpty()) events.publish(new ChatEvents.Chunk(r.chatId, r.messageId, rest));
+                r.finished(t.text());
+            }
             case RunEvent.ToolUse u -> toolNote(r, u);
             default -> { }
         }
