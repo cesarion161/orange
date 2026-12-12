@@ -84,7 +84,7 @@ None of these needed the user's judgement. Each needed either a decision orange 
 4. **The planner's `ask_first`:** queue a `decide` run (§6). It answers `approve`, a revision note, or `escalate`.
 5. **Otherwise dispatch.** Size and risk no longer ask:
    - a risky task already gets a diff review under the `review` convention's default `risky`;
-   - a plan larger than `ask-above-tasks` dispatches, and its size shows in the brief.
+   - a plan larger than `ask-above-tasks` dispatches.
 
 **Visibility.** A plan orange approved or dispatched has its tasks, its reason and "dispatched by orange" in the status, the brief and the plan's chat. Undo is `orange_cancel` on its tasks.
 
@@ -128,7 +128,7 @@ When a task goes `needs_human`:
 
 ### 5.4 Proposed projects (`project_proposed`), decision D2
 
-- **A repo the user works in with a GitHub remote** becomes an `active` project at once. orange files no item. Instead it posts a line in the brief and in the steering start context: "orange is now tracking new-web (healthara/new-web). Archive it from a chat to stop."
+- **A repo the user works in with a GitHub remote** becomes an `active` project at once. orange files its `project_proposed` item and resolves it itself at once (`confirm`, with a one-line rationale), so it shows where decisions show: in the brief, in the steering start context's count and in a chat with its undo ("To stop tracking it, archive it."); a space note says "orange is tracking new-web (healthara/new-web) since …; archive it from a chat to stop".
 - **A repo without a GitHub remote** stays `proposed` and silent. orange cannot close its sessions anyway, and the existing `repo_not_on_github` note already says so once. Its sessions are still judged, as today.
 - **Archiving** stays on the critical list (a tap).
 - **Activation then follows the usual path:** the evidence trial of §5.2 runs on the new project.

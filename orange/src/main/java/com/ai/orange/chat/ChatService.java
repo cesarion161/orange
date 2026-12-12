@@ -310,7 +310,8 @@ public class ChatService {
             String prompt = ChatPrompt.build(context(), about(chat.get()), thread, fence, ChatPrompt.CAP);
             cwd = Files.createDirectories(harness.runRoot().resolve("chat").resolve(UUID.randomUUID().toString()));
             ObjectNode input = Json.mapper().createObjectNode().put("chat_id", chatId.toString());
-            // The user's messages this run answers (after the last reply): what TypedCommands reads.
+            // The user's messages this run started with (after the last reply), for the record: TypedCommands
+            // reads the turn again from the chat at call time (SteeringTools.turn), so later messages count.
             var turn = input.putArray("turn");
             int from = 0;
             for (int i = 0; i < thread.size(); i++) {

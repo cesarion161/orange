@@ -99,6 +99,15 @@ public class ProjectService {
             space.add(project.id(), SpaceItem.NOTE, "orange is tracking " + project.name() + " (" + key.get()
                     + ") since " + LocalDate.now() + "; archive it from a chat to stop",
                     SpaceService.Author.ORANGE, null, null, null);
+            // Decided, and shown as decided (inbox spec §5.4): the item is filed and resolved by orange at
+            // once, so the brief, the start context and a chat show it, with its undo (archive).
+            AttentionItem item = attention.raise(AttentionItem.PROJECT_PROPOSED, proposedKey(project.id()),
+                    AttentionItem.NORMAL, project.id(), null, "New project: " + project.name(),
+                    "A session is working in " + repoRoot + ", a repo on GitHub (" + key.get()
+                            + ") orange had not seen before. orange tracks it as project \"" + project.name()
+                            + "\"; archive it to stop.");
+            attention.resolve(item.id(), "confirm", "orange",
+                    "the repo is on GitHub (" + key.get() + "); orange tracks repos the user works in");
             log.info("new repo {} on node {}: active project {} ({})", repoRoot, nodeId, project.name(), project.id());
             events.activated(project.id());
             return project;

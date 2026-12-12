@@ -47,7 +47,8 @@ class ProjectReposIT {
 
         assertThat(second.id()).isEqualTo(first.id());
         assertThat(first.status()).isEqualTo(Project.ACTIVE);
-        assertThat(attention.findByKey(ProjectService.proposedKey(first.id()))).isEmpty();
+        assertThat(attention.findByKey(ProjectService.proposedKey(first.id()))).as("one decision for both checkouts")
+                .hasValueSatisfying(i -> assertThat(i.status()).isEqualTo(AttentionItem.RESOLVED));
         Repo repo = repos.findByKey(RepoKey.of("me/" + name)).orElseThrow();
         assertThat(repo.projectId()).isEqualTo(first.id());
         assertThat(repo.defaultBranch()).isEqualTo("main");
@@ -61,7 +62,14 @@ class ProjectReposIT {
         Project p = projects.resolve("n", "/e/" + name, "git@github.com:Me/" + name + ".git", "main");
 
         assertThat(p.status()).isEqualTo(Project.ACTIVE);
-        assertThat(attention.findByKey(ProjectService.proposedKey(p.id()))).isEmpty();
+        // Visible as a decision orange made (inbox spec §5.4): filed and resolved by orange at once.
+        AttentionItem decided = attention.findByKey(ProjectService.proposedKey(p.id())).orElseThrow();
+        assertThat(decided.kind()).isEqualTo(AttentionItem.PROJECT_PROPOSED);
+        assertThat(decided.status()).isEqualTo(AttentionItem.RESOLVED);
+        assertThat(decided.resolvedBy()).isEqualTo("orange");
+        assertThat(decided.resolution()).isEqualTo("confirm");
+        assertThat(decided.rationale()).contains("me/" + name);
+        assertThat(decided.body()).contains("/e/" + name).contains("archive it to stop");
         var notes = spaceRepository.find(p.id(), java.util.Set.of(SpaceItem.ACTIVE)).stream()
                 .filter(i -> SpaceItem.NOTE.equals(i.kind())).toList();
         assertThat(notes).hasSize(1);

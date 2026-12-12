@@ -740,9 +740,9 @@ public class SteeringTools {
     }
 
     /**
-     * The user's own messages that a chat run answers (its run's {@code turn}, written by orange when the
-     * run started), and the chat's project: what {@link TypedCommands} reads. Nothing the model wrote or
-     * read is in it.
+     * The user's own messages that a chat run answers, read from the chat at call time (the user's stored
+     * messages after the last finished reply, also those stored after the run started), and the chat's
+     * project: what {@link TypedCommands} reads. Nothing the model wrote or read is in it.
      */
     private TypedCommands.Turn turn(SteeringCaller caller) {
         if (caller.runId() == null || caller.actionId() != null) return TypedCommands.Turn.NONE;
