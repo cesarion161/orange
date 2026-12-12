@@ -3,6 +3,7 @@ package com.ai.orange.chat;
 import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
 import static com.ai.orange.db.jooq.Tables.BRIEFS;
 import static com.ai.orange.db.jooq.Tables.CHATS;
+import static com.ai.orange.db.jooq.Tables.PROJECTS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ai.orange.TestcontainersConfiguration;
@@ -18,6 +19,13 @@ import com.ai.orange.harness.FakeClaude;
 import com.ai.orange.json.Json;
 import com.ai.orange.notify.AttentionNotifier;
 import com.ai.orange.notify.NotifyProperties;
+import com.ai.orange.project.Project;
+import com.ai.orange.project.ProjectService;
+import com.ai.orange.task.Task;
+import com.ai.orange.task.TaskDef;
+import com.ai.orange.task.TaskRepository;
+import com.ai.orange.task.TaskService;
+import com.ai.orange.task.TaskStatus;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -105,6 +113,9 @@ class ChatInboxIT {
     @Autowired NotifyProperties notify;
     @Autowired DSLContext dsl;
     @Autowired PlatformTransactionManager txManager;
+    @Autowired TaskService taskService;
+    @Autowired TaskRepository tasks;
+    @Autowired ProjectService projectService;
 
     final String tag = "chat-inbox-" + UUID.randomUUID();
     final List<UUID> briefIds = new CopyOnWriteArrayList<>();
@@ -114,10 +125,14 @@ class ChatInboxIT {
         List<UUID> mine = dsl.select(ATTENTION_ITEMS.ID).from(ATTENTION_ITEMS)
                 .where(ATTENTION_ITEMS.DEDUPE_KEY.startsWith(tag)).fetch(ATTENTION_ITEMS.ID);
         List<UUID> chatIds = dsl.select(CHATS.ID).from(CHATS)
-                .where(CHATS.ATTENTION_ID.in(mine).or(CHATS.BRIEF_ID.in(briefIds))).fetch(CHATS.ID);
+                .where(CHATS.ATTENTION_ID.in(mine).or(CHATS.BRIEF_ID.in(briefIds))
+                        .or(CHATS.PROJECT_ID.in(dsl.select(PROJECTS.ID).from(PROJECTS)
+                                .where(PROJECTS.NAME.startsWith(tag)))))
+                .fetch(CHATS.ID);
         for (UUID id : chatIds) waitFor(() -> !service.replying(id), Duration.ofSeconds(30));
         dsl.deleteFrom(CHATS).where(CHATS.ID.in(chatIds)).execute();
         dsl.deleteFrom(BRIEFS).where(BRIEFS.ID.in(briefIds)).execute();
+        dsl.deleteFrom(PROJECTS).where(PROJECTS.NAME.startsWith(tag)).execute();
         PUBLISHED.clear();
     }
 
@@ -219,6 +234,67 @@ class ChatInboxIT {
         assertThat(thread).filteredOn(m -> ChatMessage.ASSISTANT.equals(m.author())).singleElement()
                 .satisfies(m -> assertThat(m.status()).isEqualTo(ChatMessage.COMPLETE));
         assertThat(row(chat.id()).needsYou()).isFalse();
+    }
+
+    @Test
+    void aStuckTaskAnsweredFromItsChat() throws Exception {
+        Task task = taskService.createGraph(List.of(new TaskDef(tag + "-task", "Stuck in " + tag, "desc",
+                "implementer", null, null)), List.of()).getFirst();
+        tasks.transitionStatus(task.id(), TaskStatus.READY, TaskStatus.RUNNING);
+        tasks.transitionStatus(task.id(), TaskStatus.RUNNING, TaskStatus.NEEDS_HUMAN);
+        AttentionItem item = attention.raise(AttentionItem.TASK_NEEDS_HUMAN, tag + ":task", AttentionItem.URGENT,
+                null, null, task.id(), "Stuck in " + tag + " needs you", "which database?", null);
+        Chat chat = chats.findByAttention(item.id()).orElseThrow();
+
+        service.post(chat.id(), "use postgres [[fake:chat-act:orange_resolve {\"id\":\"" + item.id()
+                + "\",\"answer\":\"use postgres\"}]]");
+
+        waitFor(() -> !service.replying(chat.id()), Duration.ofSeconds(60));
+        AttentionItem resolved = items.findById(item.id()).orElseThrow();
+        assertThat(resolved.status()).isEqualTo(AttentionItem.RESOLVED);
+        assertThat(resolved.resolvedBy()).isEqualTo("user:chat:" + chat.id());
+        assertThat(resolved.resolution()).isEqualTo("use postgres");
+        assertThat(chats.messages(chat.id())).noneMatch(m -> m.body().startsWith("resolved "));
+        assertThat(row(chat.id()).needsYou()).isFalse();
+        Task reopened = tasks.findById(task.id()).orElseThrow();
+        assertThat(reopened.status()).isEqualTo(TaskStatus.READY);
+        JsonNode reopen = Json.mapper().readTree(reopened.metadata().data()).path("reopen_reason");
+        assertThat(reopen.path("reason").asText()).isEqualTo("use postgres");
+        assertThat(reopen.path("reopened_by").asText()).isEqualTo("user:chat:" + chat.id());
+    }
+
+    @Test
+    void aProposedProjectConfirmedFromItsChat() {
+        Project project = projectService.resolve("local", "/tmp/" + tag + "-confirm", null, null);
+        AttentionItem item = items.findByKey("project:" + project.id() + ":proposed").orElseThrow();
+        Chat chat = chats.findByAttention(item.id()).orElseThrow();
+
+        service.post(chat.id(), "confirm [[fake:chat-act:orange_resolve {\"id\":\"" + item.id()
+                + "\",\"answer\":\"confirm\"}]]");
+
+        waitFor(() -> !service.replying(chat.id()), Duration.ofSeconds(60));
+        assertThat(projectService.find(project.id().toString()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
+        AttentionItem resolved = items.findById(item.id()).orElseThrow();
+        assertThat(resolved.resolvedBy()).isEqualTo("user:chat:" + chat.id());
+        assertThat(resolved.resolution()).isEqualTo("confirm");
+        assertThat(chats.messages(chat.id())).noneMatch(m -> m.body().startsWith("resolved "));
+    }
+
+    @Test
+    void aProposedProjectActivatedFromItsChat() {
+        Project project = projectService.resolve("local", "/tmp/" + tag + "-update", null, null);
+        AttentionItem item = items.findByKey("project:" + project.id() + ":proposed").orElseThrow();
+        Chat chat = chats.findByAttention(item.id()).orElseThrow();
+
+        service.post(chat.id(), "track it [[fake:chat-act:orange_project_update {\"project\":\"" + project.id()
+                + "\",\"status\":\"active\"}]]");
+
+        waitFor(() -> !service.replying(chat.id()), Duration.ofSeconds(60));
+        assertThat(projectService.find(project.id().toString()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
+        AttentionItem resolved = items.findById(item.id()).orElseThrow();
+        assertThat(resolved.resolvedBy()).isEqualTo("user:chat:" + chat.id());
+        assertThat(resolved.resolution()).isEqualTo("active");
+        assertThat(chats.messages(chat.id())).noneMatch(m -> m.body().startsWith("resolved "));
     }
 
     @Test

@@ -31,6 +31,8 @@ public class BriefDelivery {
     private static final Logger log = LoggerFactory.getLogger(BriefDelivery.class);
     /** ntfy's default priority: nothing the model writes changes how the phone rings. */
     static final int PRIORITY = 3;
+    /** The label of the push's button that opens the brief's page. */
+    static final String PAGE_ACTION = "Page";
 
     private final BriefRepository briefs;
     private final NtfyClient ntfy;
@@ -84,7 +86,9 @@ public class BriefDelivery {
         Brief b = due.get();
         try {
             ntfy.publish(notify.ntfy().briefTopic(), BriefText.title(b), BriefText.push(b), PRIORITY,
-                    click(links, b, chats.findByBrief(b.id()).map(Chat::id).orElse(null)));
+                    click(links, b, chats.findByBrief(b.id()).map(Chat::id).orElse(null)),
+                    // The page opens with its own key, also on a phone not signed in to the app.
+                    PAGE_ACTION, links.click(b).orElse(null));
         } catch (NtfyClient.NotifyException e) {
             log.warn("could not push brief {}, will retry: {}", b.id(), e.getMessage());
             return 0;

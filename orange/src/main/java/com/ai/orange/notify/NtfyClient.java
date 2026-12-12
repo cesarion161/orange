@@ -39,9 +39,21 @@ public class NtfyClient {
      * @throws NotifyException when the server cannot be reached or refuses the message
      */
     public void publish(String topic, String title, String message, int priority, String clickOrNull) {
+        publish(topic, title, message, priority, clickOrNull, null, null);
+    }
+
+    /**
+     * As above, with one ntfy {@code view} action: a button labelled {@code viewLabel} that opens
+     * {@code viewUrl}; none when either is null or blank.
+     */
+    public void publish(String topic, String title, String message, int priority, String clickOrNull,
+                        String viewLabel, String viewUrl) {
         ObjectNode body = Json.mapper().createObjectNode()
                 .put("topic", topic).put("title", title).put("message", message).put("priority", priority);
         if (clickOrNull != null && !clickOrNull.isBlank()) body.put("click", clickOrNull);
+        if (viewLabel != null && !viewLabel.isBlank() && viewUrl != null && !viewUrl.isBlank()) {
+            body.putArray("actions").addObject().put("action", "view").put("label", viewLabel).put("url", viewUrl);
+        }
         HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(props.url().strip()))
                 .timeout(props.readTimeout())
                 .header("Content-Type", "application/json")

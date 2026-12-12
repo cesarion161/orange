@@ -760,6 +760,11 @@ class BriefIT {
             assertThat(m.path("click").asText())
                     .isEqualTo("https://orange.example/app/c/" + chats.findByBrief(b.id()).orElseThrow().id());
         });
+        assertThat(PUBLISHED.getFirst().path("actions")).singleElement().satisfies(a -> {
+            assertThat(a.path("action").asText()).isEqualTo("view");
+            assertThat(a.path("label").asText()).isEqualTo("Page");
+            assertThat(a.path("url").asText()).isEqualTo("https://orange.example/brief/" + b.id() + "?k=" + b.pageKey());
+        });
         assertThat(chats.messages(chats.findByBrief(b.id()).orElseThrow().id())).first()
                 .satisfies(first -> assertThat(first.body())
                         .contains("https://orange.example/brief/" + b.id() + "?k=" + b.pageKey()));

@@ -310,7 +310,7 @@ public class SteeringTools {
         return out;
     }
 
-    private CallToolResult projectUpdate(CallToolRequest req) {
+    private CallToolResult projectUpdate(SteeringCaller caller, CallToolRequest req) {
         String ref = string(req, "project");
         String name = string(req, "name");
         Project p;
@@ -320,7 +320,7 @@ public class SteeringTools {
         } else {
             p = projectService.update(projectOf(req).id(), name.isEmpty() ? null : name,
                     string(req, "status").isEmpty() ? null : string(req, "status"),
-                    arg(req, "summary") instanceof String s ? s : null);
+                    arg(req, "summary") instanceof String s ? s : null, caller.by());
         }
         String repo = string(req, "add_repo");
         if (!repo.isEmpty()) {

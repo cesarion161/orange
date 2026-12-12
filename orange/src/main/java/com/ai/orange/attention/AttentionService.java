@@ -92,8 +92,12 @@ public class AttentionService {
     public Optional<AttentionItem> resolve(UUID id, String answer, String by) {
         Optional<AttentionItem> found = items.findById(id);
         if (found.isEmpty()) return Optional.empty();
-        AttentionItem item = found.get();
-        if (AttentionItem.RESOLVED.equals(item.status())) return found;
+        if (AttentionItem.RESOLVED.equals(found.get().status())) return found;
+        // Marked resolved first, with who answered and what: what the answer does (a reopen, a project's
+        // fate) then sees the item as answered by them and cannot resolve it a second time under another
+        // name. A refused answer throws, which rolls the mark back with everything else.
+        if (!items.resolve(id, by, answer)) return items.findById(id);
+        AttentionItem item = items.findById(id).orElseThrow();
         if (AttentionItem.PROJECT_PROPOSED.equals(item.kind()) && item.projectId() != null) {
             String a = answer == null ? "" : answer.strip().toLowerCase(Locale.ROOT);
             String status = switch (a) {
@@ -106,9 +110,8 @@ public class AttentionService {
         }
         resolvers.orderedStream().filter(r -> r.kinds().contains(item.kind())).findFirst()
                 .ifPresent(r -> r.onResolve(item, answer));
-        boolean resolved = items.resolve(id, by, answer);
         Optional<AttentionItem> after = items.findById(id);
-        if (resolved) after.ifPresent(this::closed);
+        after.ifPresent(this::closed);
         return after;
     }
 

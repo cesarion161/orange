@@ -170,6 +170,12 @@ public class ProjectService {
      */
     @Transactional
     public Project update(UUID id, String name, String status, String summary) {
+        return update(id, name, status, summary, "user");
+    }
+
+    /** As above, recording {@code by} (the user, or the user through a chat) as who answered the proposal. */
+    @Transactional
+    public Project update(UUID id, String name, String status, String summary, String by) {
         Project p = projects.findById(id).orElseThrow(() -> new IllegalArgumentException("no such project: " + id));
         String newName = name == null || name.isBlank() ? p.name() : name.strip();
         String newStatus = status == null || status.isBlank() ? p.status() : status.strip();
@@ -181,7 +187,7 @@ public class ProjectService {
         }
         projects.update(id, newName, newStatus, summary == null ? p.summary() : blankToNull(summary));
         if (Project.PROPOSED.equals(p.status()) && !Project.PROPOSED.equals(newStatus)) {
-            attention.resolveByKey(proposedKey(id), "user", newStatus);
+            attention.resolveByKey(proposedKey(id), by == null || by.isBlank() ? "user" : by, newStatus);
         }
         return projects.findById(id).orElseThrow();
     }
