@@ -271,7 +271,7 @@ public class BriefService {
                         words.note(), words.runId(), pushable, RunTokens.newToken());
                 if (inserted.isEmpty()) return null;
                 if (words.content() != null) fileUrgent(inserted.get(), snapshot, words.content());
-                if (slotAt != null) supersedeUrgent(inserted.get(), snapshot, words.content(), at.getZone());
+                if (slotAt != null && words.content() != null) supersedeUrgent(inserted.get(), snapshot, words.content(), at.getZone());
                 inbox.ifAvailable(i -> i.brief(inserted.get()));
                 return inserted.get();
             });
@@ -356,7 +356,8 @@ public class BriefService {
 
     /**
      * A scheduled brief ends the {@code brief_urgent} items before it (inbox spec §5.6): the new brief
-     * says whether the thing still stands. A project it flags again keeps its item, which is the one
+     * says whether the thing still stands. Only a brief with model lines does it: one written by rule cannot flag anything again, so it
+     * has not reassessed the items. A project it flags again keeps its item, which is the one
      * item per project the rule above allows.
      */
     private void supersedeUrgent(Brief brief, BriefSnapshot snapshot, BriefContent content, ZoneId zone) {

@@ -614,6 +614,19 @@ class BriefIT {
     }
 
     @Test
+    void aRuleOnlyBriefLeavesBriefUrgentOpen() {
+        Project alpha = working("alpha", null);
+        AttentionItem old = attention.raise(AttentionItem.BRIEF_URGENT, "brief:old:" + alpha.id(), AttentionItem.NORMAL,
+                alpha.id(), null, "alpha: it was close", "why");
+        pause.pause("test", null);
+
+        scheduler.tick(now);
+
+        assertThat(brief().content()).isNull();
+        assertThat(attentionItems.findById(old.id()).orElseThrow().status()).isNotEqualTo(AttentionItem.RESOLVED);
+    }
+
+    @Test
     void whatWaitsIsShownWhateverTheModelSays() {
         Project alpha = working("alpha", null);
         attention.raise(AttentionItem.SESSION_QUESTION, "brief-it:" + UUID.randomUUID(), AttentionItem.NORMAL, alpha.id(),

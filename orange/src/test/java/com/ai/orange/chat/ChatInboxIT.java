@@ -323,7 +323,7 @@ class ChatInboxIT {
         attention.resolve(item.id(), "approve", "orange", "two small tasks with evidence in force");
 
         assertThat(chats.messages(chat.id())).last().satisfies(m -> assertThat(m.body())
-                .isEqualTo("orange decided: approve. Why: two small tasks with evidence in force"));
+                .isEqualTo("orange decided: approve. Why: two small tasks with evidence in force. To undo, cancel its tasks."));
     }
 
     @Test

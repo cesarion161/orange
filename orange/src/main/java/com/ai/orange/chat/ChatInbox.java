@@ -87,7 +87,7 @@ public class ChatInbox {
     public void resolved(AttentionItem item) {
         if (item == null || !KINDS.contains(item.kind())) return;
         safely("close the chat of item " + item.id(), () -> chats.findByAttention(item.id()).ifPresent(chat -> {
-            String line = closing(item.resolvedBy(), item.resolution(), item.rationale(), chat.id());
+            String line = closing(item.resolvedBy(), item.resolution(), item.rationale(), item.kind(), chat.id());
             if (line == null) chats.touch(chat.id());
             else chats.addMessage(chat.id(), ChatMessage.ORANGE, line, null, ChatMessage.COMPLETE);
         }));
@@ -160,7 +160,7 @@ public class ChatInbox {
      * steering tab and REST both record plain {@code user}, so they are named together.
      */
     static String closing(String resolvedBy, String resolution, UUID chatId) {
-        return closing(resolvedBy, resolution, null, chatId);
+        return closing(resolvedBy, resolution, null, null, chatId);
     }
 
     /**
@@ -168,11 +168,13 @@ public class ChatInbox {
      * reasons reads {@code orange decided: <answer>. Why: <rationale>} (inbox spec §7), so the user
      * sees what was done and can undo it.
      */
-    static String closing(String resolvedBy, String resolution, String rationale, UUID chatId) {
+    static String closing(String resolvedBy, String resolution, String rationale, String kind, UUID chatId) {
         String by = resolvedBy == null ? "" : resolvedBy.strip();
         if (by.equals(CHAT_PREFIX + chatId)) return null;
         if ("orange".equals(by) && notBlank(resolution) && notBlank(rationale)) {
-            return "orange decided: " + resolution.strip() + ". Why: " + rationale.strip();
+            String undo = undo(kind, resolution);
+            return "orange decided: " + resolution.strip() + ". Why: " + rationale.strip()
+                    + (undo == null ? "" : ". " + undo);
         }
         String where;
         if (by.startsWith(CHAT_PREFIX)) where = "resolved from another chat";
@@ -188,6 +190,19 @@ public class ChatInbox {
         } catch (RuntimeException e) {
             log.warn("chat inbox: could not {}: {}", what, e.toString());
         }
+    }
+
+    /** The one way to take a decision back, where there is one (inbox spec §7); null for none. */
+    static String undo(String kind, String answer) {
+        String a = answer == null ? "" : answer.strip().toLowerCase(Locale.ROOT);
+        if (kind == null) return null;
+        return switch (kind) {
+            case AttentionItem.PLAN_APPROVAL -> a.startsWith("approve") ? "To undo, cancel its tasks." : null;
+            case AttentionItem.PROJECT_PROPOSED ->
+                    a.equals("confirm") || a.equals("active") || a.equals("yes") ? "To stop tracking it, archive it." : null;
+            case EvidenceAsk.EVIDENCE_MISSING -> "To change it, set evidence.";
+            default -> null;
+        };
     }
 
     private static boolean notBlank(String s) {
