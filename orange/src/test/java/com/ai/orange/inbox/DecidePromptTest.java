@@ -48,6 +48,17 @@ class DecidePromptTest {
     }
 
     @Test
+    void aRevisionNoteIsFenced() {
+        Plan p = plan();
+        Plan revised = new Plan(p.id(), p.projectId(), p.request(), "NOTE-TEXT smaller steps", UUID.randomUUID(),
+                p.status(), p.askFirst(), p.reason(), null, null, null, null, null, null, NOW, NOW);
+        String prompt = DecidePrompt.forPlan(revised, planJson(), facts(), runId);
+        assertFencedLast(prompt, DecidePrompt.fence(runId), "NOTE-TEXT");
+        assertThat(prompt.indexOf("NOTE-TEXT")).as("after the fence's opening line")
+                .isGreaterThan(prompt.indexOf(DecidePrompt.fence(runId) + "\n"));
+    }
+
+    @Test
     void aTaskOfNoProjectSaysSo() {
         String p = DecidePrompt.forTask(task(), List.of(), null,
                 new ProjectFacts(null, List.of(), Map.of()), runId);

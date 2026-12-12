@@ -120,11 +120,13 @@ public class DecidePrompt {
                     .append(" evidence command(s); approving would not put them in force.\n");
         }
         b.append("\nThe user's request:\n").append(cut(plan.request(), MAX_TEXT)).append('\n');
-        if (plan.note() != null && !plan.note().isBlank()) {
-            b.append("\nThis revises an earlier plan; the revision note:\n").append(cut(plan.note(), MAX_TEXT)).append('\n');
-        }
+        boolean revised = plan.note() != null && !plan.note().isBlank();
+        if (revised) b.append("\nThis revises an earlier plan; its revision note is inside the fence below.\n");
 
-        openFence(b, fence, "the planner");
+        // The note may be orange's own earlier decide answer, which planner text shaped: it is fenced too.
+        openFence(b, fence, revised ? "the planner, and the revision note by the user or by orange deciding in "
+                + "the user's place" : "the planner");
+        if (revised) b.append("The revision note:\n").append(cut(plan.note(), MAX_TEXT)).append("\n\n");
         String reason = json != null && json.reason() != null && !json.reason().isBlank() ? json.reason() : plan.reason();
         b.append("Why the planner asks first:\n").append(blank(reason) ? "(it gave no reason)" : cut(reason, MAX_TEXT))
                 .append("\n\n");
