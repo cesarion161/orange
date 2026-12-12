@@ -72,17 +72,17 @@ import org.springframework.stereotype.Service;
  * container: a coding run on a clone of the task's branch under the run's directory, whose commits
  * come home as a bundle ({@link RunWorkspaces}); a review on the task's worktree, mounted
  * read-only; a planner on its directory, which holds a clone of the repo and where it writes its plan.
- * The other runs without a task (the brief, a session's judge and review) stay on the host.
+ * The other runs without a task (the brief, a session's judge and review, a decide run) stay on the host.
  */
 @Service
 public class WorkerRunner implements RunExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(WorkerRunner.class);
     private static final Set<RunKind> KINDS = EnumSet.of(RunKind.PLAN, RunKind.IMPLEMENT, RunKind.CI_FIX,
-            RunKind.DIFF_REVIEW, RunKind.JUDGE);
+            RunKind.DIFF_REVIEW, RunKind.JUDGE, RunKind.DECIDE);
     /** Kinds whose agent must report through the worker MCP endpoint; a silent clean exit is a failure. */
     private static final Set<RunKind> NEEDS_OUTCOME = EnumSet.of(RunKind.IMPLEMENT, RunKind.CI_FIX,
-            RunKind.DIFF_REVIEW, RunKind.JUDGE, RunKind.BRIEF);
+            RunKind.DIFF_REVIEW, RunKind.JUDGE, RunKind.BRIEF, RunKind.DECIDE);
     /** Kinds that commit: in container mode they work on a clone, and their commits are brought home. */
     private static final Set<RunKind> CODING = EnumSet.of(RunKind.IMPLEMENT, RunKind.CI_FIX);
     /** How a run may have ended for its commits to come home; a cancelled or orphaned run's do not. */

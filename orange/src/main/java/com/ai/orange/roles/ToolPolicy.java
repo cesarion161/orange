@@ -52,7 +52,11 @@ public record ToolPolicy(List<String> tools, List<String> allowedTools, String p
             // title), and never the settings of the directory it happens to run in.
             case CHAT -> new ToolPolicy(List.of(), SteeringTools.NAMES.stream().map(n -> "mcp__orange__" + n).toList(),
                     "dontAsk", true, false);
-            case VERIFY, INTEGRATE, DECIDE, EVIDENCE_TRIAL ->
+            // orange deciding a plan or a stuck task in the user's place: like the judge, nothing but its
+            // one tool. Its prompt carries what planners and coding agents wrote, and it runs in an
+            // empty directory, so no tree's settings either.
+            case DECIDE -> new ToolPolicy(List.of(), List.of("mcp__orange__decide_item"), "dontAsk", true, false);
+            case VERIFY, INTEGRATE, EVIDENCE_TRIAL ->
                     throw new IllegalArgumentException("run kind " + kind.dbValue() + " is not run by a coding agent");
         };
     }

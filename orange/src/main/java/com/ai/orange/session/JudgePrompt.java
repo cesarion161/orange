@@ -4,10 +4,8 @@ import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.harness.HarnessProperties;
 import com.ai.orange.json.Json;
-import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
-import com.ai.orange.project.SpaceItem;
-import com.ai.orange.project.SpaceService;
+import com.ai.orange.project.ProjectFactsText;
 import com.ai.orange.run.PreparedRun;
 import com.ai.orange.run.Run;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -28,23 +26,22 @@ public class JudgePrompt {
     /** How many of the session's latest prompts and stops the judge reads. */
     static final int TURNS = 12;
     static final int TURN_CHARS = 600;
-    static final int MAX_SPACE_ITEMS = 40;
+    /** The conventions the judge is shown, in this order. */
+    static final List<String> CONVENTIONS = List.of("auto-answer", "auto-answer-confidence", "always-ask", "done",
+            "integration");
 
     private final SessionRepository sessions;
     private final SessionService sessionService;
-    private final SpaceService space;
-    private final Conventions conventions;
+    private final ProjectFactsText facts;
     private final AttentionRepository attention;
     private final JudgeProperties props;
     private final HarnessProperties harness;
 
-    public JudgePrompt(SessionRepository sessions, SessionService sessionService, SpaceService space,
-                       Conventions conventions, AttentionRepository attention, JudgeProperties props,
-                       HarnessProperties harness) {
+    public JudgePrompt(SessionRepository sessions, SessionService sessionService, ProjectFactsText facts,
+                       AttentionRepository attention, JudgeProperties props, HarnessProperties harness) {
         this.sessions = sessions;
         this.sessionService = sessionService;
-        this.space = space;
-        this.conventions = conventions;
+        this.facts = facts;
         this.attention = attention;
         this.props = props;
         this.harness = harness;
@@ -80,28 +77,8 @@ public class JudgePrompt {
                 .append(props.maxAutoContinues()).append(" the user is asked instead.\n");
         if (stopHookActive) b.append("This stop follows an answer orange just gave it.\n");
 
-        b.append("\n## Project\n\n");
-        if (project == null) {
-            b.append("This session belongs to no project orange knows. There are no goals or decisions to check against.\n");
-        } else {
-            b.append(project.name()).append(" (").append(project.status()).append(")");
-            if (project.summary() != null) b.append(": ").append(project.summary());
-            b.append('\n');
-            List<SpaceItem> items = space.current(project.id()).stream()
-                    .filter(i -> SpaceItem.ACTIVE.equals(i.status()))
-                    .filter(i -> i.sessionId() == null || i.sessionId().equals(s.id()))
-                    .toList();
-            section(b, "Goals", items, SpaceItem.GOAL);
-            section(b, "Milestones", items, SpaceItem.MILESTONE);
-            section(b, "Decisions", items, SpaceItem.DECISION);
-            section(b, "Notes", items, SpaceItem.NOTE);
-        }
-
-        b.append("\n## Conventions in force\n\n");
-        for (String key : List.of("auto-answer", "auto-answer-confidence", "always-ask", "done", "integration")) {
-            conventions.resolve(key, s.projectId(), s.id())
-                    .ifPresent(v -> b.append("- ").append(key).append(": ").append(v).append('\n'));
-        }
+        ProjectFactsText.append(b, facts.load(project, s.id(), CONVENTIONS),
+                "This session belongs to no project orange knows. There are no goals or decisions to check against.");
 
         List<AttentionItem> earlier = attention.findBySession(s.id());
         if (!earlier.isEmpty()) {
@@ -134,19 +111,6 @@ public class JudgePrompt {
         b.append("Its last message:\n").append(s.lastMessage() == null ? "(empty)" : s.lastMessage()).append('\n');
         b.append(fence).append('\n');
         return b.toString();
-    }
-
-    private static void section(StringBuilder b, String title, List<SpaceItem> items, String kind) {
-        List<SpaceItem> of = items.stream().filter(i -> kind.equals(i.kind())).toList();
-        if (of.isEmpty()) return;
-        b.append("\n### ").append(title).append("\n\n");
-        // The newest matter most when there are too many to show.
-        of.stream().skip(Math.max(0, of.size() - MAX_SPACE_ITEMS)).forEach(i -> {
-            b.append("- ").append(SessionService.cut(payloadText(i.body().data(), "text"), 500));
-            if (i.dueAt() != null) b.append(" (due ").append(i.dueAt().toLocalDate()).append(')');
-            if (!SpaceItem.USER.equals(i.authorKind())) b.append(" [by ").append(i.authorKind()).append(']');
-            b.append('\n');
-        });
     }
 
     private static String payloadText(String json, String field) {

@@ -100,8 +100,10 @@ public class PostRunSteps {
         String text = String.join("\n", nullToEmpty(r.resultText()), nullToEmpty(r.lastAssistantText()));
         // A session's run that could not be prepared says something about that session's checkout, not
         // about the workspace task runs use: the session falls back to the rules and nothing pauses. So
-        // does an evidence trial's, which is about one project's repo.
-        boolean judgeOnly = (run.attendedSessionId() != null || run.kind() == RunKind.EVIDENCE_TRIAL)
+        // does an evidence trial's, which is about one project's repo, and a decide run's, which is about
+        // one plan or task.
+        boolean judgeOnly = (run.attendedSessionId() != null || run.kind() == RunKind.EVIDENCE_TRIAL
+                || run.kind() == RunKind.DECIDE)
                 && "workspace_failed".equals(r.reason());
         if (!judgeOnly) FailureReasons.pauseFor(r.reason(), text, ZonedDateTime.now()).ifPresent(p -> {
             log.warn("run {} failed with {}: pausing the scheduler {}", run.id(), p.reason(),

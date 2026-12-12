@@ -46,6 +46,8 @@ class RunSchedulerIT {
         RunTestSupport.register(r, RUN_ROOT, BASE_REPO, WORKTREES);
         r.add("orange.runs.slots.implement", () -> "2");
         r.add("orange.runs.slots.judge", () -> "1");
+        // Two runs at once in all: two implement runs fill the cap.
+        r.add("orange.runs.max-concurrent", () -> "2");
     }
 
     @MockitoBean WorkerRunner worker;
@@ -67,7 +69,8 @@ class RunSchedulerIT {
         release = new CountDownLatch(1);
         executing.set(0);
         reset(worker, verifier, integrator);
-        when(worker.kinds()).thenReturn(Set.of(RunKind.PLAN, RunKind.IMPLEMENT, RunKind.CI_FIX, RunKind.DIFF_REVIEW));
+        when(worker.kinds()).thenReturn(Set.of(RunKind.PLAN, RunKind.IMPLEMENT, RunKind.CI_FIX, RunKind.DIFF_REVIEW,
+                RunKind.DECIDE));
         when(verifier.kinds()).thenReturn(Set.of(RunKind.VERIFY, RunKind.EVIDENCE_TRIAL));
         when(integrator.kinds()).thenReturn(Set.of(RunKind.INTEGRATE));
         for (RunExecutor ex : List.of(worker, verifier, integrator)) {
@@ -142,6 +145,24 @@ class RunSchedulerIT {
 
         assertThat(runs.findById(trial.id()).orElseThrow().status()).isEqualTo(RunStatus.QUEUED);
         assertThat(scheduler.inFlight(RunKind.VERIFY)).isEqualTo(2);
+    }
+
+    @Test
+    void decideRunsTakeTheirOwnSlotAndPassTheGlobalCap() throws Exception {
+        queue(RunKind.IMPLEMENT);
+        queue(RunKind.IMPLEMENT);
+        Run first = runs.queueDetached(RunKind.DECIDE, "decide", 10, JSONB.valueOf("{}"));
+        Run second = runs.queueDetached(RunKind.DECIDE, "decide", 10, JSONB.valueOf("{}"));
+
+        scheduler.fillSlots();
+        await(() -> executing.get() == 3);
+        scheduler.fillSlots();
+        Thread.sleep(200);
+
+        assertThat(count(RunKind.IMPLEMENT, RunStatus.RUNNING)).isEqualTo(2);
+        assertThat(scheduler.inFlight(RunKind.DECIDE)).as("one decide slot, past a full cap").isEqualTo(1);
+        assertThat(runs.findById(first.id()).orElseThrow().status()).isEqualTo(RunStatus.RUNNING);
+        assertThat(runs.findById(second.id()).orElseThrow().status()).isEqualTo(RunStatus.QUEUED);
     }
 
     @Test

@@ -18,6 +18,16 @@ class RunOutcomeTest {
     }
 
     @Test
+    void decisionRoundTripsUnderItsOwnKey() throws Exception {
+        RunOutcome.Decision d = new RunOutcome.Decision("answer", "approve", 0.85, "It serves the goal.");
+        JSONB json = d.toJsonb();
+        assertThat(Json.mapper().readTree(json.data()).path("decision").path("answer").asText()).isEqualTo("approve");
+        assertThat(RunOutcome.parse(json)).hasValue(d);
+        RunOutcome.Decision escalate = new RunOutcome.Decision("escalate", null, 0.2, null);
+        assertThat(RunOutcome.parse(escalate.toJsonb())).hasValue(escalate);
+    }
+
+    @Test
     void reviewRoundTrips() {
         RunOutcome.Review review = new RunOutcome.Review("gaps", "Two problems",
                 List.of(new ReviewGap("README.md", 1, "typo"), new ReviewGap(null, null, "no tests")));

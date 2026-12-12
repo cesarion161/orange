@@ -47,9 +47,10 @@ public class RunScheduler {
             Optional<RunExecutor> executor = executors.forKind(kind);
             if (executor.isEmpty()) continue;
             // A judge run is seconds long and a session's stop hook waits on it: its own slots bound it,
-            // and task work filling the global cap must not hold a session up.
+            // and task work filling the global cap must not hold a session up. A decide run is as short,
+            // and what it decides waits on it.
             while (counter(pool).get() < slots
-                    && (kind == RunKind.JUDGE || total.get() < props.maxConcurrent())) {
+                    && (kind == RunKind.JUDGE || kind == RunKind.DECIDE || total.get() < props.maxConcurrent())) {
                 Optional<Run> run = runs.claimNext(kind, props.workerId(), props.leaseTtl());
                 if (run.isEmpty()) break;
                 start(executor.get(), run.get());

@@ -122,7 +122,7 @@ public class TaskAttention implements AttentionResolver {
     }
 
     /** {@code <type>: key=value …}, the payload's short scalar fields, one line. */
-    static String eventLine(TaskEvent e) {
+    public static String eventLine(TaskEvent e) {
         StringBuilder b = new StringBuilder(e.eventType());
         try {
             JsonNode payload = e.payload() == null ? null : Json.mapper().readTree(e.payload().data());

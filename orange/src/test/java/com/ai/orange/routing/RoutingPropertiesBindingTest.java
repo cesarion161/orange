@@ -50,6 +50,19 @@ class RoutingPropertiesBindingTest {
         assertThat(runs.slots(RunKind.BRIEF)).isZero();
     }
 
+    /** A decide run is a judge's size: small and quick, a slot of its own, three minutes. */
+    @Test
+    void shippedSettingsRouteDecideSmallAndGiveItASlotAndThreeMinutes() throws Exception {
+        RouteDecision decide = new RoutingTable(shipped().bindOrCreate("orange.routing", RoutingProperties.class))
+                .route(new RouteRequest("decide", null, false, 0));
+        assertThat(decide.tier()).isEqualTo("small");
+        assertThat(decide.effort()).isEqualTo(Effort.LOW);
+
+        RunsProperties runs = shipped().bindOrCreate("orange.runs", RunsProperties.class);
+        assertThat(runs.timeout(RunKind.DECIDE)).isEqualTo(Duration.ofMinutes(3));
+        assertThat(runs.slots(RunKind.DECIDE)).isEqualTo(1);
+    }
+
     private static Binder shipped() throws Exception {
         List<PropertySource<?>> sources = new YamlPropertySourceLoader()
                 .load("application", new ClassPathResource("application.yaml"));

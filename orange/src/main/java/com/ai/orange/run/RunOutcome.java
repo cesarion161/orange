@@ -219,6 +219,31 @@ public sealed interface RunOutcome {
         }
     }
 
+    /**
+     * What a {@code decide} run decided about a plan or a stuck task (inbox spec §6), through
+     * {@code decide_item}. Stored as {@code {"type":"decision","decision":{…}}}.
+     *
+     * @param verdict    {@code answer} or {@code escalate}
+     * @param answer     answer: what orange answers in the user's place (a plan's {@code approve}, a
+     *                   revision note, a task's reopen note); escalate: orange's own answer, or null
+     * @param confidence 0–1, how sure the run is that the user would answer the same
+     * @param rationale  why, kept so the user can audit it
+     */
+    record Decision(String verdict, String answer, double confidence, String rationale) implements RunOutcome {
+        public static final String ANSWER = "answer";
+        public static final String ESCALATE = "escalate";
+
+        @Override
+        public JSONB toJsonb() {
+            ObjectNode node = Json.mapper().createObjectNode().put("type", "decision");
+            ObjectNode d = node.putObject("decision").put("verdict", verdict);
+            if (answer != null) d.put("answer", answer);
+            d.put("confidence", confidence);
+            if (rationale != null) d.put("rationale", rationale);
+            return JSONB.valueOf(node.toString());
+        }
+    }
+
     static Optional<RunOutcome> parse(JSONB json) {
         if (json == null) return Optional.empty();
         try {
@@ -280,6 +305,13 @@ public sealed interface RunOutcome {
                         node.hasNonNull("question") ? node.get("question").asText() : null,
                         node.hasNonNull("proposed_answer") ? node.get("proposed_answer").asText() : null,
                         node.hasNonNull("urgency") ? node.get("urgency").asText() : null));
+                case "decision" -> {
+                    JsonNode d = node.path("decision");
+                    yield d.isObject() ? Optional.of(new Decision(d.path("verdict").asText(),
+                            d.hasNonNull("answer") ? d.get("answer").asText() : null,
+                            d.path("confidence").asDouble(0),
+                            d.hasNonNull("rationale") ? d.get("rationale").asText() : null)) : Optional.empty();
+                }
                 case "brief" -> node.path("content").isObject()
                         ? Optional.of(new Brief(node.get("content")))
                         : Optional.empty();

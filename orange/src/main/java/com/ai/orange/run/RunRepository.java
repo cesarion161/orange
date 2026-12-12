@@ -176,6 +176,17 @@ public class RunRepository {
                 .execute() > 0;
     }
 
+    /**
+     * As {@link #recordOutcome}, only when the run has none yet: for tools a run may call exactly once.
+     * False when the run is not running or already has an outcome.
+     */
+    public boolean recordFirstOutcome(UUID id, JSONB outcome) {
+        return dsl.update(RUNS)
+                .set(RUNS.OUTCOME, outcome)
+                .where(RUNS.ID.eq(id).and(RUNS.STATUS.eq(RunStatus.RUNNING.dbValue())).and(RUNS.OUTCOME.isNull()))
+                .execute() > 0;
+    }
+
     /** Ends a running run. False when it was not running (already finished, reaped or cancelled). */
     public boolean finish(UUID id, RunStatus status, String error, BigDecimal costUsd, long tokensIn,
                           long tokensOut, long cacheReadTokens, String sessionId) {

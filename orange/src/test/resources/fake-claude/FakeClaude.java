@@ -28,6 +28,11 @@ import java.util.regex.Pattern;
  * marker: {@code brief-urgent} (one urgent entry as well), {@code brief-unknown-project} (a call
  * that is refused, and nothing after it) and {@code brief-corrected} (that call, then a valid one).
  *
+ * <p>With {@code mcp__orange__decide_item} allowed it decides: {@code answer} with confidence 0.9,
+ * {@code approve} for a plan ({@code # Decide a plan…}) or {@code retry with smaller steps} for a
+ * task. Only a {@code decide-} marker changes that: {@code decide-escalate} escalates (with an answer
+ * proposed), {@code decide-low} answers the same with confidence 0.3.
+ *
  * <p>{@code probe} says what the run can see: for every prompt line {@code probe: <path>}
  * (indented or not) it writes {@code <path>=visible} or {@code <path>=hidden} to
  * {@code fake-probe.txt} under {@code $CLAUDE_CONFIG_DIR}, then implements like the default.
@@ -90,7 +95,11 @@ public class FakeClaude {
         Matcher m = MARKER.matcher(prompt + "\n" + system);
         String scenario;
         boolean marked = m.find();
-        if (allowed.contains("mcp__orange__chat_title") && (!marked || m.group(1).startsWith("chat-"))) scenario = "chat";
+        // A decide run's prompt quotes requests that carry markers meant for other runs (a planner's
+        // [[fake:plan-ask]]): only a decide- marker picks its scenario.
+        Matcher decideMarker = Pattern.compile("\\[\\[fake:(decide-[a-z-]+)]]").matcher(prompt + "\n" + system);
+        if (allowed.contains("mcp__orange__decide_item")) scenario = decideMarker.find() ? decideMarker.group(1) : "decide";
+        else if (allowed.contains("mcp__orange__chat_title") && (!marked || m.group(1).startsWith("chat-"))) scenario = "chat";
         else if (marked) scenario = m.group(1);
         else if (allowed.contains("mcp__orange__report_result")) scenario = "implement";
         else if (allowed.contains("mcp__orange__submit_review")) scenario = "review";
@@ -192,6 +201,26 @@ public class FakeClaude {
                 callTool("propose_item", "{\"kind\":\"decision\",\"text\":\"Retries use exponential backoff.\"}");
                 callTool("judge_continue", "{\"message\":\"Go ahead.\",\"rationale\":\"Routine.\",\"confidence\":0.9}");
                 finishOk(model, session, "Answered and proposed.");
+            }
+            case "decide" -> {
+                boolean plan = prompt.startsWith("# Decide a plan");
+                callTool("decide_item", plan
+                        ? "{\"verdict\":\"answer\",\"answer\":\"approve\",\"confidence\":0.9,"
+                                + "\"rationale\":\"The plan fits the project's goals.\"}"
+                        : "{\"verdict\":\"answer\",\"answer\":\"retry with smaller steps\",\"confidence\":0.9,"
+                                + "\"rationale\":\"A smaller step avoids what failed.\"}");
+                finishOk(model, session, "Decided.");
+            }
+            case "decide-escalate" -> {
+                callTool("decide_item", "{\"verdict\":\"escalate\",\"answer\":\"Probably approve.\",\"confidence\":0.5,"
+                        + "\"rationale\":\"The goals do not rank the two options.\"}");
+                finishOk(model, session, "Escalated.");
+            }
+            case "decide-low" -> {
+                boolean plan = prompt.startsWith("# Decide a plan");
+                callTool("decide_item", "{\"verdict\":\"answer\",\"answer\":" + q(plan ? "approve" : "retry with smaller steps")
+                        + ",\"confidence\":0.3,\"rationale\":\"Nothing recorded settles it.\"}");
+                finishOk(model, session, "Decided, unsure.");
             }
             case "brief" -> {
                 callTool("submit_brief", briefArguments(briefProjects(prompt), ""));

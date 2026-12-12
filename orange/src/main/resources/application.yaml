@@ -84,6 +84,8 @@ orange:
       - { role: reviewer,    tier: medium, effort: low }
       # judge runs: one per session stop, so small and quick (project-space §7)
       - { role: judge,       tier: small,  effort: low }
+      # decide runs: orange deciding a plan that asks first or a stuck task, judge-sized (inbox spec §6)
+      - { role: decide,      tier: small,  effort: low }
       # brief runs: twice a day and on demand; the ranking is the product (project-space §3)
       - { role: brief,       tier: medium, effort: low }
       # chat replies: orange talking to the user in a steering chat (steering chats spec §6.3)
@@ -109,8 +111,8 @@ orange:
     worker-id: ${ORANGE_WORKER_ID:}
     max-concurrent: 6
     # Concurrent runs per kind. brief stays 0: brief runs start directly, like plans, and take no slot.
-    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0 }
-    timeouts: { plan: 30m, implement: 60m, ci_fix: 40m, verify: 30m, diff_review: 20m, integrate: 10m, judge: 5m, brief: 5m, chat: 5m }
+    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0, decide: 1 }
+    timeouts: { plan: 30m, implement: 60m, ci_fix: 40m, verify: 30m, diff_review: 20m, integrate: 10m, judge: 5m, brief: 5m, chat: 5m, decide: 3m }
     # A run's lease is renewed every heartbeat; one not renewed within lease-ttl is reaped.
     lease-ttl: 5m
     heartbeat: 60s
@@ -154,6 +156,13 @@ orange:
     pickup-grace: 2m
     # A judge run that has not started within this long is given up; the stop follows the rules.
     start-grace: 60s
+  inbox:
+    # orange decides its own inbox (inbox spec §6, §12): a plan whose planner asks first and a stuck
+    # task get a short decide run before anything is filed for the user.
+    # How many times over its life orange may reopen a stuck task itself.
+    unstick-max: 1
+    # A decide run that has not ended within this long is given up; the item is filed for the user.
+    decide-grace: 5m
   brief:
     # The focus brief (project-space spec, Phase D): at each brief time (the brief-times convention)
     # orange reads where the active projects stand and a short run adds what to focus on.
