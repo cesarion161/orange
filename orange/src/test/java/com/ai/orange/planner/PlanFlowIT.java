@@ -217,7 +217,7 @@ class PlanFlowIT {
         Plan asking = settled(service.start(p.name(), "Build it. [[fake:plan]] [[fake:plan-evidence]]", null));
 
         assertThat(asking.status()).isEqualTo(Plan.ASKING);
-        assertThat(asking.reason()).isEqualTo("no tests in force yet");
+        assertThat(asking.reason()).isEqualTo("approving puts its proposed tests in force");
         assertThat(approvalItem(asking).body()).contains("sh test.sh");
         assertThat(spaceItems.activeConvention(p.id(), null, "evidence")).isEmpty();
 
