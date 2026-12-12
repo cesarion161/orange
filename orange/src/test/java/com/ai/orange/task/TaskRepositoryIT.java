@@ -28,6 +28,15 @@ class TaskRepositoryIT {
     @Autowired SpaceService space;
 
     @Test
+    void autoUnstickCountsFromZero() {
+        Task t = tasks.insert(new TaskDef("u", "Unstick", null, null, null, null));
+        assertThat(tasks.autoUnstick(t.id())).isZero();
+        assertThat(tasks.incrementAutoUnstick(t.id())).isEqualTo(1);
+        assertThat(tasks.incrementAutoUnstick(t.id())).isEqualTo(2);
+        assertThat(tasks.autoUnstick(t.id())).isEqualTo(2);
+    }
+
+    @Test
     void insertKeepsPlanAndMilestone() {
         Project p = projects.create("tasks-" + UUID.randomUUID().toString().substring(0, 8), null);
         SpaceItem milestone = space.add(p.id(), SpaceItem.MILESTONE, "beta", SpaceService.Author.USER, null, null,

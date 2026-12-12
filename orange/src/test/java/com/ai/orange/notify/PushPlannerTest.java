@@ -24,7 +24,7 @@ class PushPlannerTest {
 
     static AttentionItem item(String urgency) {
         return new AttentionItem(UUID.randomUUID(), null, null, null, "test", null, urgency, "t", "b", null,
-                AttentionItem.OPEN, null, null, null, null, OffsetDateTime.now());
+                AttentionItem.OPEN, null, null, null, null, OffsetDateTime.now(), null);
     }
 
     static Optional<OffsetDateTime> minutesBefore(ZonedDateTime now, int minutes) {

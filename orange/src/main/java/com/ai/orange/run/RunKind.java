@@ -25,7 +25,11 @@ public enum RunKind {
     /** Writes the focus brief (project-space phase D). Agent. */
     BRIEF("brief"),
     /** A reply in a steering chat (steering chats spec §6.3). Agent, role {@code chat}; started directly, on the host. */
-    CHAT("chat");
+    CHAT("chat"),
+    /** orange decides an inbox item itself (inbox spec). Agent, role {@code decide}; started in the background. */
+    DECIDE("decide"),
+    /** A repo's suggested evidence commands tried once on its head. Orange's own code, not an agent. */
+    EVIDENCE_TRIAL("evidence_trial");
 
     private final String dbValue;
 

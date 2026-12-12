@@ -333,7 +333,7 @@ class ChatInboxIT {
             dsl.deleteFrom(CHATS).where(CHATS.ATTENTION_ID.eq(item.id())).execute();
             // A chat for a project that does not exist: the insert fails inside the item's transaction.
             inbox.opened(new AttentionItem(item.id(), UUID.randomUUID(), null, null, item.kind(), key, item.urgency(),
-                    item.title(), item.body(), null, item.status(), null, null, null, null, item.createdAt()));
+                    item.title(), item.body(), null, item.status(), null, null, null, null, item.createdAt(), null));
             // The transaction is still usable.
             items.ack(item.id());
         });

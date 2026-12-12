@@ -52,7 +52,7 @@ public record ToolPolicy(List<String> tools, List<String> allowedTools, String p
             // title), and never the settings of the directory it happens to run in.
             case CHAT -> new ToolPolicy(List.of(), SteeringTools.NAMES.stream().map(n -> "mcp__orange__" + n).toList(),
                     "dontAsk", true, false);
-            case VERIFY, INTEGRATE ->
+            case VERIFY, INTEGRATE, DECIDE, EVIDENCE_TRIAL ->
                     throw new IllegalArgumentException("run kind " + kind.dbValue() + " is not run by a coding agent");
         };
     }

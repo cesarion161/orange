@@ -127,7 +127,19 @@ public class AttentionRepository {
 
     /** Resolves an item that is not resolved yet. */
     public boolean resolve(UUID id, String by, String resolution) {
-        return !resolveWhere(ATTENTION_ITEMS.ID.eq(id), by, resolution).isEmpty();
+        return resolve(id, by, resolution, null);
+    }
+
+    /** Resolves an item that is not resolved yet and keeps why (null: no reason given). */
+    public boolean resolve(UUID id, String by, String resolution, String rationale) {
+        return !dsl.update(ATTENTION_ITEMS)
+                .set(ATTENTION_ITEMS.STATUS, AttentionItem.RESOLVED)
+                .set(ATTENTION_ITEMS.RESOLVED_BY, by)
+                .set(ATTENTION_ITEMS.RESOLUTION, resolution)
+                .set(ATTENTION_ITEMS.RATIONALE, rationale)
+                .set(ATTENTION_ITEMS.RESOLVED_AT, OffsetDateTime.now())
+                .where(ATTENTION_ITEMS.ID.eq(id).and(ATTENTION_ITEMS.STATUS.ne(AttentionItem.RESOLVED)))
+                .returning().fetch().isEmpty();
     }
 
     /** Resolves every unresolved item of a session; the items resolved. */
@@ -157,6 +169,6 @@ public class AttentionRepository {
     static AttentionItem toDomain(AttentionItemsRecord r) {
         return new AttentionItem(r.getId(), r.getProjectId(), r.getSessionId(), r.getTaskId(), r.getKind(),
                 r.getDedupeKey(), r.getUrgency(), r.getTitle(), r.getBody(), r.getProposedAnswer(), r.getStatus(),
-                r.getPushedAt(), r.getResolvedBy(), r.getResolution(), r.getResolvedAt(), r.getCreatedAt());
+                r.getPushedAt(), r.getResolvedBy(), r.getResolution(), r.getResolvedAt(), r.getCreatedAt(), r.getRationale());
     }
 }
