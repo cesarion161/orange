@@ -7,6 +7,7 @@ import com.ai.orange.brief.BriefLinks;
 import com.ai.orange.brief.BriefText;
 import com.ai.orange.evidence.EvidenceAsk;
 import com.ai.orange.notify.NotifyProperties;
+import com.ai.orange.planner.PlanService;
 import com.ai.orange.session.SessionClosing;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -197,7 +198,7 @@ public class ChatInbox {
         String a = answer == null ? "" : answer.strip().toLowerCase(Locale.ROOT);
         if (kind == null) return null;
         return switch (kind) {
-            case AttentionItem.PLAN_APPROVAL -> a.startsWith("approve") ? "To undo, cancel its tasks." : null;
+            case AttentionItem.PLAN_APPROVAL -> PlanService.approves(a) ? "To undo, cancel its tasks." : null;
             case AttentionItem.PROJECT_PROPOSED ->
                     a.equals("confirm") || a.equals("active") || a.equals("yes") ? "To stop tracking it, archive it." : null;
             case EvidenceAsk.EVIDENCE_MISSING -> "To change it, set evidence.";

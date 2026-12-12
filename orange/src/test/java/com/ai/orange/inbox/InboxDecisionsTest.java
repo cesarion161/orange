@@ -8,6 +8,7 @@ import static com.ai.orange.inbox.InboxDecisions.Subject.TASK;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ai.orange.chat.CriticalActions;
+import com.ai.orange.planner.PlanService;
 import com.ai.orange.run.RunOutcome;
 import org.junit.jupiter.api.Test;
 
@@ -75,5 +76,23 @@ class InboxDecisionsTest {
         assertThat(InboxDecisions.fixable(null, "Integration failed: push rejected", null)).isFalse();
         assertThat(InboxDecisions.fixable(null, "Which database?", "repo_unavailable"))
                 .as("an older run's trouble does not matter to a question").isTrue();
+    }
+
+    /** One form of an answer: "Approve." approves, and so meets the critical list; a longer one is a note. */
+    @Test
+    void anAnswerIsNormalisedOnce() {
+        for (String approve : new String[] {"Approve.", "approve!", " APPROVED ", "yes.", "OK!"}) {
+            assertThat(PlanService.canonical(approve)).as(approve).isEqualTo("approve");
+            RunOutcome.Decision d = InboxDecisions.canonical(answer(approve, 0.9));
+            assertThat(d.answer()).isEqualTo("approve");
+            assertThat(CriticalActions.forOrange(PLAN, d.answer(), false, true)).as(approve).isTrue();
+            assertThat(InboxDecisions.judge(TASK, d, 0.8, false)).as("never a task's note").isEqualTo(FILE_WITH_ANSWER);
+        }
+        String note = "approve but split task 3";
+        assertThat(PlanService.approves(note)).isFalse();
+        assertThat(PlanService.canonical("  " + note + " ")).isEqualTo(note);
+        assertThat(CriticalActions.forOrange(PLAN, note, false, true)).as("a revision note").isFalse();
+        assertThat(InboxDecisions.judge(PLAN, answer(note, 0.9), 0.8, false)).isEqualTo(ACT);
+        assertThat(InboxDecisions.judge(PLAN, answer("Drop.", 0.99), 0.8, false)).isEqualTo(FILE_WITH_ANSWER);
     }
 }

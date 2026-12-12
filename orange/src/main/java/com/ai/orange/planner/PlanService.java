@@ -398,7 +398,7 @@ public class PlanService implements AttentionResolver {
 
     /**
      * The user's answer to a plan's item, in {@link AttentionService#resolve}'s transaction. To a
-     * {@code plan_approval}: approve ({@code approve}, {@code yes}, {@code ok}) dispatches the plan, after
+     * {@code plan_approval}: approve ({@link #approves}) dispatches the plan, after
      * putting its proposed evidence in force when the project has none; {@code drop} or {@code no} drops it;
      * any other text drops it and plans the request again with that text as the revision note. A plan
      * that no longer asks is left as it is. A {@code plan_failed} item only resolves.
@@ -417,7 +417,7 @@ public class PlanService implements AttentionResolver {
             approve(plan, approver(item.resolvedBy()));
             return;
         }
-        switch (a.toLowerCase(Locale.ROOT)) {
+        switch (normalized(a)) {
             case "drop", "no" -> {
                 plans.move(planId, Plan.ASKING, Plan.DROPPED);
                 log.info("plan {}: dropped by the user", planId);
@@ -439,13 +439,32 @@ public class PlanService implements AttentionResolver {
         }
     }
 
-    /** Whether {@code answer} to a {@code plan_approval} item approves the plan (and dispatches it). */
+    /**
+     * Whether {@code answer} to a {@code plan_approval} item approves the plan (and dispatches it):
+     * {@code approve}, {@code approved}, {@code yes} or {@code ok}, in any case, with trailing punctuation
+     * ({@code "Approve."}, {@code "ok!"}). Anything longer ({@code "approve but split task 3"}) is a
+     * revision note.
+     */
     public static boolean approves(String answer) {
-        if (answer == null) return false;
-        return switch (answer.strip().toLowerCase(Locale.ROOT)) {
-            case "approve", "yes", "ok" -> true;
+        return switch (normalized(answer)) {
+            case "approve", "approved", "yes", "ok" -> true;
             default -> false;
         };
+    }
+
+    /**
+     * An answer as orange acts on it and records it: {@code approve} for every way of approving
+     * ({@link #approves}), otherwise the answer stripped (a revision note keeps its words and case).
+     */
+    public static String canonical(String answer) {
+        if (answer == null) return null;
+        return approves(answer) ? "approve" : answer.strip();
+    }
+
+    /** {@code answer} stripped, lower-cased and without trailing punctuation, for comparing; never null. */
+    public static String normalized(String answer) {
+        if (answer == null) return "";
+        return answer.strip().toLowerCase(Locale.ROOT).replaceAll("[\\p{Punct}\\s]+$", "");
     }
 
     /**

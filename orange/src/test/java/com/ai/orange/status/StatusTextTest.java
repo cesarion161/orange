@@ -49,6 +49,25 @@ class StatusTextTest {
     }
 
     @Test
+    void plansOrangeDecidesShowWithTheirReason() {
+        ProjectStatus one = new ProjectStatus("id", "sandbox",
+                List.of(new PlanLine("p1", "deciding", "Add search", "waiting for the evidence trial", "2026-11-16T09:00Z")),
+                Map.of(), List.of(), 0, List.of(), 0);
+        ProjectStatus two = new ProjectStatus("id2", "web",
+                List.of(new PlanLine("p2", "deciding", "A", "the planner asks first", "2026-11-16T09:00Z"),
+                        new PlanLine("p3", "deciding", "B", null, "2026-11-16T09:00Z")),
+                Map.of(), List.of(), 0, List.of(), 0);
+        StatusReport report = new StatusReport("2026-11-16T10:00Z", null, List.of(one, two), 0, 0, 0, List.of());
+
+        assertThat(StatusText.startContext(report))
+                .contains("sandbox: 1 plan orange decides (waiting for the evidence trial)")
+                .contains("web: 2 plans orange decides");
+        assertThat(StatusText.text(report))
+                .contains("plan p1 is being decided by orange: \"Add search\" (waiting for the evidence trial)")
+                .contains("plan p3 is being decided by orange: \"B\"");
+    }
+
+    @Test
     void startContextSaysWhatOrangeDecided() {
         StatusReport report = new StatusReport("2026-11-16T10:00Z", null, List.of(project("quiet", 0, 0, null)), 0, 0, 0,
                 List.of(), Map.of(), new StatusReport.Decided(3, "Sun 15 Nov 10:00"));

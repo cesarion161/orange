@@ -157,6 +157,25 @@ class StatusServiceIT {
         assertThat(report.pause()).isNull();
     }
 
+    /** A plan orange decides itself is in flight too: the status and the start context say so, and why. */
+    @Test
+    void aPlanOrangeDecidesShowsWithItsReason() {
+        Project a = project();
+        Plan deciding = plans.insert(a.id(), "Add search", null, null, null);
+        plans.finishPlanning(deciding.id(), Plan.DECIDING, false, "waiting for the evidence trial", null, null, null,
+                null, null);
+
+        StatusReport report = status.report();
+
+        ProjectStatus sa = of(report, a);
+        assertThat(sa.plans()).extracting(StatusReport.PlanLine::status).containsExactly(Plan.DECIDING);
+        assertThat(sa.plans().getFirst().reason()).isEqualTo("waiting for the evidence trial");
+        assertThat(StatusText.text(report)).contains("plan " + deciding.id() + " is being decided by orange: \"Add search\" "
+                + "(waiting for the evidence trial)");
+        assertThat(StatusText.startContext(report))
+                .contains(a.name() + ": 1 plan orange decides (waiting for the evidence trial)");
+    }
+
     @Test
     void stuckTasksComeFirst() {
         Project p = project();

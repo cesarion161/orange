@@ -39,7 +39,8 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Reads what is in flight (remote-first spec §7.5): for each active project its plans in flight, its
+ * Reads what is in flight (remote-first spec §7.5): for each active project its plans in flight (planned,
+ * decided by orange with why, or asking), its
  * unfinished tasks, what was integrated today, its milestones ({@link MilestoneTracks}) and what of it
  * waits for the user; besides, the pause, the running runs and the tasks of no project.
  */
@@ -95,7 +96,7 @@ public class StatusService {
                 .forEach(r -> active.put(r.value1(), r.value2()));
 
         Map<UUID, List<PlanLine>> planLines = new HashMap<>();
-        for (Plan p : plans.findByStatus(List.of(Plan.PLANNING, Plan.ASKING))) {
+        for (Plan p : plans.findByStatus(List.of(Plan.PLANNING, Plan.DECIDING, Plan.ASKING))) {
             planLines.computeIfAbsent(p.projectId(), k -> new ArrayList<>()).add(new PlanLine(p.id().toString(),
                     p.status(), oneLine(p.request()), p.reason() == null ? null : oneLine(p.reason()),
                     text(p.createdAt())));

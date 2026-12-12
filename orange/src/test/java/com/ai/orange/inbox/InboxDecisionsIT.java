@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.ai.orange.TestcontainersConfiguration;
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.evidence.EvidenceTrialRepository;
 import com.ai.orange.evidence.TrialFinished;
 import com.ai.orange.json.Json;
 import com.ai.orange.planner.Plan;
@@ -24,6 +25,8 @@ import com.ai.orange.attention.AttentionService;
 import com.ai.orange.project.SpaceService;
 import com.ai.orange.repo.FakeGithub;
 import com.ai.orange.repo.RepoKey;
+import com.ai.orange.repo.RepoRepository;
+import com.ai.orange.routing.RoutingProperties;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
@@ -31,6 +34,7 @@ import com.ai.orange.run.RunStatus;
 import com.ai.orange.run.RunTestSupport;
 import com.ai.orange.run.RunsProperties;
 import com.ai.orange.run.SchedulerPause;
+import com.ai.orange.run.TaskReactor;
 import com.ai.orange.run.WorkerRunner;
 import com.ai.orange.task.Task;
 import com.ai.orange.task.TaskEventRepository;
@@ -103,6 +107,10 @@ class InboxDecisionsIT {
     @MockitoSpyBean PlanGraphService graph;
     @Autowired SpaceRepository spaceItems;
     @Autowired AttentionService attention;
+    @Autowired EvidenceTrialRepository trials;
+    @Autowired RepoRepository repos;
+    @Autowired TaskReactor reactor;
+    @Autowired RoutingProperties routing;
 
     @BeforeEach
     void clean() {
@@ -226,6 +234,38 @@ class InboxDecisionsIT {
         assertThat(asked.status()).isEqualTo(Plan.ASKING);
         assertThat(asked.reason()).isEqualTo("no tests in force yet");
         assertThat(items.findByKey("plan_approval:" + asks.id())).isPresent();
+    }
+
+    /** A trial that never ends does not hold a plan for good: past the verify timeout plus the grace, it asks. */
+    @Test
+    void aPlanThatWaitedTooLongForItsTrialAsks() throws Exception {
+        Project p = project(false);
+        Run trialRun = runs.queueDetached(RunKind.EVIDENCE_TRIAL, "verify", 50, JSONB.valueOf("{}"));
+        trials.insert(p.id(), repos.ofProject(p.id()).getFirst().id(), "0".repeat(40), List.of("sh test.sh"),
+                trialRun.id()).orElseThrow();
+        try {
+            Plan plan = decidingPlan(p, InboxDecisions.WAITING_FOR_TRIAL, true);
+
+            decisions.sweep();
+            assertThat(fresh(plan).status()).as("the trial is still pending").isEqualTo(Plan.DECIDING);
+
+            // Waiting since longer ago than the verify timeout (30m) plus decide-grace (5m); the trigger
+            // that touches updated_at is off for this one update.
+            tx.executeWithoutResult(s -> {
+                dsl.execute("SET LOCAL session_replication_role = replica");
+                var t = com.ai.orange.db.jooq.Tables.PLANS;
+                dsl.update(t).set(t.UPDATED_AT, OffsetDateTime.now().minusMinutes(36)).where(t.ID.eq(plan.id())).execute();
+            });
+            decisions.sweep();
+
+            Plan asked = fresh(plan);
+            assertThat(asked.status()).isEqualTo(Plan.ASKING);
+            AttentionItem item = items.findByKey("plan_approval:" + plan.id()).orElseThrow();
+            assertThat(item.body()).contains("orange waited too long for the evidence trial");
+        } finally {
+            dsl.update(RUNS).set(RUNS.STATUS, RunStatus.CANCELLED.dbValue()).set(RUNS.FINISHED_AT, OffsetDateTime.now())
+                    .where(RUNS.ID.eq(trialRun.id())).execute();
+        }
     }
 
     /**
@@ -360,6 +400,50 @@ class InboxDecisionsIT {
         assertThat(all.getLast().urgency()).isEqualTo(AttentionItem.URGENT);
         assertThat(tasks.autoUnstick(task.id())).isEqualTo(1);
         assertThat(queuedDecide()).as("the cap: no second decide run").isEmpty();
+    }
+
+    /**
+     * The reactor's give-up (failures reach {@code needs-human-after-failures}) goes the same way under
+     * {@code unstick-max 1}: orange decides it and reopens the task once; the next give-up files the
+     * urgent item for the user.
+     */
+    @Test
+    void theReactorsGiveUpIsDecidedOnceThenFiled() {
+        Task task = runningTask(taskService, tasks, "Give up on it.");
+        int giveUpAt = routing.escalation().needsHumanAfterFailures();
+        failTimes(task, giveUpAt);
+
+        reactor.react(task.id());
+
+        assertThat(status(task)).isEqualTo(TaskStatus.NEEDS_HUMAN);
+        assertThat(taskEvents.findLatestOfType(task.id(), "needs_human").orElseThrow().payload().data())
+                .contains("failures");
+        assertThat(itemsOf(task)).as("no item while orange decides").isEmpty();
+        assertThat(queuedDecide()).isPresent();
+
+        runDecide();
+
+        assertThat(status(task)).isNotEqualTo(TaskStatus.NEEDS_HUMAN);
+        assertThat(taskEvents.findLatestOfType(task.id(), "task_reopened").orElseThrow().actor()).isEqualTo("orange");
+        assertThat(itemsOf(task)).singleElement().satisfies(i -> assertThat(i.resolvedBy()).isEqualTo("orange"));
+
+        // It fails again until the reactor gives up a second time: past the cap, the user gets the item.
+        if (status(task) == TaskStatus.READY) tasks.transitionStatus(task.id(), TaskStatus.READY, TaskStatus.RUNNING);
+        failTimes(task, giveUpAt);
+        reactor.react(task.id());
+
+        assertThat(status(task)).isEqualTo(TaskStatus.NEEDS_HUMAN);
+        assertThat(queuedDecide()).as("the cap: no second decide run").isEmpty();
+        List<AttentionItem> all = itemsOf(task);
+        assertThat(all).hasSize(2);
+        assertThat(all.getLast().status()).isEqualTo(AttentionItem.OPEN);
+        assertThat(all.getLast().urgency()).isEqualTo(AttentionItem.URGENT);
+        assertThat(all.getLast().body()).contains("failed " + giveUpAt + " times");
+        assertThat(tasks.autoUnstick(task.id())).isEqualTo(1);
+    }
+
+    void failTimes(Task task, int n) {
+        dsl.update(TASKS).set(TASKS.FAILURES, n).where(TASKS.ID.eq(task.id())).execute();
     }
 
     @Test

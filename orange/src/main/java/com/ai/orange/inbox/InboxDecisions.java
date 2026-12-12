@@ -14,6 +14,7 @@ import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunOutcome;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunResult;
+import com.ai.orange.run.RunsProperties;
 import com.ai.orange.run.SchedulerPause;
 import com.ai.orange.task.StuckBranches;
 import com.ai.orange.task.Task;
@@ -23,6 +24,7 @@ import com.ai.orange.task.TaskEventRepository;
 import com.ai.orange.task.TaskRepository;
 import com.ai.orange.task.TaskStatus;
 import com.fasterxml.jackson.databind.JsonNode;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
@@ -50,7 +52,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * plan no longer {@code deciding}, or a task the user reopened, drops the answer.
  *
  * <p>Time ({@link #sweep}): a decide run that has not ended within {@code orange.inbox.decide-grace}, or
- * ended without a word, files the item; a paused scheduler files at once.
+ * ended without a word, files the item; a paused scheduler files at once. A plan waiting for its
+ * project's evidence trial asks once it has waited longer than the verify timeout plus that grace.
  */
 @Component
 public class InboxDecisions {
@@ -89,12 +92,14 @@ public class InboxDecisions {
     private final Conventions conventions;
     private final SchedulerPause pause;
     private final InboxProperties props;
+    private final RunsProperties runProps;
     private final TransactionTemplate tx;
 
     public InboxDecisions(RunRepository runs, PlanRepository plans, PlanService planService, TaskRepository tasks,
                           TaskEventRepository events, TaskAttention taskAttention, StuckBranches branches,
                           AttentionService attention, AttentionRepository items, Conventions conventions,
-                          SchedulerPause pause, InboxProperties props, PlatformTransactionManager txManager) {
+                          SchedulerPause pause, InboxProperties props, RunsProperties runProps,
+                          PlatformTransactionManager txManager) {
         this.runs = runs;
         this.plans = plans;
         this.planService = planService;
@@ -107,6 +112,7 @@ public class InboxDecisions {
         this.conventions = conventions;
         this.pause = pause;
         this.props = props;
+        this.runProps = runProps;
         this.tx = new TransactionTemplate(txManager);
     }
 
@@ -131,9 +137,8 @@ public class InboxDecisions {
      * that drops, cancels, archives or ignores is not on it, nor is a bare approval as a task's note.
      */
     static boolean onTheList(Subject subject, String answer) {
-        String a = answer.strip().toLowerCase(Locale.ROOT).replaceAll("[.!\\s]+$", "");
-        if (NOT_ORANGES.contains(a)) return false;
-        return subject == Subject.PLAN || !PlanService.approves(a);
+        if (NOT_ORANGES.contains(PlanService.normalized(answer))) return false;
+        return subject == Subject.PLAN || !PlanService.approves(answer);
     }
 
     /**
@@ -208,7 +213,9 @@ public class InboxDecisions {
         }
     }
 
-    private void afterPlan(Run run, UUID planId, RunOutcome.Decision d, String failure) {
+    private void afterPlan(Run run, UUID planId, RunOutcome.Decision raw, String failure) {
+        // One form of the answer from here on: "Approve." is the approve the critical list guards.
+        RunOutcome.Decision d = canonical(raw);
         Plan plan = plans.findById(planId).orElse(null);
         Run latest = runs.findDetached(RunKind.DECIDE, "plan_id", planId).stream().findFirst().orElse(null);
         if (plan == null || !Plan.DECIDING.equals(plan.status()) || WAITING_FOR_TRIAL.equals(plan.reason())
@@ -232,7 +239,7 @@ public class InboxDecisions {
                         s.setRollbackOnly();
                         return "critical";
                     }
-                    attention.resolve(item.get().id(), d.answer().strip(), ORANGE, rationale(d));
+                    attention.resolve(item.get().id(), d.answer(), ORANGE, rationale(d));
                     return "acted";
                 });
                 if (!"critical".equals(acted)) {
@@ -337,8 +344,9 @@ public class InboxDecisions {
                 if (WAITING_FOR_TRIAL.equals(plan.reason())) {
                     if (paused) {
                         if (fileDecidingPlan(plan.id(), "orange is paused, so the evidence trial cannot run.")) n++;
-                    } else {
-                        planService.redecide(plan.id());
+                    } else if (!planService.redecide(plan.id()) && waitedTooLong(plan)) {
+                        // A trial that never ends (one retried again and again) must not hold the plan for good.
+                        if (fileDecidingPlan(plan.id(), "orange waited too long for the evidence trial.")) n++;
                     }
                     continue;
                 }
@@ -369,6 +377,16 @@ public class InboxDecisions {
         return n;
     }
 
+    /**
+     * A plan has waited for its evidence trial longer than a trial may take: the verify timeout, plus
+     * {@code decide-grace} for it to be queued and claimed, counted from when the plan began to wait.
+     */
+    private boolean waitedTooLong(Plan plan) {
+        OffsetDateTime since = plan.updatedAt() == null ? plan.createdAt() : plan.updatedAt();
+        Duration limit = runProps.timeout(RunKind.VERIFY).plus(props.decideGrace());
+        return since != null && since.plus(limit).isBefore(OffsetDateTime.now());
+    }
+
     /** Why orange gives up deciding with {@code run}, or null while it may still answer. */
     private static String giveUp(Run run, boolean paused, OffsetDateTime cutoff) {
         if (paused) return "the scheduler is paused";
@@ -380,6 +398,12 @@ public class InboxDecisions {
     }
 
     // ─────────────────────────── helpers ───────────────────────────
+
+    /** {@code d} with its answer in the one form orange acts on ({@link PlanService#canonical}). */
+    static RunOutcome.Decision canonical(RunOutcome.Decision d) {
+        if (d == null || d.answer() == null || d.answer().isBlank()) return d;
+        return new RunOutcome.Decision(d.verdict(), PlanService.canonical(d.answer()), d.confidence(), d.rationale());
+    }
 
     private double threshold(UUID projectId) {
         return conventions.resolve(CONFIDENCE, projectId, null).map(n -> n.asDouble(DEFAULT_CONFIDENCE))

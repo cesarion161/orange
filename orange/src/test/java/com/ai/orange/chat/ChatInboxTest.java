@@ -42,6 +42,10 @@ class ChatInboxTest {
                 .isEqualTo("orange decided: approve. Why: small and covered by tests");
         assertThat(ChatInbox.closing("orange", "approve", "small", AttentionItem.PLAN_APPROVAL, CHAT))
                 .isEqualTo("orange decided: approve. Why: small. To undo, cancel its tasks.");
+        assertThat(ChatInbox.closing("orange", "Approved.", "small", AttentionItem.PLAN_APPROVAL, CHAT))
+                .endsWith(". To undo, cancel its tasks.");
+        assertThat(ChatInbox.closing("orange", "approve but split task 3", "big", AttentionItem.PLAN_APPROVAL, CHAT))
+                .as("a revision note dispatches nothing").doesNotContain("To undo");
         assertThat(ChatInbox.closing("orange", "drop", "stale", AttentionItem.PLAN_APPROVAL, CHAT))
                 .isEqualTo("orange decided: drop. Why: stale");
         assertThat(ChatInbox.closing("orange", "confirm", "its repo is ours", AttentionItem.PROJECT_PROPOSED, CHAT))
