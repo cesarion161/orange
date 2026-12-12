@@ -138,10 +138,6 @@ orange:
     sweep: 30s
     # A session asking something, or showing a prompt, this long without the user becomes urgent.
     waiting-escalate-after: 15m
-    # A session that stopped with nothing to ask is filed after this long ...
-    idle-after: 15m
-    # ... as normal (it waits for the brief) or urgent (it is pushed).
-    idle-stop-urgency: normal
     # A waiting session not heard from for this long is left alone (it probably died without saying so).
     stale-after: 12h
   judge:

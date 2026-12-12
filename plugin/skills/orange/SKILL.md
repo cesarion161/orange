@@ -30,11 +30,11 @@ Milestones: `orange_add` with `kind: milestone`, the text and an optional `due` 
 
 ## Answer
 
-- `orange_attention` lists what waits for the user, most urgent first. Read an item to the user before answering it.
+- `orange_attention` lists what waits for the user, most urgent first. What orange decided itself is in the brief and in the item's closing line. Read an item to the user before answering it.
 - `orange_resolve` with the item's id and the user's answer:
-  - a plan that asks first: `approve` dispatches it (and puts the evidence commands it proposed in force), `drop` drops it, any other text is a note orange plans again with;
+  - a plan that asks first (orange decides most plans itself and asks only when it is unsure or the plan carries tests no one has tried): `approve` dispatches it (and puts the evidence commands it proposed in force), `drop` drops it, any other text is a note orange plans again with;
   - a stuck task: the answer reopens the task with the answer as its note. Its branch is on GitHub as `orange/task/<short id>` when the user wants to look at it first;
-  - a proposed project: `confirm` or `ignore`.
+  - a proposed project (only a repo with no GitHub remote stays proposed; a repo on GitHub is active at once): `confirm` or `ignore`.
 - Never answer for the user. When the answer is not clear from what the user said, ask them.
 
 ## Control

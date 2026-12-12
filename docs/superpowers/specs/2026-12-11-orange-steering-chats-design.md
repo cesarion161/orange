@@ -175,7 +175,7 @@ These need a confirmation tap even from a chat. A plain tap is the user's choice
    - `orange_resolve approve` on a `plan_approval` item that carries proposed commands;
    - `orange_set evidence` on a project.
    
-   Whether orange may put its own proposals in force is the next stage's question (§11.1).
+   Whether orange may put its own proposals in force is the next stage's question (§11.1). Answer (D1, `2026-12-12-orange-decides-its-inbox-design.md`): only orange's own detected commands, after they passed a trial on the base, go in force without the user; commands an agent proposed still need the user.
 3. **Loosening a guard:**
    - dropping a project's `evidence` convention;
    - setting `review` to `never`;

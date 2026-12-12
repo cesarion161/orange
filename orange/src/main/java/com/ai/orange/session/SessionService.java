@@ -278,18 +278,12 @@ public class SessionService {
                 title = where + " is waiting for you" + (harnessMessage == null ? "" : ": " + cut(harnessMessage, 120));
                 if (harnessMessage != null) body.append("It says: ").append(harnessMessage).append('\n');
             }
-            default -> {
-                title = where + " finished and is idle";
-                if (s.lastMessage() != null) {
-                    body.append("Its last message:\n").append(tail(s.lastMessage(), BODY_TAIL)).append('\n');
-                }
-            }
+            default -> throw new IllegalArgumentException("not a session item: " + kind);
         }
         body.append("Where: ").append(s.cwd() == null ? "unknown" : s.cwd());
         if (s.branch() != null) body.append(" (").append(s.branch()).append(')');
         body.append(" · ").append(s.harness()).append(" session ").append(s.externalId());
         String level = urgency != null ? urgency
-                : AttentionItem.SESSION_IDLE.equals(kind) ? props.idleStopUrgency()
                 : AttentionItem.SESSION_LOOP.equals(kind) ? AttentionItem.URGENT
                 : AttentionItem.NORMAL;
         attention.raise(kind, key(s, kind), level, s.projectId(), s.id(), title, body.toString(), proposedAnswer);
