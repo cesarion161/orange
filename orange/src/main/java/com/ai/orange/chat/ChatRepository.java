@@ -177,6 +177,12 @@ public class ChatRepository {
                 .returning().fetchOptional().map(ChatRepository::toAction);
     }
 
+    /** A chat's actions, pending or not, oldest first. */
+    public List<ChatAction> actions(UUID chatId) {
+        return dsl.selectFrom(CHAT_ACTIONS).where(CHAT_ACTIONS.CHAT_ID.eq(chatId))
+                .orderBy(CHAT_ACTIONS.CREATED_AT, CHAT_ACTIONS.ID).fetch().map(ChatRepository::toAction);
+    }
+
     public Optional<ChatAction> findAction(UUID id) {
         return dsl.selectFrom(CHAT_ACTIONS).where(CHAT_ACTIONS.ID.eq(id)).fetchOptional().map(ChatRepository::toAction);
     }

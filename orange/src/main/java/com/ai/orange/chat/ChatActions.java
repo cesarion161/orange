@@ -28,8 +28,11 @@ public class ChatActions {
     /** How long an action waits for the user. */
     public static final Duration TTL = Duration.ofHours(24);
 
-    /** What a confirm did: whether the stored call acted, and the line put in the thread. */
-    public record Result(boolean done, String message) {}
+    /**
+     * What a confirm did: {@code claimed} false when the action was no longer pending (or too old), so
+     * nothing acted; {@code done} whether the stored call acted; and the line put in the thread.
+     */
+    public record Result(boolean claimed, boolean done, String message) {}
 
     private final ChatRepository chats;
     private final ObjectProvider<SteeringTools> tools;
@@ -62,7 +65,7 @@ public class ChatActions {
      */
     public Result confirm(UUID actionId) {
         Optional<ChatAction> claimed = chats.claimAction(actionId, ChatAction.CONFIRMED, TTL);
-        if (claimed.isEmpty()) return new Result(false, "this action is no longer waiting for a confirmation");
+        if (claimed.isEmpty()) return new Result(false, false, "this action is no longer waiting for a confirmation");
         ChatAction action = claimed.get();
         events.publish(new ChatEvents.Action(action));
         SteeringTools.Outcome outcome;
@@ -90,7 +93,7 @@ public class ChatActions {
         }
         log.info("chat {}: action {} ({}) confirmed: {}", action.chatId(), action.id(), action.tool(),
                 outcome.ok() ? "done" : "failed");
-        return new Result(outcome.ok(), message);
+        return new Result(true, outcome.ok(), message);
     }
 
     /** Declines a pending action; false when it was not pending. */

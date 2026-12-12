@@ -32,4 +32,16 @@ public class WebSessionRepository {
     public void delete(String idHash) {
         dsl.deleteFrom(WEB_SESSIONS).where(WEB_SESSIONS.ID_HASH.eq(idHash)).execute();
     }
+
+    /** Whether the session exists and was used within {@code idle}, without marking it used. */
+    public boolean live(String idHash, Duration idle) {
+        return dsl.fetchExists(WEB_SESSIONS, WEB_SESSIONS.ID_HASH.eq(idHash)
+                .and(WEB_SESSIONS.LAST_USED_AT.gt(OffsetDateTime.now().minus(idle))));
+    }
+
+    /** Deletes the sessions idle longer than {@code idle}; how many went. */
+    public int deleteIdle(Duration idle) {
+        return dsl.deleteFrom(WEB_SESSIONS).where(WEB_SESSIONS.LAST_USED_AT.le(OffsetDateTime.now().minus(idle)))
+                .execute();
+    }
 }

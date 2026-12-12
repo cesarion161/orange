@@ -129,6 +129,11 @@ class RunNetworkGuardTest {
         assertThat(guard.refuses(request("172.18.0.2", "/mcp/steering"))).isTrue();
         assertThat(guard.refuses(request("172.18.0.2", "/sessions/events"))).isTrue();
         assertThat(guard.refuses(request("172.18.0.2", "/"))).isTrue();
+        // The web app, its sign-in and its stream are the user's, never a run's.
+        assertThat(guard.refuses(request("172.18.0.2", "/app/"))).isTrue();
+        assertThat(guard.refuses(request("172.18.0.2", "/app/api/login"))).isTrue();
+        assertThat(guard.refuses(request("172.18.0.2", "/app/api/chats"))).isTrue();
+        assertThat(guard.refuses(request("172.18.0.2", "/app/api/stream"))).isTrue();
     }
 
     @Test
