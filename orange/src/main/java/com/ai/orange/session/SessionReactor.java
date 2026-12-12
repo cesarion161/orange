@@ -85,19 +85,19 @@ public final class SessionReactor {
     }
 
     /**
-     * @param escalate  raise the session's open question or waiting item to urgent
-     * @param raiseIdle file that the session finished and nobody came back
+     * What a sweep does to a waiting session. A session that finished and sat idle files nothing:
+     * the brief lists it.
+     *
+     * @param escalate raise the session's open question or waiting item to urgent
      */
-    public record Sweep(boolean escalate, boolean raiseIdle) {}
+    public record Sweep(boolean escalate) {}
 
     /** What a wait of this length calls for. */
-    public static Sweep onSweep(String waitingReason, Duration waited, Duration escalateAfter, Duration idleAfter,
-                                boolean muted) {
-        if (muted || waitingReason == null) return new Sweep(false, false);
+    public static Sweep onSweep(String waitingReason, Duration waited, Duration escalateAfter, boolean muted) {
+        if (muted || waitingReason == null) return new Sweep(false);
         return switch (waitingReason) {
-            case Session.WAIT_QUESTION, Session.WAIT_PERMISSION -> new Sweep(waited.compareTo(escalateAfter) >= 0, false);
-            case Session.WAIT_FINISHED -> new Sweep(false, waited.compareTo(idleAfter) >= 0);
-            default -> new Sweep(false, false);
+            case Session.WAIT_QUESTION, Session.WAIT_PERMISSION -> new Sweep(waited.compareTo(escalateAfter) >= 0);
+            default -> new Sweep(false);
         };
     }
 }

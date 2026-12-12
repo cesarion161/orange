@@ -3,6 +3,8 @@ package com.ai.orange.attention;
 import com.ai.orange.chat.ChatInbox;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectRepository;
+import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
@@ -139,6 +141,23 @@ public class AttentionService {
         List<AttentionItem> raised = items.escalateForSession(sessionId, kinds, urgency);
         raised.forEach(item -> inbox.ifAvailable(i -> i.raised(item)));
         return raised.size();
+    }
+
+    /**
+     * Resolves the open items of sessions nobody has heard from for {@code staleAfter}: an item about
+     * a session does not outlive it. Resolved by orange; the number resolved.
+     */
+    @Transactional
+    public int expireStaleSessionItems(Duration staleAfter) {
+        int n = 0;
+        for (AttentionItem item : items.openSessionItemsOfStaleSessions(staleAfter)) {
+            String since = items.sessionLastEventAt(item.sessionId()).map(OffsetDateTime::toString).orElse("a long time");
+            if (items.resolve(item.id(), "orange", "stale: no word from the session since " + since)) {
+                items.findById(item.id()).ifPresent(this::closed);
+                n++;
+            }
+        }
+        return n;
     }
 
     private int closed(List<AttentionItem> resolved) {

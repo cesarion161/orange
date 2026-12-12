@@ -266,27 +266,14 @@ class SessionReporterIT {
     }
 
     @Test
-    void aFinishedSessionIsFiledOnceAfterItSatIdle() throws Exception {
+    void aFinishedSessionIsNeverFiledAsIdle() throws Exception {
         hook("user-prompt-submit");
         hook("stop-finished");
         assertThat(session().waitingReason()).isEqualTo(Session.WAIT_FINISHED);
         hook("notification-idle");
-        sessionService.sweep();
-        assertThat(items()).isEmpty();
-
         waitedFor(16);
         sessionService.sweep();
-        sessionService.sweep();
-        assertThat(items()).singleElement().satisfies(i -> {
-            assertThat(i.kind()).isEqualTo(AttentionItem.SESSION_IDLE);
-            assertThat(i.urgency()).isEqualTo(AttentionItem.NORMAL);
-            assertThat(i.title()).contains("finished and is idle");
-        });
-
-        // Once the user has dealt with it, the same wait is not filed again.
-        attentionService.resolve(items().getFirst().id(), "seen", "user");
-        sessionService.sweep();
-        assertThat(items()).hasSize(1);
+        assertThat(items()).isEmpty();
     }
 
     @Test

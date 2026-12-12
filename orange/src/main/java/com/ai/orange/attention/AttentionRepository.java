@@ -1,8 +1,10 @@
 package com.ai.orange.attention;
 
 import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
+import static com.ai.orange.db.jooq.Tables.SESSIONS;
 
 import com.ai.orange.db.jooq.tables.records.AttentionItemsRecord;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.List;
@@ -140,6 +142,27 @@ public class AttentionRepository {
                 .set(ATTENTION_ITEMS.RESOLVED_AT, OffsetDateTime.now())
                 .where(ATTENTION_ITEMS.ID.eq(id).and(ATTENTION_ITEMS.STATUS.ne(AttentionItem.RESOLVED)))
                 .returning().fetch().isEmpty();
+    }
+
+    /**
+     * Open or acked items about a session (a question, a prompt, an idle note, a loop) whose session
+     * has not been heard from for {@code staleAfter}, whatever it was waiting for.
+     */
+    public List<AttentionItem> openSessionItemsOfStaleSessions(Duration staleAfter) {
+        return dsl.select(ATTENTION_ITEMS).from(ATTENTION_ITEMS)
+                .join(SESSIONS).on(SESSIONS.ID.eq(ATTENTION_ITEMS.SESSION_ID))
+                .where(ATTENTION_ITEMS.KIND.in(AttentionItem.SESSION_QUESTION, AttentionItem.SESSION_WAITING,
+                                AttentionItem.SESSION_IDLE, AttentionItem.SESSION_LOOP)
+                        .and(ATTENTION_ITEMS.STATUS.ne(AttentionItem.RESOLVED))
+                        .and(SESSIONS.LAST_EVENT_AT.lt(OffsetDateTime.now().minus(staleAfter))))
+                .orderBy(ATTENTION_ITEMS.CREATED_AT.asc(), ATTENTION_ITEMS.ID.asc())
+                .fetch(r -> toDomain(r.value1().into(ATTENTION_ITEMS)));
+    }
+
+    /** When a session was last heard from. */
+    public Optional<OffsetDateTime> sessionLastEventAt(UUID sessionId) {
+        return dsl.select(SESSIONS.LAST_EVENT_AT).from(SESSIONS).where(SESSIONS.ID.eq(sessionId))
+                .fetchOptional(SESSIONS.LAST_EVENT_AT);
     }
 
     /** Resolves every unresolved item of a session; the items resolved. */

@@ -170,13 +170,15 @@ public class SessionService {
     }
 
     /**
-     * Looks at every waiting session: a question or a prompt nobody answered becomes urgent, and a
-     * session that finished and was left alone is filed. Returns how many items it raised or filed.
+     * Resolves the items of sessions nobody has heard from for {@code stale-after}, then looks at
+     * every waiting session: a question or a prompt nobody answered becomes urgent. A session that
+     * finished and was left alone files nothing; the brief lists it. Returns how many items it
+     * resolved or raised.
      */
     @Transactional
     public int sweep() {
         OffsetDateTime now = OffsetDateTime.now();
-        int changed = 0;
+        int changed = attention.expireStaleSessionItems(props.staleAfter());
         for (Session seen : sessions.findWaiting()) {
             // An event may have ended this wait since the list was read: look again, under the row's lock.
             Session s = sessions.lock(seen.id()).orElse(null);
@@ -185,20 +187,13 @@ public class SessionService {
             if (Duration.between(s.lastEventAt(), now).compareTo(props.staleAfter()) > 0) continue;
             Project project = s.projectId() == null ? null : projects.findById(s.projectId()).orElse(null);
             SessionReactor.Sweep sweep = SessionReactor.onSweep(s.waitingReason(),
-                    Duration.between(s.waitingSince(), now), props.waitingEscalateAfter(), props.idleAfter(),
+                    Duration.between(s.waitingSince(), now), props.waitingEscalateAfter(),
                     s.steering() || project != null && project.archived());
             if (sweep.escalate()) {
                 int n = attention.escalateForSession(s.id(),
                         List.of(AttentionItem.SESSION_QUESTION, AttentionItem.SESSION_WAITING), AttentionItem.URGENT);
                 if (n > 0) log.info("session {} has waited since {}: its item is urgent now", s.id(), s.waitingSince());
                 changed += n;
-            }
-            if (sweep.raiseIdle()) {
-                String key = key(s, AttentionItem.SESSION_IDLE);
-                if (attentionItems.findByKey(key).isEmpty()) {
-                    raise(s, project, AttentionItem.SESSION_IDLE, null);
-                    changed++;
-                }
             }
         }
         return changed;
