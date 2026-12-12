@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { type Action, ApiError, api } from './api';
-import { Body } from './Message';
 
 const ENDED: Record<string, string> = {
   confirmed: 'Confirmed',
@@ -37,7 +36,8 @@ export function ActionCard({ action }: { action: Action }) {
   return (
     <div className={`action-card${pending ? '' : ' action-ended'}`}>
       <div className="action-label">Needs your confirmation</div>
-      <div className="action-summary"><Body text={action.summary} /></div>
+      {/* Literal, never markdown: the summary carries the call's own arguments (steering-chats spec §7.4). */}
+      <div className="action-summary">{action.summary}</div>
       {action.status === 'pending' ? (
         <div className="action-buttons">
           <button type="button" className="btn btn-primary" disabled={busy || done} onClick={() => answer('confirm')}>

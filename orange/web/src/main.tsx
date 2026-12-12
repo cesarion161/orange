@@ -4,7 +4,7 @@ import { api, onSignedOut } from './api';
 import { ChatList } from './ChatList';
 import { ChatView } from './ChatView';
 import { Login } from './Login';
-import { navigate, useRoute } from './router';
+import { afterSignIn, navigate, toLogin, useRoute } from './router';
 import { connect, initial, reduce } from './stream';
 import './styles.css';
 
@@ -16,7 +16,7 @@ function App() {
   const openRef = useRef(openChat);
   openRef.current = openChat;
 
-  useEffect(() => onSignedOut(() => navigate('/app/login', true)), []);
+  useEffect(() => onSignedOut(toLogin), []);
 
   const loadList = useCallback(async () => {
     dispatch({ type: 'list', chats: await api.chats(false) });
@@ -65,7 +65,7 @@ function App() {
     navigate('/app/login', true);
   }
 
-  if (route.name === 'login') return <Login onSignedIn={() => navigate('/app/', true)} />;
+  if (route.name === 'login') return <Login onSignedIn={afterSignIn} />;
   if (route.name === 'chat') {
     return (
       <ChatView

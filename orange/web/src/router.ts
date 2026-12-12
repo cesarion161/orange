@@ -13,11 +13,39 @@ export function parse(path: string): Route {
 
 const listeners = new Set<() => void>();
 
-export function navigate(to: string, replace = false) {
+export function navigate(to: string, replace = false, state: unknown = null) {
   if (to === window.location.pathname) return;
-  if (replace) window.history.replaceState(null, '', to);
-  else window.history.pushState(null, '', to);
+  if (replace) window.history.replaceState(state, '', to);
+  else window.history.pushState(state, '', to);
   listeners.forEach((l) => l());
+}
+
+const LOGIN = '/app/login';
+
+/**
+ * Where sign-in may go back to: the list or a chat, as a path of this app. Anything else (another
+ * site, a protocol-relative or absolute URL, the login page, a path with dots or encoded slashes) is null.
+ */
+export function inAppTarget(path: unknown): string | null {
+  if (typeof path !== 'string') return null;
+  if (path === '/app/') return path;
+  return /^\/app\/c\/[A-Za-z0-9-]+\/?$/.test(path) ? path : null;
+}
+
+/**
+ * Signed out: to the login page, remembering in this history entry's state (never in the URL) the
+ * chat the user was opening, e.g. from a push. On the login page already, the target stays.
+ */
+export function toLogin() {
+  const here = window.location.pathname;
+  if (here === LOGIN) return;
+  navigate(LOGIN, true, { next: inAppTarget(here) });
+}
+
+/** Signed in: back where the user was going, else the list. */
+export function afterSignIn() {
+  const state = window.history.state as { next?: unknown } | null;
+  navigate(inAppTarget(state?.next) ?? '/app/', true);
 }
 
 export function useRoute(): Route {

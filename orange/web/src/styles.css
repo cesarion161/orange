@@ -134,8 +134,7 @@ button { font: inherit; }
 .action-ended { border-color: var(--line); }
 .action-label { font-size: 13px; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: .04em; }
 .action-ended .action-label { color: var(--muted); }
-.action-summary { margin: 6px 0 10px; }
-.action-summary p { margin: 0; }
+.action-summary { margin: 6px 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
 .action-buttons { display: flex; gap: 8px; }
 .action-status, .action-note { color: var(--muted); font-size: 15px; }
 .action-note { margin-top: 8px; }

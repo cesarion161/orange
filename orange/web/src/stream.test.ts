@@ -53,6 +53,32 @@ describe('reduce', () => {
     ]);
   });
 
+  it('a finished message never goes back to streaming', () => {
+    let s = reduce(initial, { type: 'thread', thread: thread([msg('d1', 'assistant', '', 'streaming')]) });
+    s = reduce(s, { type: 'message', message: msg('d1', 'assistant', 'Hello there', 'complete') });
+    // A late streaming upsert, a late chunk and a stale re-read all arrive after the final message.
+    s = reduce(s, { type: 'message', message: msg('d1', 'assistant', 'Hel', 'streaming') });
+    s = reduce(s, { type: 'chunk', chunk: { chat_id: CHAT, message_id: 'd1', text: 'lo' } });
+    s = reduce(s, { type: 'thread', thread: thread([msg('d1', 'assistant', 'Hel', 'streaming')]) });
+
+    expect(s.thread!.messages).toEqual([msg('d1', 'assistant', 'Hello there', 'complete')]);
+  });
+
+  it('a failed message stays failed and takes no chunks', () => {
+    let s = reduce(initial, { type: 'thread', thread: thread([msg('d1', 'assistant', 'Hel', 'failed')]) });
+    s = reduce(s, { type: 'chunk', chunk: { chat_id: CHAT, message_id: 'd1', text: 'lo' } });
+    s = reduce(s, { type: 'message', message: msg('d1', 'assistant', 'Hel', 'streaming') });
+
+    expect(s.thread!.messages).toEqual([msg('d1', 'assistant', 'Hel', 'failed')]);
+  });
+
+  it('a re-read may still finish a streaming message', () => {
+    let s = reduce(initial, { type: 'thread', thread: thread([msg('d1', 'assistant', 'Hel', 'streaming')]) });
+    s = reduce(s, { type: 'thread', thread: thread([msg('d1', 'assistant', 'Hello', 'complete')]) });
+
+    expect(s.thread!.messages).toEqual([msg('d1', 'assistant', 'Hello', 'complete')]);
+  });
+
   it('list event reorders needs-you first', () => {
     const s = reduce(initial, {
       type: 'list',

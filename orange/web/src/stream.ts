@@ -32,6 +32,11 @@ export function order(chats: ChatRow[]): ChatRow[] {
   return [...chats].sort((a, b) => rank(a) - rank(b) || time(b.last_message_at) - time(a.last_message_at));
 }
 
+/** A message that is complete or failed is final: nothing moves it back to streaming. */
+function final(m: Message | undefined): boolean {
+  return m !== undefined && m.status !== 'streaming';
+}
+
 function upsert<T extends { id: string }>(items: T[], item: T): T[] {
   const i = items.findIndex((x) => x.id === item.id);
   if (i < 0) return [...items, item];
@@ -51,15 +56,18 @@ export function reduce(state: State, event: Event): State {
       const old = state.thread?.chat.id === incoming.chat.id ? state.thread.messages : [];
       const messages = incoming.messages.map((m) => {
         const mine = old.find((o) => o.id === m.id);
-        return mine && m.status === 'streaming' && mine.status === 'streaming' && mine.body.length > m.body.length
-          ? { ...m, body: mine.body }
-          : m;
+        if (m.status !== 'streaming' || !mine) return m;
+        // A re-read read before the reply ended: what this page already has as final stays.
+        if (final(mine)) return mine;
+        return mine.body.length > m.body.length ? { ...m, body: mine.body } : m;
       });
       return { ...state, thread: { ...incoming, messages } };
     }
     case 'message': {
       const t = state.thread;
       if (!t || t.chat.id !== event.message.chat_id) return state;
+      const mine = t.messages.find((m) => m.id === event.message.id);
+      if (event.message.status === 'streaming' && final(mine)) return state;
       return { ...state, thread: { ...t, messages: upsert(t.messages, event.message) } };
     }
     case 'chunk': {
@@ -67,6 +75,7 @@ export function reduce(state: State, event: Event): State {
       const c = event.chunk;
       if (!t || t.chat.id !== c.chat_id) return state;
       const draft = t.messages.find((m) => m.id === c.message_id);
+      if (final(draft)) return state;
       const next: Message = draft
         ? { ...draft, body: draft.body + c.text }
         : { id: c.message_id, chat_id: c.chat_id, author: 'assistant', body: c.text, status: 'streaming', created_at: new Date().toISOString() };
