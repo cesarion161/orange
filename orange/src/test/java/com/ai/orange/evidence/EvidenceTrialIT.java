@@ -251,21 +251,47 @@ class EvidenceTrialIT {
     }
 
     @Test
-    void aTrialWhoseRunEndedElsewhereIsUnavailable() {
+    void aTrialWhoseRunEndedElsewhereIsUnavailableAndTriedAgain() {
         Fixture f = project("exit 0");
+        String head = GITHUB.head(f.key(), "main");
         UUID runId = trials.request(f.project().id()).orElseThrow();
+        EvidenceTrial trial = trialRows.findByRun(runId).orElseThrow();
         // What the reaper does to a run whose lease ran out: the row only.
         claim(runId);
         runs.finish(runId, RunStatus.FAILED, "lease_expired", BigDecimal.ZERO, 0, 0, 0, null);
 
         trials.sweep();
 
-        EvidenceTrial trial = trialRows.findByRun(runId).orElseThrow();
-        assertThat(trial.result()).isEqualTo(EvidenceTrial.UNAVAILABLE);
+        // The trial could not run: the item says so, and nothing went in force.
         assertThat(evidenceInForce(f.project())).isEmpty();
         AttentionItem item = attention.findByKey(EvidenceAsk.key(f.project())).orElseThrow();
         assertThat(item.body()).contains("could not").contains("lease_expired");
-        assertThat(trials.state(f.project().id())).isEqualTo(PlanApproval.Evidence.NONE);
+        // That said nothing about the commands: the same head is tried again, with a new run.
+        EvidenceTrial again = trialRows.latest(f.project().id(), f.repo().id()).orElseThrow();
+        assertThat(again.id()).isEqualTo(trial.id());
+        assertThat(again.headSha()).isEqualTo(head);
+        assertThat(again.result()).isEqualTo(EvidenceTrial.RUNNING);
+        assertThat(again.runId()).isNotEqualTo(runId);
+        assertThat(runs.findById(again.runId()).orElseThrow().status()).isEqualTo(RunStatus.QUEUED);
+        assertThat(trials.state(f.project().id())).isEqualTo(PlanApproval.Evidence.TRIAL_PENDING);
+
+        // And this time it runs: its commands go in force.
+        execute(again.runId());
+        assertThat(evidenceInForce(f.project())).isPresent();
+    }
+
+    @Test
+    void anUnavailableTrialIsNotRetriedWhileItsRunIsPending() {
+        Fixture f = project("exit 0");
+        UUID runId = trials.request(f.project().id()).orElseThrow();
+        claim(runId);
+        runs.finish(runId, RunStatus.FAILED, "coordinator_restart", BigDecimal.ZERO, 0, 0, 0, null);
+        trials.sweep();
+        UUID retried = trialRows.latest(f.project().id(), f.repo().id()).orElseThrow().runId();
+
+        // A second request while the retry is queued starts nothing more.
+        assertThat(trials.request(f.project().id())).isEmpty();
+        assertThat(trialRows.latest(f.project().id(), f.repo().id()).orElseThrow().runId()).isEqualTo(retried);
     }
 
     @Test

@@ -184,8 +184,8 @@ public class EvidenceTrials {
 
     /**
      * Queues a trial for the project when it is eligible: container mode, active, nothing in force, the
-     * user never dropped evidence, the detector finds commands at {@code origin/<base>}'s head, and no
-     * trial has been made for that head. Fetches the project's mirror first.
+     * user never dropped evidence, the detector finds commands at {@code origin/<base>}'s head, and that
+     * head has no trial yet, or only one that could not run ({@code unavailable}), which is tried again. Fetches the project's mirror first.
      *
      * @return the queued run's id; empty when not eligible
      */
@@ -220,7 +220,10 @@ public class EvidenceTrials {
             return Optional.empty();
         }
         String head = Git.run(mirror, Git.QUICK, "rev-parse", ref + "^{commit}").strip();
-        if (trials.exists(projectId, repo.id(), head)) return Optional.empty();
+        // A head is judged once: a trial that passed or failed is final. One that could not run (a restart,
+        // a lease that ran out, Docker down) said nothing about the commands, and is tried again.
+        Optional<EvidenceTrial> earlier = trials.findByHead(projectId, repo.id(), head);
+        if (earlier.isPresent() && !EvidenceTrial.UNAVAILABLE.equals(earlier.get().result())) return Optional.empty();
         List<String> detected = detect(mirror, ref);
         if (detected.isEmpty()) {
             log.info("no evidence trial for {}: nothing detected at {}@{}", p.name(), base, shortSha(head));
@@ -236,7 +239,10 @@ public class EvidenceTrials {
             ArrayNode commands = input.putArray("commands");
             detected.forEach(commands::add);
             Run run = runs.queueDetached(RunKind.EVIDENCE_TRIAL, ROLE, PRIORITY, JSONB.valueOf(input.toString()));
-            if (trials.insert(projectId, repo.id(), head, detected, run.id()).isEmpty()) {
+            boolean started = earlier.isPresent()
+                    ? trials.retry(earlier.get().id(), detected, run.id())
+                    : trials.insert(projectId, repo.id(), head, detected, run.id()).isPresent();
+            if (!started) {
                 s.setRollbackOnly();
                 return null;
             }

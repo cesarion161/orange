@@ -59,10 +59,25 @@ public class EvidenceTrialRepository {
                 .map(EvidenceTrialRepository::toDomain);
     }
 
-    /** Whether this project, repo and head was tried (or is being tried). */
-    public boolean exists(UUID projectId, UUID repoId, String headSha) {
-        return dsl.fetchExists(EVIDENCE_TRIALS, EVIDENCE_TRIALS.PROJECT_ID.eq(projectId)
-                .and(EVIDENCE_TRIALS.REPO_ID.eq(repoId)).and(EVIDENCE_TRIALS.HEAD_SHA.eq(headSha)));
+    /** The trial of this project, repo and head, if there is one. */
+    public Optional<EvidenceTrial> findByHead(UUID projectId, UUID repoId, String headSha) {
+        return dsl.selectFrom(EVIDENCE_TRIALS).where(EVIDENCE_TRIALS.PROJECT_ID.eq(projectId)
+                .and(EVIDENCE_TRIALS.REPO_ID.eq(repoId)).and(EVIDENCE_TRIALS.HEAD_SHA.eq(headSha)))
+                .fetchOptional().map(EvidenceTrialRepository::toDomain);
+    }
+
+    /**
+     * Starts an {@code unavailable} trial again with a new run: it said nothing about the commands. False
+     * when the trial is no longer {@code unavailable}.
+     */
+    public boolean retry(UUID id, List<String> commands, UUID runId) {
+        return dsl.update(EVIDENCE_TRIALS)
+                .set(EVIDENCE_TRIALS.RESULT, EvidenceTrial.RUNNING)
+                .set(EVIDENCE_TRIALS.COMMANDS, json(commands))
+                .setNull(EVIDENCE_TRIALS.OUTPUT_TAIL)
+                .set(EVIDENCE_TRIALS.RUN_ID, runId)
+                .where(EVIDENCE_TRIALS.ID.eq(id).and(EVIDENCE_TRIALS.RESULT.eq(EvidenceTrial.UNAVAILABLE)))
+                .execute() > 0;
     }
 
     /** Whether a trial of the project is still {@code running} and its run queued or running. */
