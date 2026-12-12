@@ -122,6 +122,7 @@ class SteeringMcpIT {
     @Autowired SteeringTools steeringTools;
     @Autowired ProjectService projects;
     @Autowired AttentionRepository attention;
+    @Autowired com.ai.orange.attention.AttentionService attentionService;
     @Autowired DSLContext dsl;
     @Autowired PlanRepository plans;
     @Autowired TaskService taskService;
@@ -248,10 +249,17 @@ class SteeringMcpIT {
         assertThat(refused("orange_project_update", args())).contains("give project");
     }
 
+    /** A repo without a GitHub remote is proposed silently now; this is the item an older orange filed. */
+    private void legacyProposal(Session s) {
+        attentionService.raise(AttentionItem.PROJECT_PROPOSED, "project:" + s.projectId() + ":proposed",
+                AttentionItem.NORMAL, s.projectId(), null, "New project: " + name, "");
+    }
+
     @Test
     void aProposedProjectIsConfirmedThroughTheInbox() throws Exception {
         String repoRoot = "/tmp/" + name;
         Session s = stoppedSessionIn(repoRoot);
+        legacyProposal(s);
 
         JsonNode open = call("orange_attention", args());
         JsonNode proposed = null;
@@ -316,6 +324,7 @@ class SteeringMcpIT {
     @Test
     void renamingAProposedProjectToActiveAnswersItsQuestion() throws Exception {
         Session s = stoppedSessionIn("/tmp/" + name + "-x");
+        legacyProposal(s);
         call("orange_project_update", args().put("project", s.projectId().toString()).put("name", name)
                 .put("status", "active"));
         assertThat(attention.findByKey("project:" + s.projectId() + ":proposed").orElseThrow().status())

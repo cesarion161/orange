@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ai.orange.TestcontainersConfiguration;
+import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.attention.AttentionService;
 import com.ai.orange.repo.Repo;
 import com.ai.orange.repo.RepoKey;
 import com.ai.orange.repo.RepoRepository;
@@ -15,10 +17,13 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 
 /** Projects own GitHub repos (remote-first spec §7.1): a repo is its remote, whatever checkout reports it. */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
+@RecordApplicationEvents
 class ProjectReposIT {
 
     @Autowired ProjectService projects;
@@ -26,6 +31,9 @@ class ProjectReposIT {
     @Autowired RepoRepository repos;
     @Autowired AttentionRepository attention;
     @Autowired SessionRepository sessions;
+    @Autowired SpaceRepository spaceRepository;
+    @Autowired AttentionService attentionService;
+    @Autowired ApplicationEvents events;
 
     static String unique() {
         return UUID.randomUUID().toString().substring(0, 8);
@@ -38,12 +46,60 @@ class ProjectReposIT {
         Project second = projects.resolve("vps", "/srv/" + name, "https://github.com/me/" + name, null);
 
         assertThat(second.id()).isEqualTo(first.id());
-        assertThat(attention.findByKey(ProjectService.proposedKey(first.id()))).isPresent();
+        assertThat(first.status()).isEqualTo(Project.ACTIVE);
+        assertThat(attention.findByKey(ProjectService.proposedKey(first.id()))).isEmpty();
         Repo repo = repos.findByKey(RepoKey.of("me/" + name)).orElseThrow();
         assertThat(repo.projectId()).isEqualTo(first.id());
         assertThat(repo.defaultBranch()).isEqualTo("main");
         assertThat(projects.repoOfCheckout("vps", "/srv/" + name)).map(Repo::id).contains(repo.id());
         assertThat(projects.repoOfCheckout("laptop", "/a/" + name)).map(Repo::id).contains(repo.id());
+    }
+
+    @Test
+    void aGithubRepoBecomesAnActiveProject() {
+        String name = "tracked-" + unique();
+        Project p = projects.resolve("n", "/e/" + name, "git@github.com:Me/" + name + ".git", "main");
+
+        assertThat(p.status()).isEqualTo(Project.ACTIVE);
+        assertThat(attention.findByKey(ProjectService.proposedKey(p.id()))).isEmpty();
+        var notes = spaceRepository.find(p.id(), java.util.Set.of(SpaceItem.ACTIVE)).stream()
+                .filter(i -> SpaceItem.NOTE.equals(i.kind())).toList();
+        assertThat(notes).hasSize(1);
+        assertThat(notes.getFirst().authorKind()).isEqualTo(SpaceItem.ORANGE);
+        assertThat(notes.getFirst().body().data()).contains("orange is tracking " + name + " (me/" + name + ") since ")
+                .endsWith("; archive it from a chat to stop\"}");
+    }
+
+    @Test
+    void aRepoWithoutGithubStaysProposedSilently() {
+        Project p = projects.resolve("n", "/f/" + unique(), "https://gitlab.com/o/n.git", null);
+        assertThat(p.status()).isEqualTo(Project.PROPOSED);
+        assertThat(attention.findByKey(ProjectService.proposedKey(p.id()))).isEmpty();
+    }
+
+    @Test
+    void activationIsPublished() {
+        String name = "pub-" + unique();
+        Project p = projects.resolve("n", "/g/" + name, "https://github.com/me/" + name, null);
+        assertThat(events.stream(ProjectActivated.class)).extracting(ProjectActivated::projectId).contains(p.id());
+    }
+
+    @Test
+    void confirmingAProposedProjectAndUpdatingItPublishActivation() {
+        Project a = projectRepository.insert("conf-" + unique(), Project.PROPOSED, null);
+        var item = attentionService.raise(AttentionItem.PROJECT_PROPOSED, ProjectService.proposedKey(a.id()),
+                AttentionItem.NORMAL, a.id(), null, "old", "old item");
+        attentionService.resolve(item.id(), "confirm", "user");
+        assertThat(projectRepository.findById(a.id()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
+
+        Project b = projectRepository.insert("upd-" + unique(), Project.PROPOSED, null);
+        projects.update(b.id(), null, "active", null);
+
+        Project c = projectRepository.insert("arch-" + unique(), Project.PROPOSED, null);
+        projects.update(c.id(), null, "archived", null);
+
+        assertThat(events.stream(ProjectActivated.class)).extracting(ProjectActivated::projectId)
+                .contains(a.id(), b.id()).doesNotContain(c.id());
     }
 
     @Test

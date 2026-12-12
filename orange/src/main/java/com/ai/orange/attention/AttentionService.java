@@ -2,6 +2,7 @@ package com.ai.orange.attention;
 
 import com.ai.orange.chat.ChatInbox;
 import com.ai.orange.project.Project;
+import com.ai.orange.project.ProjectEvents;
 import com.ai.orange.project.ProjectRepository;
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -34,9 +35,12 @@ public class AttentionService {
      * Its hooks run in the caller's transaction and never fail the item's write.
      */
     private final ObjectProvider<ChatInbox> inbox;
+    private final ProjectEvents projectEvents;
 
     public AttentionService(AttentionRepository items, ProjectRepository projects,
-                            ObjectProvider<AttentionResolver> resolvers, ObjectProvider<ChatInbox> inbox) {
+                            ObjectProvider<AttentionResolver> resolvers, ObjectProvider<ChatInbox> inbox,
+                            ProjectEvents projectEvents) {
+        this.projectEvents = projectEvents;
         this.items = items;
         this.projects = projects;
         this.resolvers = resolvers;
@@ -108,7 +112,10 @@ public class AttentionService {
                 default -> throw new IllegalArgumentException("answer a proposed project with confirm or ignore");
             };
             projects.findById(item.projectId()).filter(p -> Project.PROPOSED.equals(p.status()))
-                    .ifPresent(p -> projects.update(p.id(), p.name(), status, p.summary()));
+                    .ifPresent(p -> {
+                        projects.update(p.id(), p.name(), status, p.summary());
+                        if (Project.ACTIVE.equals(status)) projectEvents.activated(p.id());
+                    });
         }
         resolvers.orderedStream().filter(r -> r.kinds().contains(item.kind())).findFirst()
                 .ifPresent(r -> r.onResolve(item, answer));

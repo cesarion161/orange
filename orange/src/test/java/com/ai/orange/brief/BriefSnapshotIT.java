@@ -169,6 +169,8 @@ class BriefSnapshotIT {
         projects.addRepo(alpha.id(), "local", repo("alpha"));
         // A session in a repo orange does not know proposes a project.
         Session stranger = prompt(sid(), "unknown", "What is this repo?");
+        attention.raise(AttentionItem.PROJECT_PROPOSED, "project:" + stranger.projectId() + ":proposed",
+                AttentionItem.NORMAL, stranger.projectId(), null, "Proposed", "");
         Project paused = projects.create("on-hold", null);
         projects.update(paused.id(), null, Project.PAUSED, null);
         Project archived = projects.create("old", null);
@@ -395,6 +397,8 @@ class BriefSnapshotIT {
     void openItemsAreListedMostUrgentFirstAndTheRestElsewhere() {
         Project p = active("alpha");
         Session stranger = prompt(sid(), "unknown", "What is this repo?");
+        attention.raise(AttentionItem.PROJECT_PROPOSED, "project:" + stranger.projectId() + ":proposed",
+                AttentionItem.NORMAL, stranger.projectId(), null, "Proposed", "");
         String key = "brief-it:" + UUID.randomUUID() + ":";
         attention.raise("session_idle", key + 1, AttentionItem.NORMAL, p.id(), null, "A  normal\none", "");
         attention.raise("session_question", key + 2, AttentionItem.URGENT, p.id(), null, "An urgent one", "");

@@ -175,9 +175,10 @@ class SessionReporterIT {
         assertThat(projects.repos(project.id())).singleElement()
                 .satisfies(r -> assertThat(r.repoRoot()).isEqualTo(repo.toString()));
 
-        AttentionItem proposed = attention.findByKey("project:" + project.id() + ":proposed").orElseThrow();
-        assertThat(proposed.kind()).isEqualTo(AttentionItem.PROJECT_PROPOSED);
-        assertThat(proposed.urgency()).isEqualTo(AttentionItem.NORMAL);
+        // No GitHub remote: proposed silently, no item.
+        assertThat(attention.findByKey("project:" + project.id() + ":proposed")).isEmpty();
+        AttentionItem proposed = attentionService.raise(AttentionItem.PROJECT_PROPOSED,
+                "project:" + project.id() + ":proposed", AttentionItem.NORMAL, project.id(), null, "Proposed", "");
 
         // The same repo again proposes nothing new, and "confirm" activates the project.
         hook("user-prompt-submit");

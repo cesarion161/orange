@@ -266,6 +266,9 @@ class ChatInboxIT {
     @Test
     void aProposedProjectConfirmedFromItsChat() {
         Project project = projectService.resolve("local", "/tmp/" + tag + "-confirm", null, null);
+        // A repo without a GitHub remote is proposed silently; this is the item an older orange filed.
+        attention.raise(AttentionItem.PROJECT_PROPOSED, "project:" + project.id() + ":proposed",
+                AttentionItem.NORMAL, project.id(), null, "Proposed " + tag, "");
         AttentionItem item = items.findByKey("project:" + project.id() + ":proposed").orElseThrow();
         Chat chat = chats.findByAttention(item.id()).orElseThrow();
 
@@ -283,6 +286,9 @@ class ChatInboxIT {
     @Test
     void aProposedProjectActivatedFromItsChat() {
         Project project = projectService.resolve("local", "/tmp/" + tag + "-update", null, null);
+        // A repo without a GitHub remote is proposed silently; this is the item an older orange filed.
+        attention.raise(AttentionItem.PROJECT_PROPOSED, "project:" + project.id() + ":proposed",
+                AttentionItem.NORMAL, project.id(), null, "Proposed " + tag, "");
         AttentionItem item = items.findByKey("project:" + project.id() + ":proposed").orElseThrow();
         Chat chat = chats.findByAttention(item.id()).orElseThrow();
 

@@ -8,6 +8,7 @@ import com.ai.orange.repo.RepoProperties;
 import com.ai.orange.repo.RepoRepository;
 import com.ai.orange.session.SessionRepository;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -31,9 +32,14 @@ public class ProjectService {
     private final SessionRepository sessions;
     private final RepoRepository repos;
     private final RepoProperties repoProps;
+    private final SpaceService space;
+    private final ProjectEvents events;
 
     public ProjectService(ProjectRepository projects, AttentionService attention,
-                          SessionRepository sessions, RepoRepository repos, RepoProperties repoProps) {
+                          SessionRepository sessions, RepoRepository repos, RepoProperties repoProps,
+                          SpaceService space, ProjectEvents events) {
+        this.space = space;
+        this.events = events;
         this.sessions = sessions;
         this.repos = repos;
         this.repoProps = repoProps;
@@ -75,15 +81,24 @@ public class ProjectService {
             return projects.findById(repo.get().projectId()).orElseThrow();
         }
 
+        if (key.isPresent()) {
+            // A repo on GitHub the user works in is tracked without asking (inbox spec D2); archiving it
+            // from a chat stops that.
+            Project project = projects.insert(freeName(nameOf(repoRoot)), Project.ACTIVE, null);
+            ProjectRepo checkout = projects.putRepo(project.id(), nodeId, repoRoot, remoteUrl, defaultBranch);
+            projects.linkRepo(checkout.id(), repos.insertIfAbsent(project.id(), key.get(), defaultBranch).id());
+            space.add(project.id(), SpaceItem.NOTE, "orange is tracking " + project.name() + " (" + key.get()
+                    + ") since " + LocalDate.now() + "; archive it from a chat to stop",
+                    SpaceService.Author.ORANGE, null, null, null);
+            log.info("new repo {} on node {}: active project {} ({})", repoRoot, nodeId, project.name(), project.id());
+            events.activated(project.id());
+            return project;
+        }
+
+        // No GitHub remote: orange cannot do anything with it, so it waits as a proposal, silently.
         Project project = projects.insert(freeName(nameOf(repoRoot)), Project.PROPOSED, null);
-        ProjectRepo checkout = projects.putRepo(project.id(), nodeId, repoRoot, remoteUrl, defaultBranch);
-        key.ifPresent(k -> projects.linkRepo(checkout.id(), repos.insertIfAbsent(project.id(), k, defaultBranch).id()));
+        projects.putRepo(project.id(), nodeId, repoRoot, remoteUrl, defaultBranch);
         log.info("new repo {} on node {}: proposed project {} ({})", repoRoot, nodeId, project.name(), project.id());
-        attention.raise(AttentionItem.PROJECT_PROPOSED, proposedKey(project.id()), AttentionItem.NORMAL, project.id(),
-                null, "New project: " + project.name(),
-                "A session is working in " + repoRoot + ", a repo orange has not seen before.\n"
-                        + "Answer \"confirm\" to track it as project \"" + project.name() + "\", or \"ignore\" to "
-                        + "archive it so its sessions raise nothing. It is watched like any project until then.");
         return project;
     }
 
@@ -189,6 +204,7 @@ public class ProjectService {
         if (Project.PROPOSED.equals(p.status()) && !Project.PROPOSED.equals(newStatus)) {
             attention.resolveByKey(proposedKey(id), by == null || by.isBlank() ? "user" : by, newStatus);
         }
+        if (Project.ACTIVE.equals(newStatus) && !Project.ACTIVE.equals(p.status())) events.activated(id);
         return projects.findById(id).orElseThrow();
     }
 
