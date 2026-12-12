@@ -109,12 +109,15 @@ public class AppApiController {
         return ResponseEntity.ok(AppViews.chat(service.start(text)));
     }
 
+    /** The chat ({@code item_kind}: its attention item's kind while open), its messages and actions. */
     @GetMapping("/chats/{id}")
     public ResponseEntity<Map<String, Object>> chat(@PathVariable UUID id) {
         Optional<Chat> chat = chats.find(id);
         if (chat.isEmpty()) return ResponseEntity.notFound().build();
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("chat", AppViews.chat(chat.get()));
+        Map<String, Object> view = AppViews.chat(chat.get());
+        view.put("item_kind", chats.openItemKind(id).orElse(null));  // its quick answers, while the item is open
+        m.put("chat", view);
         m.put("messages", chats.messages(id).stream().map(AppViews::message).toList());
         m.put("actions", chats.actions(id).stream().map(AppViews::action).toList());
         m.put("replying", service.replying(id));

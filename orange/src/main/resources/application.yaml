@@ -4,6 +4,11 @@ logging:
   level:
     com.ai.orange: DEBUG
 
+server:
+  # The web app's manifest (static/app/manifest.webmanifest): installable on a phone's home screen.
+  mime-mappings:
+    webmanifest: application/manifest+json
+
 spring:
   application:
     name: orange

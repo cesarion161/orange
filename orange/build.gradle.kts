@@ -24,6 +24,8 @@ plugins {
     id("org.springframework.boot") version "4.0.9"
     id("io.spring.dependency-management") version "1.1.7"
     id("nu.studer.jooq") version "10.0"
+    // The web app (orange/web): its own Node, so a build never depends on the host's.
+    id("com.github.node-gradle.node") version "7.1.0"
 }
 
 group = "org.dev"
@@ -231,4 +233,63 @@ tasks.register<Test>("liveTest") {
     // Live tests read CLAUDE_CODE_OAUTH_TOKEN / LITELLM_MASTER_KEY from orange/.env,
     // so the secrets never have to appear on a command line.
     parseDotEnv().forEach { (k, v) -> environment(k, v) }
+}
+
+// ──────────────────────────── the web app ────────────────────────────
+// The steering chats app (steering-chats spec §8.6) lives in web/. Gradle downloads Node 22 LTS,
+// runs `npm ci`, `npm run build` (tsc + vite) and `npm test` (Vitest), and puts web/dist on the
+// main classpath under static/app, where AppPageConfig serves it. It goes in as an output dir of
+// its own, not into build/resources/main, so the Java tests can leave it out: they serve their own
+// stub (src/test/resources/static/app/index.html) and assert that missing files are 404s, which
+// the built app's manifest would otherwise answer. The jar and bootRun carry the built app.
+node {
+    download = true
+    version = "22.24.0"
+    npmInstallCommand = "ci"
+    nodeProjectDir = file("web")
+}
+
+val webSources = files(
+    "web/src", "web/public", "web/index.html", "web/package.json", "web/package-lock.json",
+    "web/vite.config.ts", "web/tsconfig.json",
+)
+
+val webBuild = tasks.register<com.github.gradle.node.npm.task.NpmTask>("webBuild") {
+    description = "Builds the web app (tsc + vite) into web/dist."
+    group = "build"
+    dependsOn(tasks.named("npmInstall"))
+    args = listOf("run", "build")
+    inputs.files(webSources)
+    outputs.dir("web/dist")
+}
+
+val webOut = layout.buildDirectory.dir("web-resources")
+
+val webResources = tasks.register<Sync>("webResources") {
+    description = "Puts the built web app at static/app on the main classpath."
+    from(webBuild) { into("static/app") }
+    into(webOut)
+}
+
+sourceSets.main { output.dir(mapOf("builtBy" to webResources), webOut) }
+
+val webTest = tasks.register<com.github.gradle.node.npm.task.NpmTask>("webTest") {
+    description = "Runs the web app's unit tests (Vitest)."
+    group = "verification"
+    dependsOn(tasks.named("npmInstall"))
+    args = listOf("test")
+    inputs.files(webSources)
+    val stamp = layout.buildDirectory.file("web-test/passed")
+    outputs.file(stamp)
+    doLast { stamp.get().asFile.apply { parentFile.mkdirs(); writeText("ok\n") } }
+}
+
+tasks.named<Test>("test") {
+    dependsOn(webTest)
+    classpath = classpath.minus(files(webOut))
+}
+
+// bootTestRun runs on the test classpath, whose stub index.html would hide the built app.
+tasks.named<org.springframework.boot.gradle.tasks.run.BootRun>("bootTestRun") {
+    classpath = files(webOut) + classpath
 }

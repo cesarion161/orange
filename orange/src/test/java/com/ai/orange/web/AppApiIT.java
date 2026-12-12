@@ -1,5 +1,6 @@
 package com.ai.orange.web;
 
+import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
 import static com.ai.orange.db.jooq.Tables.CHATS;
 import static com.ai.orange.db.jooq.Tables.CHAT_ACTIONS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -79,6 +80,7 @@ class AppApiIT {
     void clean() {
         for (UUID id : created) waitFor(() -> !service.replying(id), Duration.ofSeconds(30));
         dsl.deleteFrom(CHATS).where(CHATS.ID.in(created)).execute();
+        dsl.deleteFrom(ATTENTION_ITEMS).where(ATTENTION_ITEMS.DEDUPE_KEY.like(tag + "%")).execute();
     }
 
     HttpResponse<String> get(String path) throws Exception {
@@ -216,6 +218,26 @@ class AppApiIT {
         assertThat(page.body()).contains("orange-app-test-index");
         // An unknown API path is not the page.
         assertThat(get("/app/api/nothing-here").statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void chatCarriesItsOpenItemKind() throws Exception {
+        UUID item = dsl.insertInto(ATTENTION_ITEMS)
+                .set(ATTENTION_ITEMS.KIND, "plan_approval").set(ATTENTION_ITEMS.DEDUPE_KEY, tag + UUID.randomUUID())
+                .set(ATTENTION_ITEMS.URGENCY, "urgent").set(ATTENTION_ITEMS.TITLE, "t")
+                .returning(ATTENTION_ITEMS.ID).fetchOne().getId();
+        Chat chat = chats.create(tag, Chat.ORANGE, item, null, null);
+        created.add(chat.id());
+        Chat mine = chats.create(tag, Chat.USER, null, null, null);
+        created.add(mine.id());
+
+        assertThat(json(get("/app/api/chats/" + chat.id())).get("chat").get("item_kind").asText())
+                .isEqualTo("plan_approval");
+        assertThat(json(get("/app/api/chats/" + mine.id())).get("chat").get("item_kind").isNull()).isTrue();
+
+        // A resolved item has no answers left to give: the chips go.
+        dsl.update(ATTENTION_ITEMS).set(ATTENTION_ITEMS.STATUS, "resolved").where(ATTENTION_ITEMS.ID.eq(item)).execute();
+        assertThat(json(get("/app/api/chats/" + chat.id())).get("chat").get("item_kind").isNull()).isTrue();
     }
 
     @Test

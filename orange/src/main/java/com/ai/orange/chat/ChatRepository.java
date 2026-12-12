@@ -74,6 +74,14 @@ public class ChatRepository {
                         r.get(openUrgency) != null));
     }
 
+    /** The kind of the chat's attention item while that is open (the app's quick answers); empty otherwise. */
+    public Optional<String> openItemKind(UUID chatId) {
+        return dsl.select(ATTENTION_ITEMS.KIND).from(CHATS)
+                .join(ATTENTION_ITEMS).on(ATTENTION_ITEMS.ID.eq(CHATS.ATTENTION_ID))
+                .where(CHATS.ID.eq(chatId).and(ATTENTION_ITEMS.STATUS.ne("resolved")))
+                .fetchOptional(ATTENTION_ITEMS.KIND);
+    }
+
     public void setTitle(UUID id, String title) {
         dsl.update(CHATS).set(CHATS.TITLE, title).where(CHATS.ID.eq(id)).execute();
     }

@@ -5,6 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Repository layout
 
 - **`orange/`** — Java 27 / Spring Boot 4 coordinator. Owns persistence (Postgres + Flyway + jOOQ), task state and the run loop: it starts Claude Code (`claude -p`) directly, one process per agent run, verifies the work itself and integrates it. No Temporal, no external workers.
+- **`orange/web/`** — the steering chats app (React + Vite, TypeScript), served at `/app/`. Gradle downloads its own Node 22, runs `npm ci`, `npm run build` and `npm test` (Vitest), and puts `web/dist` on the main classpath at `static/app` (an output dir of its own, left out of the Java tests, which serve a stub `index.html`). `npm run dev` in `orange/web` proxies `/app/api` to a local orange.
 - **`orange/worker/`** — the image contained runs start from: `Dockerfile` (Claude Code at a pinned version, git, ripgrep, a user that is not root) and `build.sh`, which builds it on the host that uses it, with the uid of whoever builds.
 - **`plugin/`** — the Claude Code plugin, everything the laptop runs: the session reporter (`hooks/hooks.json`, `hooks/orange-report.py`; it also marks the steering tab and gives it its start context), the steering MCP entry (`.mcp.json`: every tool of `/mcp/steering`, the task tools included) and the `orange` skill (the steering tab's flow). The repo root is its marketplace (`.claude-plugin/marketplace.json`, name `orange-local`).
 - **`deploy/`** — the VPS deploy (remote-first spec R3): `deploy.sh` (run from the laptop), `push-secrets.sh`, and under `vps/` what runs there: `setup.sh`, `compose.yaml` (Postgres, ntfy), `orange.service`, ntfy's config. `deploy/README.md` says what it does and where everything lives.
@@ -46,6 +47,7 @@ Run from `orange/`:
   - `LiteLlmGatewayLiveIT` exercises the virtual-key lifecycle and the alias lookups against a running LiteLLM (needs `LITELLM_MASTER_KEY`), with no model calls.
 - **Single test class**: `./gradlew test --tests com.ai.orange.run.TaskReactorIT`
 - **Build**: `./gradlew build`
+- **Web app only**: `./gradlew webTest` (Vitest) or `./gradlew webBuild`; `./gradlew test` runs `webTest` first.
 - **Worker image** (container mode only): `./worker/build.sh [--base <image>] [--tag <name>] [--claude <version>]` builds `orange-worker:local` on `debian:bookworm-slim`. Run it on the host that runs orange, as the user orange runs as: the image's agent user gets that uid. A repo's toolchain comes with `--base` (any Debian or Ubuntu image that has it); another tag goes into `ORANGE_WORKER_IMAGE`. orange never builds or pulls the image itself.
 - **Local infra (Postgres + Grafana LGTM)**: `docker compose up -d`. Postgres is published on `127.0.0.1` only. Spring Boot's `spring-boot-docker-compose` dev dependency also brings these up when running `bootRun` with the `dev` profile.
 - **LiteLLM gateway** (only for routing tiers with `auth: gateway`): `docker compose --profile gateway up -d litellm`. It refuses to start without `LITELLM_MASTER_KEY`; `litellm-db-init` creates its database on existing Postgres volumes.
