@@ -4,6 +4,7 @@ import com.ai.orange.session.SessionClosing;
 import com.ai.orange.session.SessionJudgement;
 import org.springframework.context.annotation.Lazy;
 import com.ai.orange.evidence.EvidenceRepository;
+import com.ai.orange.evidence.EvidenceTrials;
 import com.ai.orange.json.Json;
 import com.ai.orange.task.StuckBranches;
 import com.ai.orange.task.Task;
@@ -35,6 +36,7 @@ import org.springframework.stereotype.Component;
  *       it back and count;</li>
  *   <li>integrate: integrated, rebased (re-verify), conflict (back for a fix; a repeated conflict
  *       counts), or a person;</li>
+ *   <li>evidence_trial: the trial's result, and the commands in force when it passed ({@link EvidenceTrials});</li>
  *   <li>any run: model failures count, a {@code blocked} report asks a person, infra failures
  *       pause the scheduler.</li>
  * </ul>
@@ -55,11 +57,13 @@ public class PostRunSteps {
     private final SessionClosing closing;
     private final TaskAttention taskAttention;
     private final StuckBranches stuckBranches;
+    private final EvidenceTrials trials;
 
     public PostRunSteps(TaskRepository tasks, TaskEventRepository taskEvents, SchedulerPause pause,
                         WorktreeService worktrees, EvidenceRepository evidence, RunRepository runs,
                         @Lazy SessionJudgement judgement, @Lazy SessionClosing closing, TaskAttention taskAttention,
-                        StuckBranches stuckBranches) {
+                        StuckBranches stuckBranches, @Lazy EvidenceTrials trials) {
+        this.trials = trials;
         this.taskAttention = taskAttention;
         this.stuckBranches = stuckBranches;
         this.closing = closing;
@@ -76,6 +80,7 @@ public class PostRunSteps {
     public RunResult after(Run run, RunResult result) {
         RunResult r = result;
         if (run.kind() == RunKind.JUDGE) judgement.after(run, r);
+        else if (run.kind() == RunKind.EVIDENCE_TRIAL) trials.after(run, r);
         else if (run.attendedSessionId() != null) closing.after(run, r);
         if (run.taskId() != null) {
             r = switch (run.kind()) {
@@ -94,8 +99,10 @@ public class PostRunSteps {
         }
         String text = String.join("\n", nullToEmpty(r.resultText()), nullToEmpty(r.lastAssistantText()));
         // A session's run that could not be prepared says something about that session's checkout, not
-        // about the workspace task runs use: the session falls back to the rules and nothing pauses.
-        boolean judgeOnly = run.attendedSessionId() != null && "workspace_failed".equals(r.reason());
+        // about the workspace task runs use: the session falls back to the rules and nothing pauses. So
+        // does an evidence trial's, which is about one project's repo.
+        boolean judgeOnly = (run.attendedSessionId() != null || run.kind() == RunKind.EVIDENCE_TRIAL)
+                && "workspace_failed".equals(r.reason());
         if (!judgeOnly) FailureReasons.pauseFor(r.reason(), text, ZonedDateTime.now()).ifPresent(p -> {
             log.warn("run {} failed with {}: pausing the scheduler {}", run.id(), p.reason(),
                     p.until() == null ? "until resumed" : "until " + p.until());

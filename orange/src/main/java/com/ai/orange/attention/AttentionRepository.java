@@ -127,6 +127,14 @@ public class AttentionRepository {
                 .execute() > 0;
     }
 
+    /** Rewrites the title and body of an item that is not resolved yet; false when it is resolved. */
+    public boolean updateText(UUID id, String title, String body) {
+        return dsl.update(ATTENTION_ITEMS).set(ATTENTION_ITEMS.TITLE, title)
+                .set(ATTENTION_ITEMS.BODY, body == null ? "" : body)
+                .where(ATTENTION_ITEMS.ID.eq(id).and(ATTENTION_ITEMS.STATUS.ne(AttentionItem.RESOLVED)))
+                .execute() > 0;
+    }
+
     /** Resolves an item that is not resolved yet. */
     public boolean resolve(UUID id, String by, String resolution) {
         return resolve(id, by, resolution, null);

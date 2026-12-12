@@ -1,12 +1,16 @@
 package com.ai.orange.session;
 
 import com.ai.orange.attention.AttentionProperties;
+import com.ai.orange.evidence.EvidenceTrials;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/** Time-based attention: waits that have gone on too long (see {@link SessionService#sweep}). */
+/**
+ * Time-based attention: waits that have gone on too long (see {@link SessionService#sweep}), and the
+ * evidence trials (see {@link EvidenceTrials#sweep}): ended trial runs, and bases that moved.
+ */
 @Component
 public class SessionSweeper {
 
@@ -15,8 +19,11 @@ public class SessionSweeper {
     private final SessionService sessions;
     private final AttentionProperties props;
     private final SessionJudgement judgement;
+    private final EvidenceTrials trials;
 
-    public SessionSweeper(SessionService sessions, AttentionProperties props, SessionJudgement judgement) {
+    public SessionSweeper(SessionService sessions, AttentionProperties props, SessionJudgement judgement,
+                          EvidenceTrials trials) {
+        this.trials = trials;
         this.judgement = judgement;
         this.sessions = sessions;
         this.props = props;
@@ -30,6 +37,11 @@ public class SessionSweeper {
             sessions.sweep();
         } catch (RuntimeException e) {
             log.warn("sweeping the waiting sessions failed: {}", e.toString());
+        }
+        try {
+            trials.sweep();
+        } catch (RuntimeException e) {
+            log.warn("sweeping the evidence trials failed: {}", e.toString());
         }
     }
 }

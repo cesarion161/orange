@@ -103,6 +103,12 @@ class ProjectReposIT {
     }
 
     @Test
+    void creatingAProjectPublishesActivation() {
+        Project p = projects.create("made-" + unique(), null);
+        assertThat(events.stream(ProjectActivated.class)).extracting(ProjectActivated::projectId).contains(p.id());
+    }
+
+    @Test
     void aRepoWithoutAGithubRemoteHasNoRepoRow() {
         Project p = projects.resolve("n", "/b/" + unique(), "https://gitlab.com/o/n.git", null);
         assertThat(p.status()).isEqualTo(Project.PROPOSED);

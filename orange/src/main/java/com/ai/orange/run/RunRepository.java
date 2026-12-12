@@ -66,6 +66,20 @@ public class RunRepository {
                 .fetchOne());
     }
 
+    /**
+     * Queues a run that belongs to neither a task nor a session (an evidence trial: what it is about is
+     * in its {@code input}).
+     */
+    public Run queueDetached(RunKind kind, String role, int priority, JSONB input) {
+        return toDomain(dsl.insertInto(RUNS)
+                .set(RUNS.KIND, kind.dbValue())
+                .set(RUNS.ROLE, role)
+                .set(RUNS.PRIORITY, priority)
+                .set(RUNS.INPUT, input == null ? JSONB.valueOf("{}") : input)
+                .returning()
+                .fetchOne());
+    }
+
     /** Cancels a session's runs that have not started; returns how many. */
     public int cancelQueuedForSession(UUID sessionId) {
         return dsl.update(RUNS)

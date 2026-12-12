@@ -1,6 +1,7 @@
 package com.ai.orange.evidence;
 
 import static com.ai.orange.db.jooq.Tables.EVIDENCE_TRIALS;
+import static com.ai.orange.db.jooq.Tables.RUNS;
 
 import com.ai.orange.db.jooq.tables.records.EvidenceTrialsRecord;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -50,6 +51,44 @@ public class EvidenceTrialRepository {
                 .where(EVIDENCE_TRIALS.PROJECT_ID.eq(projectId).and(EVIDENCE_TRIALS.REPO_ID.eq(repoId)))
                 .orderBy(EVIDENCE_TRIALS.CREATED_AT.desc(), EVIDENCE_TRIALS.ID.desc())
                 .limit(1).fetchOptional().map(EvidenceTrialRepository::toDomain);
+    }
+
+    /** The trial a run carries out. */
+    public Optional<EvidenceTrial> findByRun(UUID runId) {
+        return dsl.selectFrom(EVIDENCE_TRIALS).where(EVIDENCE_TRIALS.RUN_ID.eq(runId)).limit(1).fetchOptional()
+                .map(EvidenceTrialRepository::toDomain);
+    }
+
+    /** Whether this project, repo and head was tried (or is being tried). */
+    public boolean exists(UUID projectId, UUID repoId, String headSha) {
+        return dsl.fetchExists(EVIDENCE_TRIALS, EVIDENCE_TRIALS.PROJECT_ID.eq(projectId)
+                .and(EVIDENCE_TRIALS.REPO_ID.eq(repoId)).and(EVIDENCE_TRIALS.HEAD_SHA.eq(headSha)));
+    }
+
+    /** Whether a trial of the project is still {@code running} and its run queued or running. */
+    public boolean pending(UUID projectId) {
+        return dsl.fetchExists(dsl.selectOne().from(EVIDENCE_TRIALS).join(RUNS).on(RUNS.ID.eq(EVIDENCE_TRIALS.RUN_ID))
+                .where(EVIDENCE_TRIALS.PROJECT_ID.eq(projectId)
+                        .and(EVIDENCE_TRIALS.RESULT.eq(EvidenceTrial.RUNNING))
+                        .and(RUNS.STATUS.in("queued", "running"))));
+    }
+
+    /** A trial left {@code running} whose run has ended, and how the run ended. */
+    public record Ended(EvidenceTrial trial, String runError) {}
+
+    /**
+     * Trials still {@code running} whose run ended without finishing them: a run the reaper ended (its
+     * lease ran out, a previous coordinator left it), or one that is gone.
+     */
+    public List<Ended> runningWithEndedRun() {
+        return dsl.select(EVIDENCE_TRIALS.fields()).select(RUNS.ERROR, RUNS.STATUS).from(EVIDENCE_TRIALS)
+                .leftJoin(RUNS).on(RUNS.ID.eq(EVIDENCE_TRIALS.RUN_ID))
+                .where(EVIDENCE_TRIALS.RESULT.eq(EvidenceTrial.RUNNING)
+                        .and(RUNS.ID.isNull().or(RUNS.STATUS.notIn("queued", "running"))))
+                .orderBy(EVIDENCE_TRIALS.CREATED_AT.asc())
+                .fetch(r -> new Ended(toDomain(r.into(EVIDENCE_TRIALS)),
+                        r.get(RUNS.STATUS) == null ? "gone" : r.get(RUNS.ERROR) != null ? r.get(RUNS.ERROR)
+                                : r.get(RUNS.STATUS)));
     }
 
     private static JSONB json(List<String> commands) {

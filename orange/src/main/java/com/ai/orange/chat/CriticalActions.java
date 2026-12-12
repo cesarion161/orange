@@ -24,6 +24,12 @@ import java.util.UUID;
  * escape, commands one per line. The card shows all of what a tap would do, never a part: a call whose
  * summary would need a value over {@link #MAX_VALUE} characters or a list over {@link #MAX_COMMANDS}
  * commands is refused from a chat ({@link Verdict#refusal()}), as plans refuse such evidence.
+ *
+ * <p>Putting evidence commands in force is on this list, with one exception that never passes through
+ * it: the commands orange detected itself ({@code EvidenceDetector}'s fixed table), which orange puts in
+ * force once they passed on the project's base in a container ({@code EvidenceTrials}, inbox spec
+ * §5.2). A chat's {@code orange_accept} of the same proposal still waits for the tap: the chat run
+ * cannot prove the trial.
  */
 public final class CriticalActions {
 

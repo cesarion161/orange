@@ -68,7 +68,7 @@ class RunSchedulerIT {
         executing.set(0);
         reset(worker, verifier, integrator);
         when(worker.kinds()).thenReturn(Set.of(RunKind.PLAN, RunKind.IMPLEMENT, RunKind.CI_FIX, RunKind.DIFF_REVIEW));
-        when(verifier.kinds()).thenReturn(Set.of(RunKind.VERIFY));
+        when(verifier.kinds()).thenReturn(Set.of(RunKind.VERIFY, RunKind.EVIDENCE_TRIAL));
         when(integrator.kinds()).thenReturn(Set.of(RunKind.INTEGRATE));
         for (RunExecutor ex : List.of(worker, verifier, integrator)) {
             when(ex.execute(any())).thenAnswer(inv -> {
@@ -126,6 +126,22 @@ class RunSchedulerIT {
 
         assertThat(count(RunKind.INTEGRATE, RunStatus.RUNNING)).isEqualTo(1);
         assertThat(count(RunKind.INTEGRATE, RunStatus.QUEUED)).isEqualTo(2);
+    }
+
+    @Test
+    void evidenceTrialsTakeAVerifySlot() throws Exception {
+        // Two verify slots (the default): two verify runs fill them, and the trial waits.
+        queue(RunKind.VERIFY);
+        queue(RunKind.VERIFY);
+        Run trial = runs.queueDetached(RunKind.EVIDENCE_TRIAL, "orange", 100, JSONB.valueOf("{}"));
+
+        scheduler.fillSlots();
+        await(() -> executing.get() == 2);
+        scheduler.fillSlots();
+        Thread.sleep(200);
+
+        assertThat(runs.findById(trial.id()).orElseThrow().status()).isEqualTo(RunStatus.QUEUED);
+        assertThat(scheduler.inFlight(RunKind.VERIFY)).isEqualTo(2);
     }
 
     @Test

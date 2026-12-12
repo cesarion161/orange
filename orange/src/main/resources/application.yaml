@@ -233,6 +233,10 @@ orange:
     commands: []
     # How much of each command's output (its end) an evidence row keeps.
     output-tail-chars: 4000
+    # In container mode a project with no evidence in force gets the commands orange detects in its repo
+    # tried on the head of its base, and put in force when they pass (inbox spec §5.2). The attention
+    # sweep looks at each such project's base this often, to try a head that moved.
+    trial-recheck: 10m
   integration:
     # Merge mode: rebase, re-verify if that changed the head, fast-forward the base. Push the base
     # when the base repo has an origin remote, unless this is false.

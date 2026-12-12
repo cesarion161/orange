@@ -2,6 +2,7 @@ package com.ai.orange.run;
 
 import com.ai.orange.evidence.EvidenceProperties;
 import com.ai.orange.evidence.EvidenceRepository;
+import com.ai.orange.evidence.EvidenceTrials;
 import com.ai.orange.evidence.TaskEvidence;
 import com.ai.orange.task.TaskRepository;
 import com.ai.orange.worktree.RepoUnavailableException;
@@ -50,6 +51,10 @@ import org.springframework.stereotype.Component;
  * of its own, on a clone of the head under the run's directory: the task's worktree, in which
  * orange runs git, is never written by them. A session's commands stay on the host; they are the
  * user's own, on the user's own code.
+ *
+ * <p>It also executes {@code evidence_trial} runs ({@link EvidenceTrials}, inbox spec §5.2): the
+ * commands orange detected, on a clone of the project's base head, each in a container of its own, and
+ * only in container mode. Their result goes to {@code evidence_trials}, not to {@code evidence}.
  */
 @Component
 public class EvidenceRunner implements RunExecutor {
@@ -76,6 +81,7 @@ public class EvidenceRunner implements RunExecutor {
     private final RunWorkspaces workspaces;
     /** A task's evidence commands: its project's, or {@code orange.evidence.commands}. */
     private final Function<UUID, List<EvidenceProperties.Command>> taskCommands;
+    private final EvidenceTrials trials;
     private final Set<Started> live = ConcurrentHashMap.newKeySet();
     private volatile boolean stopping;
 
@@ -83,10 +89,11 @@ public class EvidenceRunner implements RunExecutor {
     public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
                           EvidenceProperties props, HarnessProperties harnessProps, RunsProperties runsProps,
                           RunLifecycle lifecycle, SessionChecks sessionChecks, ContainerRuntime containers,
-                          RunWorkspaces workspaces, TaskRepository tasks, TaskEvidence taskEvidence) {
+                          RunWorkspaces workspaces, TaskRepository tasks, TaskEvidence taskEvidence,
+                          EvidenceTrials trials) {
         this(runs, evidence, worktrees, props, harnessProps, runsProps, lifecycle, System::getenv, sessionChecks,
                 containers, workspaces,
-                id -> tasks.findById(id).map(taskEvidence::commands).orElseGet(props::commands));
+                id -> tasks.findById(id).map(taskEvidence::commands).orElseGet(props::commands), trials);
     }
 
     public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
@@ -108,6 +115,16 @@ public class EvidenceRunner implements RunExecutor {
                           RunLifecycle lifecycle, Supplier<Map<String, String>> hostEnv,
                           SessionChecks sessionChecks, ContainerRuntime containers, RunWorkspaces workspaces,
                           Function<UUID, List<EvidenceProperties.Command>> taskCommands) {
+        this(runs, evidence, worktrees, props, harnessProps, runsProps, lifecycle, hostEnv, sessionChecks, containers,
+                workspaces, taskCommands, null);
+    }
+
+    public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
+                          EvidenceProperties props, HarnessProperties harnessProps, RunsProperties runsProps,
+                          RunLifecycle lifecycle, Supplier<Map<String, String>> hostEnv,
+                          SessionChecks sessionChecks, ContainerRuntime containers, RunWorkspaces workspaces,
+                          Function<UUID, List<EvidenceProperties.Command>> taskCommands, EvidenceTrials trials) {
+        this.trials = trials;
         this.taskCommands = taskCommands;
         this.sessionChecks = sessionChecks;
         this.containers = containers;
@@ -124,7 +141,7 @@ public class EvidenceRunner implements RunExecutor {
 
     @Override
     public Set<RunKind> kinds() {
-        return EnumSet.of(RunKind.VERIFY);
+        return EnumSet.of(RunKind.VERIFY, RunKind.EVIDENCE_TRIAL);
     }
 
     /** Evidence commands running right now. */
@@ -164,6 +181,7 @@ public class EvidenceRunner implements RunExecutor {
         String head = inputHead(run);
         lifecycle.started(run, Json.mapper().createObjectNode().put("head_sha", head));
         try {
+            if (run.kind() == RunKind.EVIDENCE_TRIAL) return trial(run);
             return run.attendedSessionId() != null ? verifySession(run) : verify(run, head);
         } catch (LeaseLost e) {
             log.warn("verify run {} lost its lease; stopping", run.id());
@@ -204,6 +222,23 @@ public class EvidenceRunner implements RunExecutor {
         log.info("verify run {} for session {}: {}", run.id(), run.attendedSessionId(), outcome.status());
         return lifecycle.finish(run, new RunResult(run.id(), RunStatus.SUCCEEDED, null, outcome, null, null,
                 BigDecimal.ZERO));
+    }
+
+    /** The commands orange detected, on the project's base head, each in a container: never on the host. */
+    private RunResult trial(Run run) {
+        if (trials == null) throw new IllegalStateException("this runner does not run evidence trials");
+        if (containers == null || !containers.enabled()) {
+            log.error("evidence trial run {}: orange is not in container mode; the repo's code is not run on the host",
+                    run.id());
+            return lifecycle.finish(run, RunResult.failed(run.id(), "not_contained"));
+        }
+        long deadline = System.nanoTime() + runsProps.timeout(RunKind.VERIFY).toNanos();
+        RunOutcome.Verification outcome = trials.check(run, (dir, n, command, budget) -> {
+            CommandResult r = runCommand(run, dir, command, budget, DockerCommand.runName(run.id()) + "-c" + n);
+            return new SessionChecks.Commands.Result(r.exitCode(), r.outputTail());
+        }, deadline);
+        log.info("evidence trial run {}: {}", run.id(), outcome.passed() ? "passed" : "failed");
+        return conclude(run, outcome);
     }
 
     private RunResult verify(Run run, String head) {

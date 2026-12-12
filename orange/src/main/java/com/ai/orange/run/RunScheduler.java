@@ -15,7 +15,8 @@ import org.springframework.stereotype.Component;
 /**
  * Starts queued runs: per kind up to its slots, and in all up to {@code max-concurrent}. Each
  * claimed run executes on its own virtual thread. The counts are this instance's own; plan and
- * brief runs, started directly ({@link WorkerRunner#runDirect}), take no slot.
+ * brief runs, started directly ({@link WorkerRunner#runDirect}), take no slot; an evidence trial takes
+ * a verify slot.
  */
 @Component
 public class RunScheduler {
@@ -40,13 +41,14 @@ public class RunScheduler {
     public synchronized void fillSlots() {
         if (pause.current().isPresent()) return;
         for (RunKind kind : RunKind.values()) {
-            int slots = props.slots(kind);
+            RunKind pool = pool(kind);
+            int slots = props.slots(pool);
             if (slots <= 0) continue;
             Optional<RunExecutor> executor = executors.forKind(kind);
             if (executor.isEmpty()) continue;
             // A judge run is seconds long and a session's stop hook waits on it: its own slots bound it,
             // and task work filling the global cap must not hold a session up.
-            while (counter(kind).get() < slots
+            while (counter(pool).get() < slots
                     && (kind == RunKind.JUDGE || total.get() < props.maxConcurrent())) {
                 Optional<Run> run = runs.claimNext(kind, props.workerId(), props.leaseTtl());
                 if (run.isEmpty()) break;
@@ -55,13 +57,18 @@ public class RunScheduler {
         }
     }
 
-    /** Runs of {@code kind} this instance is executing now. */
+    /** The kind whose slots a run takes: an evidence trial takes a verify slot. */
+    static RunKind pool(RunKind kind) {
+        return kind == RunKind.EVIDENCE_TRIAL ? RunKind.VERIFY : kind;
+    }
+
+    /** Runs of {@code kind} this instance is executing now (verify includes evidence trials). */
     public int inFlight(RunKind kind) {
         return counter(kind).get();
     }
 
     private void start(RunExecutor executor, Run run) {
-        counter(run.kind()).incrementAndGet();
+        counter(pool(run.kind())).incrementAndGet();
         total.incrementAndGet();
         log.info("starting {} run {} for task {}", run.kind().dbValue(), run.id(), run.taskId());
         Thread.ofVirtual().name("run-" + run.kind().dbValue() + "-" + run.id()).start(() -> {
@@ -79,7 +86,7 @@ public class RunScheduler {
                     log.warn("could not mark run {} failed: {}", run.id(), e.getMessage());
                 }
             } finally {
-                counter(run.kind()).decrementAndGet();
+                counter(pool(run.kind())).decrementAndGet();
                 total.decrementAndGet();
                 if (props.loopEnabled()) wake();
             }

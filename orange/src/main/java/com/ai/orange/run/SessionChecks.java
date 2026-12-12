@@ -49,9 +49,12 @@ public class SessionChecks {
     /** The gap command of work that is not on GitHub yet. */
     public static final String PUSH_COMMAND = "git push";
 
-    /** How the verify executor runs one command; it owns the process, the container, the lease and the timeout. */
+    /**
+     * How the verify executor runs one command; it owns the process, the container, the lease and the
+     * timeout. Also how it runs an evidence trial's commands ({@code EvidenceTrials#check}).
+     */
     @FunctionalInterface
-    interface Commands {
+    public interface Commands {
         /** @param n the command's number in the check, from 1: it names the command's container */
         Result run(Path dir, int n, String command, Duration budget);
 

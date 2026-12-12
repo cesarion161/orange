@@ -176,7 +176,10 @@ public class ProjectService {
     public Project create(String name, String summary) {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("a project needs a name");
         if (projects.nameTaken(name.strip())) throw new IllegalArgumentException("project name is taken: " + name);
-        return projects.insert(name.strip(), Project.ACTIVE, blankToNull(summary));
+        Project p = projects.insert(name.strip(), Project.ACTIVE, blankToNull(summary));
+        // After the caller's transaction, which may still attach its repo (orange_project_create).
+        events.activated(p.id());
+        return p;
     }
 
     /**
