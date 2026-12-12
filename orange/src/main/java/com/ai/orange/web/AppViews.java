@@ -8,6 +8,7 @@ import com.ai.orange.chat.ChatRepository.ChatListRow;
 import com.ai.orange.json.Json;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * How chats, messages and actions look to the web app: snake_case names, ids and times as strings,
@@ -95,9 +96,26 @@ final class AppViews {
         };
     }
 
+    private static final Pattern FENCE = Pattern.compile("^(```|~~~).*");
+    private static final Pattern BLOCK_MARK =
+            Pattern.compile("^(#{1,6}\\s+|>\\s*|[-*+]\\s+|\\d+[.)]\\s+)+");
+    private static final Pattern LINK = Pattern.compile("!?\\[([^\\]]*)]\\([^)]*\\)");
+    private static final Pattern EMPHASIS = Pattern.compile("\\*\\*|__|~~|`");
+    private static final Pattern STAR = Pattern.compile("(?<![\\w*])\\*(\\S[^*]*?)\\*(?![\\w*])");
+
+    /**
+     * The list's preview of a message: its first line that is not a code fence, without simple markdown
+     * markers (headings, quotes, list marks, emphasis, code ticks, links and images keep their text), cut
+     * at {@link #LAST_LINE_MAX} characters.
+     */
     static String lastLine(String body) {
         if (body == null) return null;
-        String line = body.strip().lines().findFirst().orElse("").strip();
+        String line = body.strip().lines().map(String::strip).filter(l -> !FENCE.matcher(l).matches())
+                .findFirst().orElse("");
+        line = BLOCK_MARK.matcher(line).replaceFirst("");
+        line = LINK.matcher(line).replaceAll("$1");
+        line = EMPHASIS.matcher(line).replaceAll("");
+        line = STAR.matcher(line).replaceAll("$1").strip();
         return line.length() <= LAST_LINE_MAX ? line : line.substring(0, LAST_LINE_MAX);
     }
 }

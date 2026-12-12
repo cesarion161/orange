@@ -3,7 +3,9 @@ package com.ai.orange.chat;
 import com.ai.orange.json.Json;
 import com.ai.orange.planner.PlanService;
 import com.fasterxml.jackson.databind.JsonNode;
+import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -15,6 +17,11 @@ import java.util.UUID;
  * <p>Arguments are read the way the steering handlers read them (a string argument stripped; anything
  * that is not a string counts as absent; ids parsed as UUIDs), so the call that is checked is the call
  * that would act. Later pieces add their own entries here.
+ *
+ * <p>A summary is plain text, shown literally on the Confirm card: every value from the call or from the
+ * space is quoted as a JSON string (so quotes, line breaks and control characters show), commands one
+ * per line. It is bounded: a value is cut at {@link #MAX_VALUE} characters and a list at
+ * {@link #MAX_COMMANDS} commands, each cut saying how much it left out.
  */
 public final class CriticalActions {
 
@@ -29,17 +36,28 @@ public final class CriticalActions {
 
     /** What the list needs to know of the space and the inbox. */
     public interface Lookups {
-        /** The space item is a convention with key {@code evidence} (in any status). */
-        boolean isEvidenceConvention(UUID spaceItemId);
+        /**
+         * When the space item is a convention with key {@code evidence} (in any status): its value (the
+         * commands; a missing node when it cannot be read). Empty for any other item.
+         */
+        Optional<JsonNode> evidenceConvention(UUID spaceItemId);
 
         /** The space item is the {@code evidence} convention in force (status {@code active}). */
         boolean isActiveEvidence(UUID spaceItemId);
 
-        /** The attention item is a {@code plan_approval} whose plan carries proposed evidence commands. */
-        boolean planApprovalWithEvidence(UUID attentionId);
+        /**
+         * When the attention item is a {@code plan_approval} whose plan carries proposed evidence commands:
+         * those commands (an empty list when the plan cannot be read, which counts as carrying some).
+         * Empty for any other item.
+         */
+        Optional<List<String>> planApprovalEvidence(UUID attentionId);
     }
 
     static final String EVIDENCE = "evidence";
+    /** The most characters of one value a summary shows. */
+    static final int MAX_VALUE = 300;
+    /** The most commands of one list a summary shows. */
+    static final int MAX_COMMANDS = 20;
 
     private CriticalActions() {}
 
@@ -64,7 +82,7 @@ public final class CriticalActions {
         else if (!repo.isEmpty()) s.append(" on ").append(quote(repo));
         JsonNode evidence = args == null ? null : args.get(EVIDENCE);
         if (evidence != null && !evidence.isNull()) {
-            s.append(", with evidence commands in force: ").append(evidence);
+            s.append(", with evidence commands in force:").append(commands(evidence));
         }
         return Verdict.of(s.toString());
     }
@@ -80,8 +98,11 @@ public final class CriticalActions {
 
     private static Verdict evidenceProposal(JsonNode args, Lookups lookups) {
         UUID id = uuid(args, "id");
-        if (id == null || !lookups.isEvidenceConvention(id)) return Verdict.NONE;
-        return Verdict.of("put the proposed evidence commands " + id + " in force: they run the project's code");
+        if (id == null) return Verdict.NONE;
+        Optional<JsonNode> value = lookups.evidenceConvention(id);
+        if (value.isEmpty()) return Verdict.NONE;
+        return Verdict.of("put the proposed evidence commands (" + id + ") in force: they run the project's code."
+                + commands(value.get()));
     }
 
     private static Verdict activeEvidence(String tool, JsonNode args, Lookups lookups) {
@@ -89,7 +110,7 @@ public final class CriticalActions {
         if (id == null || !lookups.isActiveEvidence(id)) return Verdict.NONE;
         String verb = "orange_done".equals(tool) ? "mark done" : "drop";
         return Verdict.of(verb + " the evidence commands in force (" + id + "): work would no longer be checked "
-                + "before it is integrated");
+                + "before it is integrated. They are:" + commands(lookups.evidenceConvention(id).orElse(null)));
     }
 
     private static Verdict set(JsonNode args) {
@@ -102,16 +123,53 @@ public final class CriticalActions {
         };
         if (!critical) return Verdict.NONE;
         String session = text(args, "session");
+        String to = EVIDENCE.equals(key) ? ":" + commands(value) : " to " + (value == null ? "nothing" : bounded(value));
         return Verdict.of("set " + key + " of project " + quote(text(args, "project"))
-                + (session.isEmpty() ? "" : " for session " + quote(session))
-                + " to " + (value == null ? "nothing" : value.toString()));
+                + (session.isEmpty() ? "" : " for session " + quote(session)) + to);
     }
 
     private static Verdict resolve(JsonNode args, Lookups lookups) {
         if (!PlanService.approves(text(args, "answer"))) return Verdict.NONE;
         UUID id = uuid(args, "id");
-        if (id == null || !lookups.planApprovalWithEvidence(id)) return Verdict.NONE;
-        return Verdict.of("approve the plan of item " + id + " and put the evidence commands it proposes in force");
+        if (id == null) return Verdict.NONE;
+        Optional<List<String>> proposed = lookups.planApprovalEvidence(id);
+        if (proposed.isEmpty()) return Verdict.NONE;
+        String what = proposed.get().isEmpty() ? " (its plan could not be read)"
+                : ":" + commands(Json.mapper().valueToTree(proposed.get()));
+        return Verdict.of("approve the plan of item " + id + " and put the evidence commands it proposes in force"
+                + " when the project has none" + what);
+    }
+
+    /**
+     * Commands as the card shows them, one per line, each quoted: a list of strings line by line, anything
+     * else as its JSON on one line. At most {@link #MAX_COMMANDS}, each at most {@link #MAX_VALUE} characters.
+     */
+    static String commands(JsonNode value) {
+        if (value == null || value.isMissingNode()) return "\n  (they could not be read)";
+        if (value.isNull()) return "\n  (none)";
+        if (!value.isArray()) return "\n  " + bounded(value);
+        if (value.isEmpty()) return "\n  (none)";
+        StringBuilder s = new StringBuilder();
+        int shown = 0;
+        for (JsonNode c : value) {
+            if (shown == MAX_COMMANDS) {
+                s.append("\n  … and ").append(value.size() - MAX_COMMANDS).append(" more");
+                break;
+            }
+            s.append("\n  ").append(c.isTextual() ? quote(c.asText()) : bounded(c));
+            shown++;
+        }
+        return s.toString();
+    }
+
+    /** A JSON value on one line, cut at {@link #MAX_VALUE} characters. */
+    private static String bounded(JsonNode value) {
+        return cut(value.toString());
+    }
+
+    private static String cut(String s) {
+        if (s.length() <= MAX_VALUE) return s;
+        return s.substring(0, MAX_VALUE) + "… (" + (s.length() - MAX_VALUE) + " more characters)";
     }
 
     /** A string argument as the handlers read it: stripped, and "" when absent or not a string. */
@@ -128,8 +186,8 @@ public final class CriticalActions {
         }
     }
 
-    /** A value from the call as a JSON string, so quotes, line breaks and control characters show. */
+    /** A value as a JSON string, so quotes, line breaks and control characters show; cut when long. */
     private static String quote(String s) {
-        return Json.mapper().valueToTree(s).toString();
+        return cut(Json.mapper().valueToTree(s).toString());
     }
 }

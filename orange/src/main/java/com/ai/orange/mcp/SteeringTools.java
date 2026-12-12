@@ -47,6 +47,7 @@ import com.ai.orange.task.TaskEventRepository;
 import com.ai.orange.task.TaskRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.server.McpStatelessServerFeatures.SyncToolSpecification;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
@@ -62,6 +63,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
@@ -709,9 +711,9 @@ public class SteeringTools {
     /** What the critical list reads: the space's evidence conventions and the plans that ask. */
     private final class SpaceLookups implements CriticalActions.Lookups {
         @Override
-        public boolean isEvidenceConvention(UUID id) {
+        public Optional<JsonNode> evidenceConvention(UUID id) {
             return space.find(id).filter(i -> SpaceItem.CONVENTION.equals(i.kind())
-                    && WorkConventions.EVIDENCE.equals(i.key())).isPresent();
+                    && WorkConventions.EVIDENCE.equals(i.key())).map(SteeringTools::conventionValue);
         }
 
         @Override
@@ -721,8 +723,18 @@ public class SteeringTools {
         }
 
         @Override
-        public boolean planApprovalWithEvidence(UUID attentionId) {
-            return tasks.planService().approvalCarriesEvidence(attentionId);
+        public Optional<List<String>> planApprovalEvidence(UUID attentionId) {
+            return tasks.planService().approvalEvidence(attentionId);
+        }
+    }
+
+    /** A convention's value, or a missing node when its body cannot be read (the card says so). */
+    private static JsonNode conventionValue(SpaceItem item) {
+        try {
+            return item.body() == null ? MissingNode.getInstance()
+                    : Json.mapper().readTree(item.body().data()).path("value");
+        } catch (JsonProcessingException e) {
+            return MissingNode.getInstance();
         }
     }
 

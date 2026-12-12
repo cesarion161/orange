@@ -246,7 +246,7 @@ public class PlanService implements AttentionResolver {
         if (plan == null || !Plan.ASKING.equals(plan.status())) return;
         String a = answer == null ? "" : answer.strip();
         if (approves(a)) {
-            approve(plan);
+            approve(plan, approver(item.resolvedBy()));
             return;
         }
         switch (a.toLowerCase(Locale.ROOT)) {
@@ -269,29 +269,49 @@ public class PlanService implements AttentionResolver {
     }
 
     /**
-     * Whether {@code attentionId} is a {@code plan_approval} item whose plan carries proposed evidence
-     * commands, which approving it would put in force. A plan that cannot be read counts as carrying some.
+     * When {@code attentionId} is a {@code plan_approval} item whose plan carries proposed evidence
+     * commands, which approving it would put in force: those commands. A plan that cannot be read counts
+     * as carrying some (an empty list). Empty for any other item.
      */
-    public boolean approvalCarriesEvidence(UUID attentionId) {
+    public Optional<List<String>> approvalEvidence(UUID attentionId) {
         AttentionItem item = attention.find(attentionId).orElse(null);
-        if (item == null || !AttentionItem.PLAN_APPROVAL.equals(item.kind())) return false;
+        if (item == null || !AttentionItem.PLAN_APPROVAL.equals(item.kind())) return Optional.empty();
         UUID planId = planOf(item);
-        if (planId == null) return false;
+        if (planId == null) return Optional.empty();
         Plan plan = plans.findById(planId).orElse(null);
-        if (plan == null) return false;
+        if (plan == null) return Optional.empty();
+        List<String> evidence;
         try {
-            return !parse(plan.plan()).evidence().isEmpty();
+            evidence = parse(plan.plan()).evidence();
         } catch (RuntimeException unreadable) {
-            return true;
+            return Optional.of(List.of());
         }
+        return evidence.isEmpty() ? Optional.empty() : Optional.of(evidence);
     }
 
-    private void approve(Plan plan) {
+    /**
+     * Who approved, as the space records it: the user through a chat ({@code resolved_by}
+     * {@code user:chat:<id>}) as {@code user} with ref {@code chat:<id>}, anyone else as the user.
+     */
+    static SpaceService.Author approver(String resolvedBy) {
+        String prefix = "user:chat:";
+        if (resolvedBy != null && resolvedBy.startsWith(prefix)) {
+            try {
+                UUID chat = UUID.fromString(resolvedBy.substring(prefix.length()));
+                return new SpaceService.Author(SpaceItem.USER, "chat:" + chat);
+            } catch (IllegalArgumentException notAChat) {
+                return SpaceService.Author.USER;
+            }
+        }
+        return SpaceService.Author.USER;
+    }
+
+    private void approve(Plan plan, SpaceService.Author approver) {
         PlanJson pj = parse(plan.plan());
         if (!pj.evidence().isEmpty() && !evidenceInForce(plan.projectId())) {
             // The user's approval is the user putting these commands in force (builder's call 12).
             space.setConvention(plan.projectId(), null, WorkConventions.EVIDENCE,
-                    Json.mapper().valueToTree(pj.evidence()), SpaceService.Author.USER);
+                    Json.mapper().valueToTree(pj.evidence()), approver);
         }
         int n = graph.ingest(pj, plan.projectId().toString(), repoOf(plan.projectId(), pj), plan.id(),
                 plan.milestoneId()).size();
