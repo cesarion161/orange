@@ -38,4 +38,13 @@ class BriefLinksTest {
         assertThat(links("").page(BRIEF)).isEqualTo("/brief/" + BRIEF.id() + "?k=" + BRIEF.pageKey());
         assertThat(BriefLinks.path(BRIEF)).isEqualTo("/brief/" + BRIEF.id() + "?k=" + BRIEF.pageKey());
     }
+
+    @Test
+    void aChatsLinkIsUnderTheApp() {
+        java.util.UUID chat = java.util.UUID.randomUUID();
+        assertThat(links("https://orange.example/").chat(chat)).isEqualTo("https://orange.example/app/c/" + chat);
+        assertThat(links("").chat(chat)).isNull();
+        assertThat(links("https://orange.example").app()).isEqualTo("https://orange.example/app/");
+        assertThat(links("").app()).isNull();
+    }
 }

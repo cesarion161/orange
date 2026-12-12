@@ -1,14 +1,16 @@
 package com.ai.orange.mcp;
 
+import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.Optional;
 
 /**
- * Per-run bearer tokens for the worker MCP endpoint. A token is 32 random bytes, base64url.
+ * Per-run bearer tokens for the worker MCP endpoint (and, for a chat run, the steering one). A token is 32 random bytes, base64url.
  * Only its SHA-256 is stored ({@code runs.mcp_token_hash}); the raw token lives in memory, in the
  * run's MCP config file and in the child process.
  */
@@ -32,5 +34,13 @@ public final class RunTokens {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable", e);
         }
+    }
+
+    /** The bearer token of a request's {@code Authorization} header, if it has one. */
+    public static Optional<String> bearer(HttpServletRequest request) {
+        String header = request.getHeader("Authorization");
+        if (header == null || !header.regionMatches(true, 0, "Bearer ", 0, 7)) return Optional.empty();
+        String token = header.substring(7).trim();
+        return token.isEmpty() ? Optional.empty() : Optional.of(token);
     }
 }

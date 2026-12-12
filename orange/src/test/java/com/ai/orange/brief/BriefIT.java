@@ -138,6 +138,7 @@ class BriefIT {
     @Autowired BriefProperties briefProps;
     @Autowired WorkerRunner runner;
     @Autowired DSLContext dsl;
+    @Autowired com.ai.orange.chat.ChatRepository chats;
 
     /** Tomorrow at 09:05 in the user's zone: what the test creates lies before it, and the 09:00 brief is due. */
     ZonedDateTime now;
@@ -157,6 +158,7 @@ class BriefIT {
     /** Back to a database with no brief, no brief run, nothing waiting and no project. */
     void clean() {
         pause.resume();
+        dsl.deleteFrom(com.ai.orange.db.jooq.Tables.CHATS).where(com.ai.orange.db.jooq.Tables.CHATS.ORIGIN.eq("orange")).execute();
         dsl.deleteFrom(BRIEFS).execute();
         dsl.deleteFrom(RUNS).where(RUNS.KIND.eq(RunKind.BRIEF.dbValue())).execute();
         dsl.deleteFrom(ATTENTION_ITEMS).execute();
@@ -754,9 +756,18 @@ class BriefIT {
             assertThat(m.path("priority").asInt()).isEqualTo(3);
             assertThat(m.path("title").asText()).startsWith("orange brief").isEqualTo(BriefText.title(b));
             assertThat(m.path("message").asText()).contains("alpha").isEqualTo(BriefText.push(b));
-            assertThat(m.path("click").asText()).startsWith("https://orange.example/brief/").contains("?k=")
-                    .isEqualTo("https://orange.example/brief/" + b.id() + "?k=" + b.pageKey());
+            // With a public url the push opens the brief's chat; its first message carries the page's key link.
+            assertThat(m.path("click").asText())
+                    .isEqualTo("https://orange.example/app/c/" + chats.findByBrief(b.id()).orElseThrow().id());
         });
+        assertThat(PUBLISHED.getFirst().path("actions")).singleElement().satisfies(a -> {
+            assertThat(a.path("action").asText()).isEqualTo("view");
+            assertThat(a.path("label").asText()).isEqualTo("Page");
+            assertThat(a.path("url").asText()).isEqualTo("https://orange.example/brief/" + b.id() + "?k=" + b.pageKey());
+        });
+        assertThat(chats.messages(chats.findByBrief(b.id()).orElseThrow().id())).first()
+                .satisfies(first -> assertThat(first.body())
+                        .contains("https://orange.example/brief/" + b.id() + "?k=" + b.pageKey()));
         assertThat(b.deliveredAt().toInstant()).isEqualTo(now.toInstant());
 
         scheduler.tick(now);
@@ -807,11 +818,13 @@ class BriefIT {
 
         assertThat(allBriefs()).hasSize(2);
         assertThat(allBriefs().getLast().pushable()).isFalse();
+        assertThat(chats.findByBrief(allBriefs().getLast().id())).as("each scheduled brief opens a chat").isPresent();
         assertThat(PUBLISHED).as("nothing new: nothing on the phone").isEmpty();
 
         Focus asked = service.focus(true, afternoon.plusMinutes(20));
         assertThat(asked.state()).isEqualTo(Focus.READY);
         assertThat(asked.brief().scheduled()).isFalse();
+        assertThat(chats.findByBrief(asked.brief().id())).as("a brief asked for opens no chat").isEmpty();
         assertThat(delivery.deliver(afternoon.plusMinutes(21))).isZero();
         scheduler.tick(afternoon.plusMinutes(22));
         assertThat(PUBLISHED).isEmpty();

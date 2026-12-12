@@ -4,6 +4,7 @@ import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.brief.BriefSnapshot.ProjectFacts;
+import com.ai.orange.chat.ChatInbox;
 import com.ai.orange.harness.HarnessProperties;
 import com.ai.orange.json.Json;
 import com.ai.orange.mcp.RunTokens;
@@ -43,6 +44,7 @@ import java.util.stream.Stream;
 import org.jooq.JSONB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -122,6 +124,8 @@ public class BriefService {
     private final NotifyProperties notify;
     private final HarnessProperties harness;
     private final TransactionTemplate tx;
+    /** Each scheduled brief opens a chat (steering-chats spec §6.2); a provider like the attention inbox's. */
+    private final ObjectProvider<ChatInbox> inbox;
 
     /** One brief is written at a time; a second caller is told so instead of waiting. Tests hold it. */
     final ReentrantLock lock = new ReentrantLock();
@@ -129,7 +133,9 @@ public class BriefService {
     public BriefService(BriefRepository briefs, BriefSnapshots snapshots, WorkerRunner runner, RunRepository runs,
                         RunsProperties runsProps, SchedulerPause pause, AttentionService attention,
                         AttentionRepository attentionItems, Conventions conventions, BriefProperties props,
-                        NotifyProperties notify, HarnessProperties harness, PlatformTransactionManager txManager) {
+                        NotifyProperties notify, HarnessProperties harness, PlatformTransactionManager txManager,
+                        ObjectProvider<ChatInbox> inbox) {
+        this.inbox = inbox;
         this.briefs = briefs;
         this.snapshots = snapshots;
         this.runner = runner;
@@ -262,6 +268,7 @@ public class BriefService {
                         words.note(), words.runId(), pushable, RunTokens.newToken());
                 if (inserted.isEmpty()) return null;
                 if (words.content() != null) fileUrgent(inserted.get(), snapshot, words.content());
+                inbox.ifAvailable(i -> i.brief(inserted.get()));
                 return inserted.get();
             });
             if (brief == null) return Written.not(Written.TAKEN);

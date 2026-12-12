@@ -1,6 +1,6 @@
 package com.ai.orange.run;
 
-import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.attention.AttentionService;
 import com.ai.orange.task.StuckBranches;
 import com.ai.orange.task.Task;
 import com.ai.orange.task.TaskRepository;
@@ -23,12 +23,12 @@ public class TaskCancellation {
     private final TaskRepository tasks;
     private final RunRepository runs;
     private final WorkerRunner runner;
-    private final AttentionRepository attention;
+    private final AttentionService attention;
     private final StuckBranches stuckBranches;
     private final TransactionTemplate tx;
 
     public TaskCancellation(TaskRepository tasks, RunRepository runs, WorkerRunner runner,
-                            AttentionRepository attention, StuckBranches stuckBranches,
+                            AttentionService attention, StuckBranches stuckBranches,
                             PlatformTransactionManager txManager) {
         this.attention = attention;
         this.stuckBranches = stuckBranches;
@@ -43,12 +43,17 @@ public class TaskCancellation {
      *         already terminal is left as it is
      */
     public Optional<Task> cancel(UUID taskId) {
+        return cancel(taskId, "user");
+    }
+
+    /** As {@link #cancel(UUID)}, recording {@code by} (the user, or the user through a chat) as who resolved its items. */
+    public Optional<Task> cancel(UUID taskId, String by) {
         Optional<Task> before = tx.execute(status -> tasks.lockForUpdate(taskId).map(t -> {
             if (!t.status().isTerminal()) {
                 tasks.transitionStatus(t.id(), t.status(), TaskStatus.CANCELLED);
                 runs.cancelQueued(t.id());
                 // Nothing is asked of the user about a cancelled task any more.
-                attention.resolveForTask(t.id(), "user", "cancelled");
+                attention.resolveForTask(t.id(), by, "cancelled");
             }
             return t;
         }));

@@ -40,11 +40,22 @@ public final class StreamJsonParser {
                 case "assistant" -> assistant(root.path("message"));
                 case "user" -> toolResults(root.path("message"));
                 case "result" -> List.of(result(root));
+                case "stream_event" -> streamEvent(root.path("event"));
                 default -> List.of(new RunEvent.Unparsed(line));
             };
         } catch (RuntimeException e) {
             return List.of(new RunEvent.Unparsed(line));
         }
+    }
+
+    /** Only text deltas matter; every other partial-message event is noise, not an unknown line. */
+    private static List<RunEvent> streamEvent(JsonNode event) {
+        JsonNode delta = event.path("delta");
+        if ("content_block_delta".equals(event.path("type").asText()) && "text_delta".equals(delta.path("type").asText())
+                && delta.path("text").isTextual() && !delta.path("text").asText().isEmpty()) {
+            return List.of(new RunEvent.TextDelta(delta.path("text").asText()));
+        }
+        return List.of();
     }
 
     private static List<RunEvent> assistant(JsonNode message) {

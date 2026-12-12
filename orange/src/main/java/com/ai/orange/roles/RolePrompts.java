@@ -22,6 +22,7 @@ public class RolePrompts {
             "reviewer", "reviewer.md",
             "judge", "judge.md",
             "brief", "brief.md",
+            "chat", "chat.md",
             "planner", "planner.md");
 
     private final Map<String, String> loaded = new ConcurrentHashMap<>();

@@ -1,5 +1,7 @@
 package com.ai.orange.brief;
 
+import com.ai.orange.chat.Chat;
+import com.ai.orange.chat.ChatRepository;
 import com.ai.orange.notify.NotifyProperties;
 import com.ai.orange.notify.NtfyClient;
 import com.ai.orange.notify.QuietHours;
@@ -9,6 +11,7 @@ import java.time.ZonedDateTime;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -28,6 +31,8 @@ public class BriefDelivery {
     private static final Logger log = LoggerFactory.getLogger(BriefDelivery.class);
     /** ntfy's default priority: nothing the model writes changes how the phone rings. */
     static final int PRIORITY = 3;
+    /** The label of the push's button that opens the brief's page. */
+    static final String PAGE_ACTION = "Page";
 
     private final BriefRepository briefs;
     private final NtfyClient ntfy;
@@ -35,9 +40,11 @@ public class BriefDelivery {
     private final BriefProperties props;
     private final Conventions conventions;
     private final BriefLinks links;
+    private final ChatRepository chats;
 
     public BriefDelivery(BriefRepository briefs, NtfyClient ntfy, NotifyProperties notify, BriefProperties props,
-                         Conventions conventions, BriefLinks links) {
+                         Conventions conventions, BriefLinks links, ChatRepository chats) {
+        this.chats = chats;
         this.briefs = briefs;
         this.ntfy = ntfy;
         this.notify = notify;
@@ -59,6 +66,16 @@ public class BriefDelivery {
                 .max(Comparator.comparing(b -> b.slotAt().toInstant()));
     }
 
+    /**
+     * Where a tap on the brief's push leads (steering-chats spec §8.5): its chat when a phone can
+     * reach the app, else its page as before (whose key link the chat's first message carries too);
+     * nothing without a public url.
+     */
+    static String click(BriefLinks links, Brief b, UUID chatId) {
+        String chat = links.chat(chatId);
+        return chat != null ? chat : links.click(b).orElse(null);
+    }
+
     /** Pushes the brief that is due, if any; returns how many went out (0 or 1). */
     public synchronized int deliver(ZonedDateTime now) {
         if (!ntfy.configured()) return 0;
@@ -69,7 +86,9 @@ public class BriefDelivery {
         Brief b = due.get();
         try {
             ntfy.publish(notify.ntfy().briefTopic(), BriefText.title(b), BriefText.push(b), PRIORITY,
-                    links.click(b).orElse(null));
+                    click(links, b, chats.findByBrief(b.id()).map(Chat::id).orElse(null)),
+                    // The page opens with its own key, also on a phone not signed in to the app.
+                    PAGE_ACTION, links.click(b).orElse(null));
         } catch (NtfyClient.NotifyException e) {
             log.warn("could not push brief {}, will retry: {}", b.id(), e.getMessage());
             return 0;

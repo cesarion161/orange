@@ -24,6 +24,7 @@ import java.util.UUID;
  * @param sandbox            the container the run's process lives in; null = a child process of orange
  * @param projectSettings    whether the harness loads the settings its working directory carries
  *                           (hooks included); false for a run that reads a tree someone else wrote
+ * @param partialMessages    whether the harness streams the reply as it is written (text deltas)
  */
 public record RunSpec(
         UUID runId,
@@ -42,7 +43,8 @@ public record RunSpec(
         Duration timeout,
         List<String> redact,
         Sandbox sandbox,
-        boolean projectSettings) {
+        boolean projectSettings,
+        boolean partialMessages) {
 
     public RunSpec {
         redact = redact == null ? List.of() : List.copyOf(redact);
@@ -54,6 +56,6 @@ public record RunSpec(
                    List<String> disallowedTools, String permissionMode, Path mcpConfig, Credentials credentials,
                    Duration timeout) {
         this(runId, prompt, appendSystemPrompt, model, smallModel, effort, cwd, tools, allowedTools, disallowedTools,
-                permissionMode, mcpConfig, credentials, timeout, List.of(), null, true);
+                permissionMode, mcpConfig, credentials, timeout, List.of(), null, true, false);
     }
 }

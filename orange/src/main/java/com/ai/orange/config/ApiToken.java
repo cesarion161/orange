@@ -27,11 +27,24 @@ public final class ApiToken {
         this.token = token == null || token.isBlank() ? null : token.strip().getBytes(StandardCharsets.UTF_8);
     }
 
+    /** Whether a token is configured at all (blank leaves the API open). */
+    public boolean configured() {
+        return token != null;
+    }
+
     /** Whether this request may pass: no token is configured, or it carries the right one. */
     public boolean allows(HttpServletRequest request) {
         if (token == null) return true;
         String header = request.getHeader("Authorization");
-        return header != null && header.regionMatches(true, 0, "Bearer ", 0, 7)
-                && MessageDigest.isEqual(header.substring(7).trim().getBytes(StandardCharsets.UTF_8), token);
+        return header != null && header.regionMatches(true, 0, "Bearer ", 0, 7) && matches(header.substring(7));
+    }
+
+    /**
+     * Whether {@code candidate} is the configured token, compared in constant time; false when none
+     * is configured. The web app's sign-in trades it for a session cookie.
+     */
+    public boolean matches(String candidate) {
+        return token != null && candidate != null
+                && MessageDigest.isEqual(candidate.trim().getBytes(StandardCharsets.UTF_8), token);
     }
 }

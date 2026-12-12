@@ -6,9 +6,10 @@ import java.util.List;
 
 /**
  * A run event ({@code run_events}, as {@code WorkerRunner} stores them) as one short line for
- * {@code orange_tail}: what the agent said, which tool it called on what, how that went.
+ * {@code orange_tail} (and a chat's tool notes): what the agent said, which tool it called on what,
+ * how that went.
  */
-final class EventLines {
+public final class EventLines {
 
     static final int MAX = 200;
     /** The input fields that say what a tool call is about, in the order they are looked for. */
@@ -17,7 +18,7 @@ final class EventLines {
 
     private EventLines() {}
 
-    static String text(String type, String payloadJson) {
+    public static String text(String type, String payloadJson) {
         JsonNode p;
         try {
             p = payloadJson == null ? Json.mapper().createObjectNode() : Json.mapper().readTree(payloadJson);

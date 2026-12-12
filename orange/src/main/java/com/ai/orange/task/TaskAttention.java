@@ -90,7 +90,8 @@ public class TaskAttention implements AttentionResolver {
         if (item.taskId() == null || answer == null || answer.isBlank()) return;
         Task task = tasks.findById(item.taskId()).orElse(null);
         if (task == null || (task.status() != TaskStatus.NEEDS_HUMAN && task.status() != TaskStatus.FAILED)) return;
-        if (taskService.reopen(task.id(), answer.strip(), "user")) {
+        String by = item.resolvedBy() == null || item.resolvedBy().isBlank() ? "user" : item.resolvedBy();
+        if (taskService.reopen(task.id(), answer.strip(), by)) {
             log.info("task {} reopened with the user's answer to item {}", task.id(), item.id());
         }
     }

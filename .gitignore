@@ -30,6 +30,10 @@ htmlcov/
 build/
 dist/
 
+# The web app's dependencies and build (orange/web).
+orange/web/node_modules/
+orange/web/dist/
+
 # Orange ephemeral state — per-run planner outputs and agent worktrees.
 orange/.plans/
 orange/.worktrees/

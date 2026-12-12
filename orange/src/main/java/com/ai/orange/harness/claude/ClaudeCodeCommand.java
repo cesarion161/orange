@@ -88,6 +88,7 @@ public final class ClaudeCodeCommand {
             a.add("--disallowedTools");
             a.addAll(s.disallowedTools());
         }
+        if (s.partialMessages()) a.add("--include-partial-messages");
         if (s.mcpConfig() != null) {
             a.add("--mcp-config");
             a.add(s.mcpConfig().toString());

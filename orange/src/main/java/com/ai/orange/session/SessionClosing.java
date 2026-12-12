@@ -337,7 +337,7 @@ public class SessionClosing {
         work.openIfNone(s.id(), s.intent());
         work.close(s.id(), result, head, in.path("branch").asText(null), in.path("base_branch").asText(null), note);
         sessions.save(s.closed(result));
-        attentionItems.resolveForSession(s.id(), "closed", null);
+        attention.resolveForSession(s.id(), "closed", null);
         log.info("session {}: work closed as {} at {} — {}", s.id(), result, head, note);
     }
 

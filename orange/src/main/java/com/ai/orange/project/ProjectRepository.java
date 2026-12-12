@@ -68,6 +68,12 @@ public class ProjectRepository {
                 .fetchOptional().map(ProjectRepository::toDomain);
     }
 
+    /** Deletes a checkout while it is still in {@code projectId}; false when it is not (any more). */
+    public boolean deleteRepoIn(UUID checkoutId, UUID projectId) {
+        return dsl.deleteFrom(PROJECT_REPOS)
+                .where(PROJECT_REPOS.ID.eq(checkoutId).and(PROJECT_REPOS.PROJECT_ID.eq(projectId))).execute() == 1;
+    }
+
     public List<ProjectRepo> repos(UUID projectId) {
         return dsl.selectFrom(PROJECT_REPOS).where(PROJECT_REPOS.PROJECT_ID.eq(projectId))
                 .orderBy(PROJECT_REPOS.CREATED_AT.asc(), PROJECT_REPOS.ID.asc()).fetch()

@@ -50,6 +50,10 @@ public class FakeClaude {
     private static final Pattern PLAN_MILESTONE = Pattern.compile("\\[\\[fake:plan-milestone:([^\\]]+)]]");
     /** How a brief prompt names the projects it wants a line for. */
     private static final Pattern PROJECT = Pattern.compile("(?m)^## Project: (.+)$");
+    /** The steering call the {@code chat} scenario makes first: {@code [[fake:chat-act:<tool> <json>]]}. */
+    private static final Pattern CHAT_ACT = Pattern.compile("\\[\\[fake:chat-act:(\\S+) (\\{[^\\]]*})]]");
+    /** The first text content of an MCP tool's answer. */
+    private static final Pattern TOOL_TEXT = Pattern.compile("\"text\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
     /** What the {@code probe} scenario looks for. */
     private static final Pattern PROBE = Pattern.compile("(?m)^\\s*probe: (.+)$");
     private static final String UNKNOWN_PROJECT_BRIEF = "{\"projects\":[{\"project\":\"no-such-project\","
@@ -85,7 +89,9 @@ public class FakeClaude {
 
         Matcher m = MARKER.matcher(prompt + "\n" + system);
         String scenario;
-        if (m.find()) scenario = m.group(1);
+        boolean marked = m.find();
+        if (allowed.contains("mcp__orange__chat_title") && (!marked || m.group(1).startsWith("chat-"))) scenario = "chat";
+        else if (marked) scenario = m.group(1);
         else if (allowed.contains("mcp__orange__report_result")) scenario = "implement";
         else if (allowed.contains("mcp__orange__submit_review")) scenario = "review";
         else if (allowed.contains("mcp__orange__judge_continue")) scenario = "judge-continue";
@@ -114,6 +120,14 @@ public class FakeClaude {
                 implement(cwd, prompt, firstLine);
                 callTool("report_result", "{\"status\":\"done\",\"summary\":" + q("Implemented: " + firstLine) + "}");
                 finishOk(model, session, "Done.");
+            }
+            case "chat" -> chat(model, session, prompt);
+            case "partial" -> {
+                for (String piece : new String[]{"Hel", "lo"}) {
+                    emit("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,"
+                            + "\"delta\":{\"type\":\"text_delta\",\"text\":" + q(piece) + "}}}");
+                }
+                finishOk(model, session, "Hello");
             }
             case "no-commit" -> {
                 callTool("report_result", "{\"status\":\"done\",\"summary\":\"Nothing to change.\"}");
@@ -367,13 +381,83 @@ public class FakeClaude {
                 + urgentJson + "]}";
     }
 
+    // ─────────────────────────── chat ───────────────────────────
+
+    /**
+     * A chat reply: "ok: <the user's last line>" in three text deltas (2 s apart with
+     * {@code [[fake:chat-slow]]} in the user's last message), then the assistant message. With
+     * {@code [[fake:chat-act:<tool> <json>]]} there it first writes "Let me note that.", calls that
+     * steering tool and echoes the tool's text on a line of its own.
+     */
+    private static void chat(String model, String session, String prompt) throws IOException, InterruptedException {
+        List<String> last = lastUserMessage(prompt);
+        String lastLine = last.isEmpty() ? "" : last.get(last.size() - 1);
+        String message = String.join("\n", last);
+        boolean slow = message.contains("[[fake:chat-slow]]");
+        String echo = "";
+        Matcher act = CHAT_ACT.matcher(message);
+        if (act.find()) {
+            String tool = act.group(1);
+            String args = act.group(2);
+            // A text before the call: a reply of two texts around a tool call keeps both.
+            assistant("msg_before", model, "Let me note that.", 100, 10);
+            emit("{\"type\":\"assistant\",\"message\":{\"id\":\"msg_act\",\"type\":\"message\",\"role\":\"assistant\","
+                    + "\"model\":" + q(model) + ",\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_act\","
+                    + "\"name\":" + q("mcp__orange__" + tool) + ",\"input\":" + args + "}],"
+                    + "\"usage\":{\"input_tokens\":100,\"cache_creation_input_tokens\":0,"
+                    + "\"cache_read_input_tokens\":0,\"output_tokens\":10}}}");
+            Matcher text = TOOL_TEXT.matcher(callTool(tool, args));
+            if (text.find()) echo = "\n" + unescape(text.group(1));
+        }
+        String reply = "ok: " + lastLine + echo;
+        int third = Math.max(1, reply.length() / 3);
+        String[] pieces = {reply.substring(0, Math.min(third, reply.length())),
+                reply.substring(Math.min(third, reply.length()), Math.min(2 * third, reply.length())),
+                reply.substring(Math.min(2 * third, reply.length()))};
+        for (int i = 0; i < pieces.length; i++) {
+            if (slow && i > 0) Thread.sleep(2_000);
+            emit("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,"
+                    + "\"delta\":{\"type\":\"text_delta\",\"text\":" + q(pieces[i]) + "}}}");
+        }
+        assistant("msg_chat", model, reply, 1500, 40);
+        result(false, "success", reply, "0.01", session);
+    }
+
+    /** The lines of the thread's last {@code user:} message (orange indents a message's lines by two spaces). */
+    private static List<String> lastUserMessage(String prompt) {
+        List<String> lines = prompt.lines().toList();
+        int header = lines.lastIndexOf("user:");
+        List<String> out = new ArrayList<>();
+        if (header < 0) return out;
+        for (int i = header + 1; i < lines.size() && lines.get(i).startsWith("  "); i++) out.add(lines.get(i).substring(2));
+        return out;
+    }
+
+    private static String unescape(String s) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < s.length()) {
+                char n = s.charAt(++i);
+                b.append(switch (n) {
+                    case 'n' -> '\n';
+                    case 't' -> '\t';
+                    default -> n;
+                });
+            } else {
+                b.append(c);
+            }
+        }
+        return b.toString();
+    }
+
     // ─────────────────────────── worker MCP client ───────────────────────────
 
     /** Calls a worker MCP tool the way Claude Code would: initialize, initialized, then tools/call. */
-    private static void callTool(String name, String argumentsJson) throws IOException, InterruptedException {
+    private static String callTool(String name, String argumentsJson) throws IOException, InterruptedException {
         if (mcpConfig == null) {
             log("no --mcp-config; cannot call " + name);
-            return;
+            return "";
         }
         String url = mcpField("url");
         String auth = mcpField("Authorization");
@@ -382,11 +466,11 @@ public class FakeClaude {
         post(http, url, auth, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"
                 + "\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"fake-claude\",\"version\":\"1\"}}}");
         post(http, url, auth, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
-        post(http, url, auth, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":" + q(name)
+        return post(http, url, auth, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":" + q(name)
                 + ",\"arguments\":" + argumentsJson + "}}");
     }
 
-    private static void post(HttpClient http, String url, String auth, String body) throws IOException, InterruptedException {
+    private static String post(HttpClient http, String url, String auth, String body) throws IOException, InterruptedException {
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json, text/event-stream")
@@ -396,6 +480,7 @@ public class FakeClaude {
                 .build();
         HttpResponse<String> res = http.send(req, HttpResponse.BodyHandlers.ofString());
         log(res.statusCode() + " " + res.body().replace('\n', ' '));
+        return res.body();
     }
 
     /** Pulls a string field out of the MCP config JSON (enough for the one-server file orange writes). */

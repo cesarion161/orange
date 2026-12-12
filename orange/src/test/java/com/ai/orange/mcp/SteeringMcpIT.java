@@ -119,6 +119,7 @@ class SteeringMcpIT {
 
     @Value("${local.server.port}") int port;
     @Autowired SessionService sessions;
+    @Autowired SteeringTools steeringTools;
     @Autowired ProjectService projects;
     @Autowired AttentionRepository attention;
     @Autowired DSLContext dsl;
@@ -178,7 +179,8 @@ class SteeringMcpIT {
         assertThat(mcp.listTools()).containsExactlyInAnyOrder("orange_projects", "orange_project",
                 "orange_project_update", "orange_add", "orange_set", "orange_accept", "orange_drop", "orange_done",
                 "orange_attention", "orange_resolve", "orange_sessions", "orange_focus", "orange_plan", "orange_status",
-                "orange_task", "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create");
+                "orange_task", "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create",
+                "chat_title");
     }
 
     @Test
@@ -571,5 +573,11 @@ class SteeringMcpIT {
         bad.putArray("evidence").add(" ");
         assertThat(refused("orange_project_create", bad)).contains("evidence");
         assertThat(projects.find(name + "-bad")).isEmpty();
+    }
+
+    @Test
+    void namesIsEveryRegisteredTool() {
+        List<String> registered = steeringTools.specifications().stream().map(sp -> sp.tool().name()).toList();
+        assertThat(SteeringTools.NAMES).containsExactlyInAnyOrderElementsOf(registered).contains("chat_title");
     }
 }

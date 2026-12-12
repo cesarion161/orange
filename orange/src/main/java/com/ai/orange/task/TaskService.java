@@ -1,6 +1,6 @@
 package com.ai.orange.task;
 
-import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.attention.AttentionService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
@@ -27,14 +27,14 @@ public class TaskService {
     private final TaskEdgeRepository edges;
     private final TaskEventRepository events;
     private final DagValidator dagValidator;
-    private final AttentionRepository attention;
+    private final AttentionService attention;
     private final ObjectMapper json = new ObjectMapper();
 
     public TaskService(TaskRepository tasks,
                        TaskEdgeRepository edges,
                        TaskEventRepository events,
                        DagValidator dagValidator,
-                       AttentionRepository attention) {
+                       AttentionService attention) {
         this.attention = attention;
         this.tasks = tasks;
         this.edges = edges;

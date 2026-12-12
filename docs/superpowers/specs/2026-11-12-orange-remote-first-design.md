@@ -234,7 +234,7 @@ This supersedes the project-space spec's goal 5 ("It also does an LLM read of th
 
 ### 7.7 Dashboard over the tailnet (v2 PR 7, reshaped)
 
-- **Server-rendered pages** (no SPA), readable on the iPhone, behind `ORANGE_API_TOKEN`:
+- **Screens of the steering chats app** (`orange/web/`, `2026-12-11-orange-steering-chats-design.md` §4, §8), which supersedes "no SPA": they are built in that app, behind the same sign-in, readable on the iPhone:
   - per project: goals, milestones with on-track state, tasks by state, recent merges;
   - live runs with their latest events;
   - the attention inbox with resolve buttons;

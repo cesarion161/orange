@@ -53,7 +53,7 @@ class ClaudeCodeCommandTest {
                 new Credentials.Subscription("tok"));
         RunSpec review = new RunSpec(host.runId(), host.prompt(), host.appendSystemPrompt(), host.model(),
                 host.smallModel(), host.effort(), host.cwd(), host.tools(), host.allowedTools(), host.disallowedTools(),
-                "dontAsk", host.mcpConfig(), host.credentials(), host.timeout(), List.of(), null, false);
+                "dontAsk", host.mcpConfig(), host.credentials(), host.timeout(), List.of(), null, false, false);
 
         List<String> argv = ClaudeCodeCommand.argv(review, List.of("claude"));
 
@@ -168,5 +168,15 @@ class ClaudeCodeCommandTest {
         assertThat(gw).doesNotContain("sk-1secret").contains("http://localhost:4000");
         // A RunSpec printed in a log line must not leak the credential either.
         assertThat(plain(new Credentials.Subscription("tok-secret")).toString()).doesNotContain("tok-secret");
+    }
+
+    @Test
+    void partialMessagesFlag() {
+        RunSpec base = spec(List.of(), List.of(), List.of(), null, null, new Credentials.Subscription("tok"));
+        RunSpec partial = new RunSpec(base.runId(), base.prompt(), base.appendSystemPrompt(), base.model(),
+                base.smallModel(), base.effort(), base.cwd(), base.tools(), base.allowedTools(), base.disallowedTools(),
+                base.permissionMode(), base.mcpConfig(), base.credentials(), base.timeout(), List.of(), null, true, true);
+        assertThat(ClaudeCodeCommand.argv(partial, List.of("claude"))).contains("--include-partial-messages");
+        assertThat(ClaudeCodeCommand.argv(base, List.of("claude"))).doesNotContain("--include-partial-messages");
     }
 }

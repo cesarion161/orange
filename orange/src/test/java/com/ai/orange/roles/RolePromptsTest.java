@@ -34,4 +34,10 @@ class RolePromptsTest {
     void unknownRoleThrows() {
         assertThatThrownBy(() -> prompts.systemPrompt("tester")).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void theChatPromptSaysWhatSpecSection10Asks() {
+        assertThat(prompts.systemPrompt("chat")).contains("needs_confirmation").contains("Confirm card")
+                .contains("fence").contains("chat_title").contains("secret").doesNotContain("[[fake:");
+    }
 }

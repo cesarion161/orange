@@ -100,15 +100,23 @@ public class AttentionRepository {
         dsl.update(ATTENTION_ITEMS).set(ATTENTION_ITEMS.PUSHED_AT, at).where(ATTENTION_ITEMS.ID.in(ids)).execute();
     }
 
-    /** Raises a session's open {@code normal} items of these kinds to {@code urgency}; the number raised. */
-    public int escalateForSession(UUID sessionId, Collection<String> kinds, String urgency) {
+    /** Raises a session's open {@code normal} items of these kinds to {@code urgency}; the items raised. */
+    public List<AttentionItem> escalateForSession(UUID sessionId, Collection<String> kinds, String urgency) {
         return dsl.update(ATTENTION_ITEMS)
                 .set(ATTENTION_ITEMS.URGENCY, urgency)
                 .where(ATTENTION_ITEMS.SESSION_ID.eq(sessionId)
                         .and(ATTENTION_ITEMS.KIND.in(kinds))
                         .and(ATTENTION_ITEMS.STATUS.eq(AttentionItem.OPEN))
                         .and(ATTENTION_ITEMS.URGENCY.eq(AttentionItem.NORMAL)))
-                .execute();
+                .returning().fetch().map(AttentionRepository::toDomain);
+    }
+
+    /** Items of these kinds that are not resolved yet (open or acked), oldest first. */
+    public List<AttentionItem> findUnresolved(Collection<String> kinds) {
+        return dsl.selectFrom(ATTENTION_ITEMS)
+                .where(ATTENTION_ITEMS.KIND.in(kinds).and(ATTENTION_ITEMS.STATUS.ne(AttentionItem.RESOLVED)))
+                .orderBy(ATTENTION_ITEMS.CREATED_AT.asc(), ATTENTION_ITEMS.ID.asc())
+                .fetch().map(AttentionRepository::toDomain);
     }
 
     public boolean ack(UUID id) {
@@ -119,31 +127,31 @@ public class AttentionRepository {
 
     /** Resolves an item that is not resolved yet. */
     public boolean resolve(UUID id, String by, String resolution) {
-        return resolveWhere(ATTENTION_ITEMS.ID.eq(id), by, resolution) > 0;
+        return !resolveWhere(ATTENTION_ITEMS.ID.eq(id), by, resolution).isEmpty();
     }
 
-    /** Resolves every unresolved item of a session; the number resolved. */
-    public int resolveForSession(UUID sessionId, String by, String resolution) {
+    /** Resolves every unresolved item of a session; the items resolved. */
+    public List<AttentionItem> resolveForSession(UUID sessionId, String by, String resolution) {
         return resolveWhere(ATTENTION_ITEMS.SESSION_ID.eq(sessionId), by, resolution);
     }
 
-    /** Resolves every unresolved item of a task; the number resolved. */
-    public int resolveForTask(UUID taskId, String by, String resolution) {
+    /** Resolves every unresolved item of a task; the items resolved. */
+    public List<AttentionItem> resolveForTask(UUID taskId, String by, String resolution) {
         return resolveWhere(ATTENTION_ITEMS.TASK_ID.eq(taskId), by, resolution);
     }
 
-    public int resolveByKey(String dedupeKey, String by, String resolution) {
+    public List<AttentionItem> resolveByKey(String dedupeKey, String by, String resolution) {
         return resolveWhere(ATTENTION_ITEMS.DEDUPE_KEY.eq(dedupeKey), by, resolution);
     }
 
-    private int resolveWhere(Condition which, String by, String resolution) {
+    private List<AttentionItem> resolveWhere(Condition which, String by, String resolution) {
         return dsl.update(ATTENTION_ITEMS)
                 .set(ATTENTION_ITEMS.STATUS, AttentionItem.RESOLVED)
                 .set(ATTENTION_ITEMS.RESOLVED_BY, by)
                 .set(ATTENTION_ITEMS.RESOLUTION, resolution)
                 .set(ATTENTION_ITEMS.RESOLVED_AT, OffsetDateTime.now())
                 .where(which.and(ATTENTION_ITEMS.STATUS.ne(AttentionItem.RESOLVED)))
-                .execute();
+                .returning().fetch().map(AttentionRepository::toDomain);
     }
 
     static AttentionItem toDomain(AttentionItemsRecord r) {

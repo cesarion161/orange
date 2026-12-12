@@ -8,12 +8,20 @@ import com.ai.orange.brief.BriefLinks;
 import com.ai.orange.brief.BriefService;
 import com.ai.orange.brief.BriefText;
 import com.ai.orange.brief.MilestoneTracks;
+import com.ai.orange.chat.ChatAction;
+import com.ai.orange.chat.ChatActions;
+import com.ai.orange.chat.ChatRepository;
+import com.ai.orange.chat.ChatMessage;
+import com.ai.orange.chat.CriticalActions;
+import com.ai.orange.chat.SteeringAudit;
+import com.ai.orange.chat.TypedCommands;
 import com.ai.orange.evidence.Evidence;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.json.Json;
 import com.ai.orange.planner.Plan;
 import com.ai.orange.planner.PlanRepository;
 import com.ai.orange.planner.PlanService;
+import com.ai.orange.project.WorkConventions;
 import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectCreation;
@@ -42,10 +50,12 @@ import com.ai.orange.task.TaskEventRepository;
 import com.ai.orange.task.TaskRepository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.server.McpStatelessServerFeatures.SyncToolSpecification;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
+import io.modelcontextprotocol.spec.McpSchema.TextContent;
 import io.modelcontextprotocol.spec.McpSchema.Tool;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -56,6 +66,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.Optional;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
@@ -67,12 +80,29 @@ import org.slf4j.LoggerFactory;
  * Claude Code session, reads and writes the project space and the attention inbox, and reads
  * the focus brief; and, from the steering tab (remote-first spec §7.5), creates projects, hands
  * work to the planner, follows tasks and pauses or resumes the scheduler. Everything
- * written here is the user's own word (author {@code user}). Handlers never throw: a bad call
- * comes back as an error result that says what to correct.
+ * written here is the user's own word: author {@code user}, or {@code user:chat:<id>} when a chat
+ * run calls with its own token ({@link SteeringCaller}). From a chat, the calls on the critical list
+ * ({@link CriticalActions}) do not act: they wait as a pending action until the user confirms it
+ * ({@link ChatActions}). Handlers never throw: a bad call comes back as an error result that says
+ * what to correct.
  */
 public class SteeringTools {
 
     private static final Logger log = LoggerFactory.getLogger(SteeringTools.class);
+
+    /**
+     * Every tool {@link #specifications()} registers, and so every tool a chat run may call;
+     * {@code chat_title} answers only a chat's own run.
+     */
+    public static final List<String> NAMES = List.of("orange_projects", "orange_project", "orange_project_update",
+            "orange_add", "orange_set", "orange_accept", "orange_drop", "orange_done", "orange_attention",
+            "orange_resolve", "orange_sessions", "orange_focus", "orange_plan", "orange_status", "orange_task",
+            "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create", "chat_title");
+
+    /** The longest title {@code chat_title} sets. */
+    public static final int TITLE_MAX = 60;
+    /** Control and format characters (bidi marks, zero-width ones): never in a title. */
+    private static final java.util.regex.Pattern UNSEEN = java.util.regex.Pattern.compile("[\\p{Cc}\\p{Cf}]");
 
     private static final String PROJECT_ARG = "\"project\":{\"type\":\"string\",\"description\":\"Project name or id.\"}";
 
@@ -86,6 +116,21 @@ public class SteeringTools {
     private final BriefLinks links;
     private final Tasks tasks;
     private final McpJsonMapper jsonMapper;
+    private final ChatActions chatActions;
+    private final ChatRepository chats;
+    private final SteeringAudit audit;
+    private final CriticalActions.Lookups lookups;
+    private final Map<String, Handler> handlers = new LinkedHashMap<>();
+    private final List<SyncToolSpecification> specifications;
+
+    /** A tool's handler: who calls, and the call. */
+    @FunctionalInterface
+    private interface Handler {
+        CallToolResult apply(SteeringCaller caller, CallToolRequest req);
+    }
+
+    /** What a confirmed call did: whether it acted, and the text it answered with. */
+    public record Outcome(boolean ok, String text) {}
 
     /** What the task tools read and act on (remote-first spec §7.5). */
     public record Tasks(PlanService planService, PlanRepository plans, StatusService status, TaskRepository tasks,
@@ -96,7 +141,8 @@ public class SteeringTools {
 
     public SteeringTools(ProjectService projectService, ProjectRepository projects, SpaceService space,
                          Conventions conventions, AttentionService attention, SessionRepository sessions,
-                         BriefService briefs, BriefLinks links, Tasks tasks, McpJsonMapper jsonMapper) {
+                         BriefService briefs, BriefLinks links, Tasks tasks, McpJsonMapper jsonMapper,
+                         ChatActions chatActions, ChatRepository chats, SteeringAudit audit) {
         this.projectService = projectService;
         this.projects = projects;
         this.space = space;
@@ -107,9 +153,18 @@ public class SteeringTools {
         this.links = links;
         this.tasks = tasks;
         this.jsonMapper = jsonMapper;
+        this.chatActions = chatActions;
+        this.chats = chats;
+        this.audit = audit;
+        this.lookups = new SpaceLookups();
+        this.specifications = build();
     }
 
     public List<SyncToolSpecification> specifications() {
+        return specifications;
+    }
+
+    private List<SyncToolSpecification> build() {
         return List.of(
                 spec("orange_projects", "List every project orange knows, with its status and how many sessions "
                         + "and open attention items it has.", "{\"type\":\"object\",\"properties\":{}}", this::projects),
@@ -222,7 +277,11 @@ public class SteeringTools {
                                 + "such as ./gradlew test.\"},"
                                 + "\"summary\":{\"type\":\"string\",\"description\":\"One line on what the "
                                 + "project is.\"}},"
-                                + "\"required\":[\"name\"]}", this::projectCreate));
+                                + "\"required\":[\"name\"]}", this::projectCreate),
+                spec("chat_title", "Give this chat a short title (a few words, at most " + TITLE_MAX + " characters) "
+                        + "for what it is about. Once per chat; only a chat's reply can call it.",
+                        "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},"
+                                + "\"required\":[\"title\"]}", this::chatTitle));
     }
 
     private CallToolResult projects(CallToolRequest req) {
@@ -260,7 +319,7 @@ public class SteeringTools {
         return out;
     }
 
-    private CallToolResult projectUpdate(CallToolRequest req) {
+    private CallToolResult projectUpdate(SteeringCaller caller, CallToolRequest req) {
         String ref = string(req, "project");
         String name = string(req, "name");
         Project p;
@@ -270,10 +329,17 @@ public class SteeringTools {
         } else {
             p = projectService.update(projectOf(req).id(), name.isEmpty() ? null : name,
                     string(req, "status").isEmpty() ? null : string(req, "status"),
-                    arg(req, "summary") instanceof String s ? s : null);
+                    arg(req, "summary") instanceof String s ? s : null, caller.by());
         }
         String repo = string(req, "add_repo");
-        if (!repo.isEmpty()) {
+        if (!repo.isEmpty() && caller.isChat()) {
+            String summary = summary("orange_project_update", req);
+            if (repo.startsWith("/")) {
+                audit.addCheckout(caller, "orange_project_update", args(req), summary, p.id(), string(req, "node"), repo);
+            } else {
+                audit.addGithubRepo(caller, "orange_project_update", args(req), summary, p.id(), repo);
+            }
+        } else if (!repo.isEmpty()) {
             if (repo.startsWith("/")) projectService.addRepo(p.id(), string(req, "node"), repo);
             else projectService.addGithubRepo(p.id(), RepoKey.of(repo));
         }
@@ -283,14 +349,14 @@ public class SteeringTools {
         return ok(out);
     }
 
-    private CallToolResult add(CallToolRequest req) {
+    private CallToolResult add(SteeringCaller caller, CallToolRequest req) {
         Project p = projectOf(req);
         String supersedes = string(req, "supersedes");
-        return ok(SpaceViews.of(space.add(p.id(), string(req, "kind"), string(req, "text"), SpaceService.Author.USER,
+        return ok(SpaceViews.of(space.add(p.id(), string(req, "kind"), string(req, "text"), author(caller),
                 due(string(req, "due")), null, supersedes.isEmpty() ? null : uuid(req, "supersedes"))));
     }
 
-    private CallToolResult set(CallToolRequest req) {
+    private CallToolResult set(SteeringCaller caller, CallToolRequest req) {
         Project p = projectOf(req);
         Object raw = arg(req, "value");
         if (raw == null) return error("value is required");
@@ -299,7 +365,11 @@ public class SteeringTools {
         if (session != null && sessions.findById(session).filter(s -> p.id().equals(s.projectId())).isEmpty()) {
             return error("no such session in project " + p.name());
         }
-        return ok(SpaceViews.of(space.setConvention(p.id(), session, string(req, "key"), value, SpaceService.Author.USER)));
+        if (caller.isChat() && audited(req)) {
+            return ok(SpaceViews.of(audit.setConvention(caller, "orange_set", args(req), summary("orange_set", req),
+                    p.id(), session, string(req, "key"), value, author(caller))));
+        }
+        return ok(SpaceViews.of(space.setConvention(p.id(), session, string(req, "key"), value, author(caller))));
     }
 
     private CallToolResult attention(CallToolRequest req) {
@@ -311,9 +381,9 @@ public class SteeringTools {
         return ok(attention.list("all".equals(status) ? null : status, 100).stream().map(SpaceViews::of).toList());
     }
 
-    private CallToolResult resolve(CallToolRequest req) {
+    private CallToolResult resolve(SteeringCaller caller, CallToolRequest req) {
         String answer = string(req, "answer");
-        return attention.resolve(uuid(req, "id"), answer.isEmpty() ? null : answer, "user")
+        return attention.resolve(uuid(req, "id"), answer.isEmpty() ? null : answer, caller.by())
                 .map(item -> ok(SpaceViews.of(item)))
                 .orElseGet(() -> error("no such attention item"));
     }
@@ -467,9 +537,9 @@ public class SteeringTools {
         return ok(out);
     }
 
-    private CallToolResult cancel(CallToolRequest req) {
+    private CallToolResult cancel(SteeringCaller caller, CallToolRequest req) {
         Task t = taskOf(req);
-        Task before = tasks.cancellation().cancel(t.id()).orElse(t);
+        Task before = tasks.cancellation().cancel(t.id(), caller.by()).orElse(t);
         Task now = tasks.tasks().findById(t.id()).orElse(before);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("task", taskView(now));
@@ -478,9 +548,9 @@ public class SteeringTools {
         return ok(out);
     }
 
-    private CallToolResult pause(CallToolRequest req) {
+    private CallToolResult pause(SteeringCaller caller, CallToolRequest req) {
         String reason = string(req, "reason");
-        tasks.pause().pause(reason.isEmpty() ? "user" : "user: " + reason, null);
+        tasks.pause().pause(reason.isEmpty() ? caller.by() : caller.by() + ": " + reason, null);
         return ok(schedulerView());
     }
 
@@ -489,11 +559,11 @@ public class SteeringTools {
         return ok(schedulerView());
     }
 
-    private CallToolResult projectCreate(CallToolRequest req) {
+    private CallToolResult projectCreate(SteeringCaller caller, CallToolRequest req) {
         Object evidence = arg(req, "evidence");
         JsonNode commands = evidence == null ? null : Json.mapper().valueToTree(evidence);
         Project p = tasks.creation().create(string(req, "name"), string(req, "summary"), string(req, "repo"),
-                Boolean.TRUE.equals(arg(req, "create")), commands);
+                Boolean.TRUE.equals(arg(req, "create")), commands, author(caller));
         Map<String, Object> out = projectView(p);
         List<String> hints = new ArrayList<>();
         if (projectService.githubRepos(p.id()).isEmpty()) {
@@ -505,6 +575,22 @@ public class SteeringTools {
         }
         if (!hints.isEmpty()) out.put("hint", String.join(" ", hints));
         return ok(out);
+    }
+
+    /**
+     * A chat's title: from a chat's own run only, once per chat, at most {@link #TITLE_MAX} characters
+     * of plain text (no control, bidi or zero-width character, as {@code BriefContent} refuses them).
+     */
+    private CallToolResult chatTitle(SteeringCaller caller, CallToolRequest req) {
+        if (!caller.isChat()) return error("chat_title is only for a chat's reply");
+        String title = string(req, "title").replaceAll("\\s+", " ");
+        if (title.isEmpty()) return error("title is required");
+        if (UNSEEN.matcher(title).find()) {
+            return error("title must be plain text, with no control or invisible character");
+        }
+        if (title.length() > TITLE_MAX) return error("title must be at most " + TITLE_MAX + " characters");
+        if (!chats.setTitleOnce(caller.chatId(), title)) return error("this chat has its title already: it is set once");
+        return ok(Map.of("title", title));
     }
 
     /** A task by its id, its short id (the last 8 characters) or a longer prefix. */
@@ -571,17 +657,154 @@ public class SteeringTools {
 
     private SyncToolSpecification spec(String name, String description, String schema,
                                        Function<CallToolRequest, CallToolResult> handler) {
+        return spec(name, description, schema, (caller, req) -> handler.apply(req));
+    }
+
+    private SyncToolSpecification spec(String name, String description, String schema, Handler handler) {
+        handlers.put(name, handler);
         Tool tool = Tool.builder(name, jsonMapper, schema).description(description).build();
         return SyncToolSpecification.builder().tool(tool).callHandler((ctx, req) -> {
+            SteeringCaller caller = SteeringCaller.of(ctx);
             try {
-                return handler.apply(req);
-            } catch (IllegalArgumentException e) {
-                return error(e.getMessage());
+                if (caller.isChat()) {
+                    JsonNode args = Json.mapper().valueToTree(req.arguments());
+                    CriticalActions.Verdict verdict = CriticalActions.check(name, args, lookups);
+                    // Critical, and more than a card can show in full: no card, so nothing to tap.
+                    if (verdict.refusal() != null) return error(verdict.refusal());
+                    // The user typed this very command in the turn the run answers: it acts (and is audited).
+                    boolean typed = verdict.typable() && TypedCommands.typed(name, args, turn(caller));
+                    if (verdict.critical() && !typed) return waitForConfirmation(caller, name, req, verdict.summary());
+                }
             } catch (RuntimeException e) {
-                log.warn("steering tool {} failed", name, e);
+                // The list could not be checked: nothing acts.
+                log.warn("steering tool {}: the critical list could not be checked", name, e);
                 return error(name + " failed: " + e.getClass().getSimpleName());
             }
+            return invoke(name, handler, caller, req);
         }).build();
+    }
+
+    /** A critical call from a chat: stored as a pending action, and nothing else happens. */
+    private CallToolResult waitForConfirmation(SteeringCaller caller, String name, CallToolRequest req,
+                                               String summary) {
+        ChatAction action = chatActions.propose(caller, name, Json.mapper().valueToTree(req.arguments()), summary);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", "needs_confirmation");
+        out.put("summary", summary);
+        out.put("action_id", action.id().toString());
+        return ok(out);
+    }
+
+    private static CallToolResult invoke(String name, Handler handler, SteeringCaller caller, CallToolRequest req) {
+        try {
+            return handler.apply(caller, req);
+        } catch (IllegalArgumentException e) {
+            return error(e.getMessage());
+        } catch (RuntimeException e) {
+            log.warn("steering tool {} failed", name, e);
+            return error(name + " failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * Runs a stored call the user confirmed ({@link ChatActions#confirm}), past the critical list, as
+     * {@code caller}. Only Java reaches this: no tool and no argument does.
+     */
+    public Outcome runConfirmed(String tool, JsonNode args, SteeringCaller caller) {
+        Handler handler = handlers.get(tool);
+        if (handler == null) return new Outcome(false, "no such tool: " + tool);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> arguments = args == null || args.isNull() ? Map.of()
+                : Json.mapper().convertValue(args, Map.class);
+        CallToolResult result = invoke(tool, handler, caller, new CallToolRequest(tool, arguments));
+        StringBuilder text = new StringBuilder();
+        result.content().forEach(c -> {
+            if (c instanceof TextContent t) text.append(t.text());
+        });
+        return new Outcome(!Boolean.TRUE.equals(result.isError()), text.toString());
+    }
+
+    /** An {@code orange_set} the audit log records: base-branch and done, the keys the user may type. */
+    private static boolean audited(CallToolRequest req) {
+        String key = string(req, "key").toLowerCase(java.util.Locale.ROOT);
+        return "base-branch".equals(key) || "done".equals(key);
+    }
+
+    private static JsonNode args(CallToolRequest req) {
+        return Json.mapper().valueToTree(req.arguments() == null ? Map.of() : req.arguments());
+    }
+
+    /** The line the critical list words a call in: the audit log's summary of it. */
+    private String summary(String tool, CallToolRequest req) {
+        CriticalActions.Verdict verdict = CriticalActions.check(tool, args(req), lookups);
+        return verdict.summary() != null ? verdict.summary() : tool;
+    }
+
+    /**
+     * The user's own messages that a chat run answers (its run's {@code turn}, written by orange when the
+     * run started), and the chat's project: what {@link TypedCommands} reads. Nothing the model wrote or
+     * read is in it.
+     */
+    private TypedCommands.Turn turn(SteeringCaller caller) {
+        if (caller.runId() == null || caller.actionId() != null) return TypedCommands.Turn.NONE;
+        Set<String> ids = new HashSet<>();
+        tasks.runs().findById(caller.runId()).filter(r -> r.input() != null).ifPresent(r -> {
+            try {
+                Json.mapper().readTree(r.input().data()).path("turn").forEach(id -> ids.add(id.asText()));
+            } catch (JsonProcessingException e) {
+                // no readable turn: nothing counts as typed
+            }
+        });
+        if (ids.isEmpty()) return TypedCommands.Turn.NONE;
+        List<String> texts = chats.messages(caller.chatId()).stream()
+                .filter(m -> ChatMessage.USER.equals(m.author()) && ids.contains(m.id().toString()))
+                .map(ChatMessage::body).toList();
+        UUID projectId = chats.find(caller.chatId()).map(c -> c.projectId()).orElse(null);
+        String projectName = projectId == null ? null : projects.findById(projectId).map(Project::name).orElse(null);
+        return new TypedCommands.Turn(texts, projectId, projectName);
+    }
+
+    /** The author a caller's space items are recorded as: the user, or the user through a chat. */
+    private static SpaceService.Author author(SteeringCaller caller) {
+        return caller.isChat() ? new SpaceService.Author(SpaceItem.USER, "chat:" + caller.chatId())
+                : SpaceService.Author.USER;
+    }
+
+    /** What the critical list reads: the space's evidence conventions and the plans that ask. */
+    private final class SpaceLookups implements CriticalActions.Lookups {
+        @Override
+        public Optional<JsonNode> evidenceConvention(UUID id) {
+            return space.find(id).filter(i -> SpaceItem.CONVENTION.equals(i.kind())
+                    && WorkConventions.EVIDENCE.equals(i.key())).map(SteeringTools::conventionValue);
+        }
+
+        @Override
+        public Optional<CriticalActions.Convention> activeConvention(UUID id) {
+            return space.find(id).filter(i -> SpaceItem.CONVENTION.equals(i.kind())
+                            && SpaceItem.ACTIVE.equals(i.status()))
+                    .map(i -> new CriticalActions.Convention(i.key(), conventionValue(i)));
+        }
+
+        @Override
+        public boolean isProjectProposal(UUID attentionId) {
+            return attention.find(attentionId).filter(i -> AttentionItem.PROJECT_PROPOSED.equals(i.kind())
+                    && !AttentionItem.RESOLVED.equals(i.status())).isPresent();
+        }
+
+        @Override
+        public Optional<List<String>> planApprovalEvidence(UUID attentionId) {
+            return tasks.planService().approvalEvidence(attentionId);
+        }
+    }
+
+    /** A convention's value, or a missing node when its body cannot be read (the card says so). */
+    private static JsonNode conventionValue(SpaceItem item) {
+        try {
+            return item.body() == null ? MissingNode.getInstance()
+                    : Json.mapper().readTree(item.body().data()).path("value");
+        } catch (JsonProcessingException e) {
+            return MissingNode.getInstance();
+        }
     }
 
     private static String taskIdSchema(String more) {
