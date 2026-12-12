@@ -161,4 +161,17 @@ class TypedCommandsTest {
         assertThat(typed("orange_set", "{\"project\":\"web\",\"key\":\"base-branch\",\"value\":\"develop\",\"summary\":\"x\"}",
                 "set the base branch to develop")).as("an extra argument").isFalse();
     }
+
+    @Test
+    void anOrdinarySentenceIsNotARepoCommand() {
+        String tests = "{\"project\":\"web\",\"add_repo\":\"tests\"}";
+        assertThat(typed("orange_project_update", tests, "add tests")).as("no noun, not repo-shaped").isFalse();
+        assertThat(typed("orange_project_update", "{\"project\":\"shop\",\"add_repo\":\"docs\"}",
+                "move docs to shop")).isFalse();
+        assertThat(typed("orange_project_update", tests, "add the repo tests")).as("the noun says so").isTrue();
+        assertThat(typed("orange_project_update", "{\"project\":\"web\",\"add_repo\":\"me/site\"}",
+                "add me/site")).as("owner/name").isTrue();
+        assertThat(typed("orange_project_update", "{\"project\":\"web\",\"add_repo\":\"/home/me/site\"}",
+                "attach /home/me/site")).as("an absolute path").isTrue();
+    }
 }

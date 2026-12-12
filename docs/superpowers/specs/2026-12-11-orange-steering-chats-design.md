@@ -169,7 +169,7 @@ The chat model acts on what the user writes, with every steering tool. When the 
 
 ### 7.4 The critical list
 These need a confirmation tap even from a chat. A plain tap is the user's choice: they considered and declined both acting at once and a second-model intent check like Claude Duet's.
-1. **Creating a repo or a project** (`orange_project_create`), and **archiving a project** (`orange_project_update` to `archived`).
+1. **Creating a repo or a project** (`orange_project_create`), and **archiving a project** (`orange_project_update` to `archived`, or `orange_resolve` with `ignore`, `no` or `archive` on a proposed project).
 2. **Putting evidence commands in force.** They run the project's code, and the text that suggests them can come from tool output:
    - `orange_accept` on a proposed `evidence` convention;
    - `orange_resolve approve` on a `plan_approval` item that carries proposed commands;
@@ -179,9 +179,10 @@ These need a confirmation tap even from a chat. A plain tap is the user's choice
 3. **Loosening a guard:**
    - dropping a project's `evidence` convention;
    - setting `review` to `never`;
-   - changing `remote-push` or `integration` on a project.
+   - changing `remote-push` or `integration` on a project;
+   - dropping (`orange_drop`) or marking done (`orange_done`) any of these settings in force (`evidence`, `remote-push`, `integration`, `base-branch`, `done`, `review`): the scope falls back to the default, which is the same change as setting it (PR #45 review). Such a drop is never typable and is not in the audit log.
 4. **The project's setup, unless the user typed it** (user's decision on PR #45): `orange_set base-branch`, `orange_set done` and `orange_project_update add_repo`.
-   - **Typed by the user: no tap.** One of the user's own messages in the turn the run answers (the user messages after the last reply; the run's `input.turn`, written by orange) is, as a whole, that one command in a small fixed grammar (`set the base branch [of P] [for session S] to X`, `use X as the base branch`, `set done to evidence, integrated`, `attach [repo] owner/name|URL|/path [on node N] [to P]`; a leading "please" and a closing full stop allowed), and the call equals it exactly: the same value (the same set of words for done), repo, node and session, and the project it names, or the chat's own when it names none. A negation, a question, extra words or a pasted text around it is no command. `TypedCommands` decides it, from those stored messages only: nothing the model wrote or read (a repo's file, an issue, a tool result, orange's own lines, an earlier turn) counts.
+   - **Typed by the user: no tap.** One of the user's own messages in the turn the run answers (the user messages after the last reply; the run's `input.turn`, written by orange) is, as a whole, that one command in a small fixed grammar (`set the base branch [of P] [for session S] to X`, `use X as the base branch`, `set done to evidence, integrated`, `attach [repo] owner/name|URL|/path [on node N] [to P]`; without the word repo, repository or checkout the value has to look like a repo; a leading "please" and a closing full stop allowed), and the call equals it exactly: the same value (the same set of words for done), repo, node and session, and the project it names, or the chat's own when it names none. A negation, a question, extra words or a pasted text around it is no command. `TypedCommands` decides it, from those stored messages only: nothing the model wrote or read (a repo's file, an issue, a tool result, orange's own lines, an earlier turn) counts.
    - **Otherwise**, started by the agent on its own or suggested by text it read: a Confirm card, as for the rest of the list.
    - **Either way, the audit log** (`steering_audit`, `SteeringAudit`): one row per call that acted or failed, with how it came to act (`typed`, `confirmed`), who, the summary and what undoing it needs. The chat shows it as a card with **Undo**. Undo acts once and only while nothing changed since: a convention gets back the value it had (or is dropped when it had none), a repo or checkout goes back to the project it came from (or is detached when it was new; refused once tasks were placed on it). Undo is a web-app path, never a tool.
 
@@ -195,6 +196,7 @@ These need a confirmation tap even from a chat. A plain tap is the user's choice
 - Confirm runs the stored call as the user. The result goes into the thread as an `orange` message, and nothing calls the model again.
 - The same call from the API token (the terminal tab) acts as today: Claude Code's own permission prompt is that client's confirmation.
 - Pending actions expire after 24 h.
+- **The card shows all of it** (PR #45 review). Every value is quoted, and every character that would not show as itself (control and format characters such as bidi overrides and zero-width ones, line and paragraph separators) is written as its `\u` escape. A critical call whose card would need a value over 300 characters or a list over 20 commands is refused from a chat, with no card, as plans refuse such evidence: Confirm puts the whole value in force, so a card never shows only part of it.
 
 ## 8. The web app
 

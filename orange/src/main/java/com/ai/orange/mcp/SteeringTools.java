@@ -669,6 +669,8 @@ public class SteeringTools {
                 if (caller.isChat()) {
                     JsonNode args = Json.mapper().valueToTree(req.arguments());
                     CriticalActions.Verdict verdict = CriticalActions.check(name, args, lookups);
+                    // Critical, and more than a card can show in full: no card, so nothing to tap.
+                    if (verdict.refusal() != null) return error(verdict.refusal());
                     // The user typed this very command in the turn the run answers: it acts (and is audited).
                     boolean typed = verdict.typable() && TypedCommands.typed(name, args, turn(caller));
                     if (verdict.critical() && !typed) return waitForConfirmation(caller, name, req, verdict.summary());
@@ -777,9 +779,16 @@ public class SteeringTools {
         }
 
         @Override
-        public boolean isActiveEvidence(UUID id) {
+        public Optional<CriticalActions.Convention> activeConvention(UUID id) {
             return space.find(id).filter(i -> SpaceItem.CONVENTION.equals(i.kind())
-                    && WorkConventions.EVIDENCE.equals(i.key()) && SpaceItem.ACTIVE.equals(i.status())).isPresent();
+                            && SpaceItem.ACTIVE.equals(i.status()))
+                    .map(i -> new CriticalActions.Convention(i.key(), conventionValue(i)));
+        }
+
+        @Override
+        public boolean isProjectProposal(UUID attentionId) {
+            return attention.find(attentionId).filter(i -> AttentionItem.PROJECT_PROPOSED.equals(i.kind())
+                    && !AttentionItem.RESOLVED.equals(i.status())).isPresent();
         }
 
         @Override

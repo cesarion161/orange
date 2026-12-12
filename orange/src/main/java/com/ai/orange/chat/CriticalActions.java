@@ -19,9 +19,11 @@ import java.util.UUID;
  * that would act. Later pieces add their own entries here.
  *
  * <p>A summary is plain text, shown literally on the Confirm card: every value from the call or from the
- * space is quoted as a JSON string (so quotes, line breaks and control characters show), commands one
- * per line. It is bounded: a value is cut at {@link #MAX_VALUE} characters and a list at
- * {@link #MAX_COMMANDS} commands, each cut saying how much it left out.
+ * space is quoted as a JSON string, and every character that would not show as itself (control and format
+ * characters such as bidi overrides and zero-width ones, line and paragraph separators) is written as its
+ * escape, commands one per line. The card shows all of what a tap would do, never a part: a call whose
+ * summary would need a value over {@link #MAX_VALUE} characters or a list over {@link #MAX_COMMANDS}
+ * commands is refused from a chat ({@link Verdict#refusal()}), as plans refuse such evidence.
  */
 public final class CriticalActions {
 
@@ -30,15 +32,20 @@ public final class CriticalActions {
      * user typing the same command in the chat stands for the tap ({@link TypedCommands}); such a call is
      * also written to the audit log ({@link SteeringAudit}).
      */
-    public record Verdict(boolean critical, String summary, boolean typable) {
-        static final Verdict NONE = new Verdict(false, null, false);
+    public record Verdict(boolean critical, String summary, boolean typable, String refusal) {
+        static final Verdict NONE = new Verdict(false, null, false, null);
 
         static Verdict of(String summary) {
-            return new Verdict(true, summary, false);
+            return new Verdict(true, summary, false, null);
         }
 
         static Verdict typable(String summary) {
-            return new Verdict(true, summary, true);
+            return new Verdict(true, summary, true, null);
+        }
+
+        /** Critical, and too long to show in full on a card: from a chat it is refused, with this reason. */
+        static Verdict refused(String reason) {
+            return new Verdict(true, null, false, reason);
         }
     }
 
@@ -50,8 +57,11 @@ public final class CriticalActions {
          */
         Optional<JsonNode> evidenceConvention(UUID spaceItemId);
 
-        /** The space item is the {@code evidence} convention in force (status {@code active}). */
-        boolean isActiveEvidence(UUID spaceItemId);
+        /** When the space item is a convention in force (status {@code active}): its key and value. */
+        Optional<Convention> activeConvention(UUID spaceItemId);
+
+        /** The attention item is a {@code project_proposed} item that is still open. */
+        boolean isProjectProposal(UUID attentionId);
 
         /**
          * When the attention item is a {@code plan_approval} whose plan carries proposed evidence commands:
@@ -61,25 +71,45 @@ public final class CriticalActions {
         Optional<List<String>> planApprovalEvidence(UUID attentionId);
     }
 
+    /** A convention in force: its key and its value (a missing node when it cannot be read). */
+    public record Convention(String key, JsonNode value) {}
+
     static final String EVIDENCE = "evidence";
+    /** The conventions that guard what reaches the user's repos: setting or dropping one waits for a tap. */
+    static final java.util.Set<String> GUARDS =
+            java.util.Set.of(EVIDENCE, "remote-push", "integration", "base-branch", "done", "review");
     /** The most characters of one value a summary shows. */
     static final int MAX_VALUE = 300;
     /** The most commands of one list a summary shows. */
     static final int MAX_COMMANDS = 20;
+    /** The answers that archive a proposed project ({@code AttentionService.resolve}). */
+    private static final java.util.Set<String> ARCHIVING = java.util.Set.of("ignore", "no", "archive");
 
     private CriticalActions() {}
 
     public static Verdict check(String tool, JsonNode args, Lookups lookups) {
         if (tool == null) return Verdict.NONE;
-        return switch (tool) {
-            case "orange_project_create" -> projectCreate(args);
-            case "orange_project_update" -> projectUpdate(args);
-            case "orange_accept" -> evidenceProposal(args, lookups);
-            case "orange_drop", "orange_done" -> activeEvidence(tool, args, lookups);
-            case "orange_set" -> set(args);
-            case "orange_resolve" -> resolve(args, lookups);
-            default -> Verdict.NONE;
-        };
+        try {
+            return switch (tool) {
+                case "orange_project_create" -> projectCreate(args);
+                case "orange_project_update" -> projectUpdate(args);
+                case "orange_accept" -> evidenceProposal(args, lookups);
+                case "orange_drop", "orange_done" -> activeGuard(tool, args, lookups);
+                case "orange_set" -> set(args);
+                case "orange_resolve" -> resolve(args, lookups);
+                default -> Verdict.NONE;
+            };
+        } catch (TooLong e) {
+            return Verdict.refused(tool + " from a chat needs a Confirm card, and this call's " + e.getMessage()
+                    + " to show on one in full; make it shorter, or make it outside the chat with the API token");
+        }
+    }
+
+    /** A value or a list a card cannot show in full. */
+    private static final class TooLong extends RuntimeException {
+        TooLong(String what) {
+            super(what, null, false, false);
+        }
     }
 
     private static Verdict projectCreate(JsonNode args) {
@@ -123,12 +153,36 @@ public final class CriticalActions {
                 + commands(value.get()));
     }
 
-    private static Verdict activeEvidence(String tool, JsonNode args, Lookups lookups) {
+    /**
+     * Dropping (or marking done) a guard convention in force: its scope falls back to the default, which
+     * for {@code remote-push} and {@code integration} pushes and merges again, so it is the same change as
+     * setting it.
+     */
+    private static Verdict activeGuard(String tool, JsonNode args, Lookups lookups) {
         UUID id = uuid(args, "id");
-        if (id == null || !lookups.isActiveEvidence(id)) return Verdict.NONE;
+        if (id == null) return Verdict.NONE;
+        Optional<Convention> c = lookups.activeConvention(id);
+        if (c.isEmpty()) return Verdict.NONE;
+        String key = c.get().key() == null ? "" : c.get().key().strip().toLowerCase(Locale.ROOT);
+        if (!GUARDS.contains(key)) return Verdict.NONE;
         String verb = "orange_done".equals(tool) ? "mark done" : "drop";
-        return Verdict.of(verb + " the evidence commands in force (" + id + "): work would no longer be checked "
-                + "before it is integrated. They are:" + commands(lookups.evidenceConvention(id).orElse(null)));
+        if (EVIDENCE.equals(key)) {
+            String shown;
+            try {
+                shown = " They are:" + commands(c.get().value());
+            } catch (TooLong e) {
+                // A drop puts nothing in force, so a list too long to show is named by its size instead.
+                shown = c.get().value().isArray()
+                        ? " There are " + c.get().value().size() + " of them, too long to show here."
+                        : " Their value is too long to show here.";
+            }
+            return Verdict.of(verb + " the evidence commands in force (" + id + "): work would no longer be checked "
+                    + "before it is integrated." + shown);
+        }
+        JsonNode value = c.get().value();
+        return Verdict.of(verb + " the " + key + " setting in force (" + id + "), now "
+                + (value == null || value.isMissingNode() ? "(it could not be read)" : bounded(value))
+                + ": it falls back to the default");
     }
 
     private static Verdict set(JsonNode args) {
@@ -149,9 +203,13 @@ public final class CriticalActions {
     }
 
     private static Verdict resolve(JsonNode args, Lookups lookups) {
-        if (!PlanService.approves(text(args, "answer"))) return Verdict.NONE;
         UUID id = uuid(args, "id");
         if (id == null) return Verdict.NONE;
+        String answer = text(args, "answer").toLowerCase(Locale.ROOT);
+        if (ARCHIVING.contains(answer) && lookups.isProjectProposal(id)) {
+            return Verdict.of("ignore the proposed project of item " + id + ": it is archived and its sessions go quiet");
+        }
+        if (!PlanService.approves(text(args, "answer"))) return Verdict.NONE;
         Optional<List<String>> proposed = lookups.planApprovalEvidence(id);
         if (proposed.isEmpty()) return Verdict.NONE;
         String what = proposed.get().isEmpty() ? " (its plan could not be read)"
@@ -169,27 +227,39 @@ public final class CriticalActions {
         if (value.isNull()) return "\n  (none)";
         if (!value.isArray()) return "\n  " + bounded(value);
         if (value.isEmpty()) return "\n  (none)";
+        if (value.size() > MAX_COMMANDS) throw new TooLong("list has more than " + MAX_COMMANDS + " commands");
         StringBuilder s = new StringBuilder();
-        int shown = 0;
-        for (JsonNode c : value) {
-            if (shown == MAX_COMMANDS) {
-                s.append("\n  … and ").append(value.size() - MAX_COMMANDS).append(" more");
-                break;
-            }
-            s.append("\n  ").append(c.isTextual() ? quote(c.asText()) : bounded(c));
-            shown++;
-        }
+        for (JsonNode c : value) s.append("\n  ").append(c.isTextual() ? quote(c.asText()) : bounded(c));
         return s.toString();
     }
 
-    /** A JSON value on one line, cut at {@link #MAX_VALUE} characters. */
+    /** A JSON value on one line, every character showing ({@link #visible}); too long refuses the call. */
     private static String bounded(JsonNode value) {
-        return cut(value.toString());
+        return fits(visible(value.toString()));
     }
 
-    private static String cut(String s) {
-        if (s.length() <= MAX_VALUE) return s;
-        return s.substring(0, MAX_VALUE) + "… (" + (s.length() - MAX_VALUE) + " more characters)";
+    private static String fits(String s) {
+        if (s.length() > MAX_VALUE) throw new TooLong("value is over " + MAX_VALUE + " characters");
+        return s;
+    }
+
+    /**
+     * JSON as the card shows it: each character that would not show as itself (any control or format
+     * character, including the C1 controls JSON leaves raw, bidi overrides and isolates, zero-width ones;
+     * line and paragraph separators; a lone surrogate) is written as its {@code \\u} escape instead.
+     */
+    static String visible(String json) {
+        StringBuilder out = new StringBuilder(json.length());
+        json.codePoints().forEach(cp -> {
+            int type = Character.getType(cp);
+            boolean hidden = type == Character.CONTROL || type == Character.FORMAT || type == Character.SURROGATE
+                    || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR
+                    || type == Character.UNASSIGNED || type == Character.PRIVATE_USE;
+            if (!hidden) out.appendCodePoint(cp);
+            else if (cp <= 0xFFFF) out.append(String.format("\\u%04x", cp));
+            else out.append(String.format("\\u{%x}", cp));
+        });
+        return out.toString();
     }
 
     /** A string argument as the handlers read it: stripped, and "" when absent or not a string. */
@@ -206,8 +276,8 @@ public final class CriticalActions {
         }
     }
 
-    /** A value as a JSON string, so quotes, line breaks and control characters show; cut when long. */
+    /** A value as a JSON string, so quotes, line breaks and hidden characters show; too long refuses the call. */
     private static String quote(String s) {
-        return cut(Json.mapper().valueToTree(s).toString());
+        return fits(visible(Json.mapper().valueToTree(s).toString()));
     }
 }

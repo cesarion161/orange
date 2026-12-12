@@ -257,12 +257,41 @@ class SteeringAuditIT {
     void aFailedCallIsAuditedToo() throws Exception {
         ObjectNode args = Json.mapper().createObjectNode().put("project", tag).put("add_repo", "me/a/b");
 
-        JsonNode answer = call(reply("attach me/a/b"), "orange_project_update", args);
+        JsonNode answer = call(reply("attach repo me/a/b"), "orange_project_update", args);
 
         assertThat(McpTestClient.failed(answer)).isTrue();
         AuditEntry entry = single();
         assertThat(entry.status()).isEqualTo(AuditEntry.FAILED);
         assertThat(entry.undoable()).isFalse();
+    }
+
+    // ── the review's guards ──
+
+    @Test
+    void droppingAGuardSettingInForceWaitsForConfirm() throws Exception {
+        SpaceItem push = spaceService.setConvention(project.id(), null, "remote-push", Json.mapper().readTree("false"),
+                SpaceService.Author.USER);
+
+        for (String tool : List.of("orange_drop", "orange_done")) {
+            JsonNode answer = call(reply("what's new"), tool,
+                    Json.mapper().createObjectNode().put("id", push.id().toString()));
+            assertThat(answer.path("status").asText()).as(tool + " " + answer).isEqualTo("needs_confirmation");
+            assertThat(answer.path("summary").asText()).contains("remote-push").contains("falls back to the default");
+        }
+        assertThat(value("remote-push")).as("still in force").contains("false");
+    }
+
+    @Test
+    void aCallTooLongForACardIsRefusedWithNoCard() throws Exception {
+        String many = Json.mapper().valueToTree(java.util.stream.IntStream.range(0, 21).mapToObj(i -> "c" + i).toList())
+                .toString();
+
+        JsonNode answer = call(reply("what's new"), "orange_set", setArgs("evidence", many));
+
+        assertThat(McpTestClient.failed(answer)).as(answer.toString()).isTrue();
+        assertThat(answer.toString()).contains("Confirm card");
+        assertThat(dsl.fetchCount(CHAT_ACTIONS, CHAT_ACTIONS.CHAT_ID.eq(chat.id()))).as("no card").isZero();
+        assertThat(value("evidence")).isEmpty();
     }
 
     // ── helpers ──

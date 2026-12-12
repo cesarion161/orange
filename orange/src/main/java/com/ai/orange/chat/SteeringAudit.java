@@ -79,8 +79,11 @@ public class SteeringAudit {
     public SpaceItem setConvention(SteeringCaller caller, String tool, JsonNode args, String summary, UUID projectId,
                                    UUID sessionId, String key, JsonNode value, SpaceService.Author author) {
         return record(caller, tool, args, summary, () -> {
-            Optional<SpaceItem> before = spaceItems.activeConvention(projectId, sessionId, key.strip());
             SpaceItem set = space.setConvention(projectId, sessionId, key, value, author);
+            // The value before is the item this one superseded, read under the project lock setConvention took:
+            // a concurrent set cannot slip in between.
+            Optional<SpaceItem> before = set.supersedesId() == null ? Optional.empty()
+                    : spaceItems.findById(set.supersedesId());
             JsonNode previous = before.map(SteeringAudit::conventionValue).orElse(NullNode.getInstance());
             if (previous.isMissingNode()) {
                 // The value before cannot be read, so it cannot be put back: no undo rather than a wrong one.

@@ -65,6 +65,13 @@ public final class TypedCommands {
                     + "(?:\\s+on\\s+node\\s+" + WORD + ")?"
                     + "(?:\\s+(?:to|into|in)\\s+(?:(this)\\s+project|(?:the\\s+)?(?:project\\s+)?" + WORD + "))?",
             Pattern.CASE_INSENSITIVE);
+    /** The command says it is a repo: {@code add the repo …}, {@code attach checkout …}. */
+    private static final Pattern NAMES_REPO = Pattern.compile(
+            "(?:add|attach|link|connect|move)\\s+(?:the\\s+)?(?:repo|repository|checkout)\\s", Pattern.CASE_INSENSITIVE);
+    /** What a repo looks like without the noun: {@code owner/name}, a GitHub URL, or an absolute path. */
+    private static final Pattern REPO_SHAPE = Pattern.compile(
+            "[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+|https?://(?:www\\.)?github\\.com/\\S+|/\\S+",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern PLEASE = Pattern.compile("^(?:please[,\\s]+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern GITHUB_URL =
             Pattern.compile("^https?://(?:www\\.)?github\\.com/([^/\\s]+/[^/\\s]+?)(?:\\.git)?/?$", Pattern.CASE_INSENSITIVE);
@@ -106,6 +113,10 @@ public final class TypedCommands {
             return Optional.of(new Command("orange_set", "done", words, unwrap(m.group(1)), unwrap(m.group(2)), null));
         }
         if ((m = ADD_REPO.matcher(s)).matches()) {
+            // "add tests", "move docs to x": without the noun, only a value shaped as a repo is a repo.
+            if (!NAMES_REPO.matcher(s).lookingAt() && !REPO_SHAPE.matcher(unwrap(m.group(1))).matches()) {
+                return Optional.empty();
+            }
             String project = m.group(3) != null ? null : unwrap(m.group(4));
             return Optional.of(new Command("orange_project_update", null, repo(unwrap(m.group(1))), project, null,
                     unwrap(m.group(2))));
