@@ -61,3 +61,11 @@ Claude Code's environment, e.g. the `env` block of `~/.claude/settings.json`. Th
 the ntfy app to the attention topic at the `ntfy-url` the deploy prints, logged in as `phone`. The
 steering tab is a Claude Code session started with `ORANGE_STEERING=1` or in `~/.orange/steering`
 (the alias in `plugin/README.md`).
+
+## The chat app
+
+The steering chats app is at `https://<vps>.<tailnet>.ts.net/app/` (the same name `tailscale serve`
+gives orange). Open it on the laptop or the phone (on iOS, Share, Add to Home Screen) and paste the
+`ORANGE_API_TOKEN` from `/etc/orange/orange.env` once per browser: orange then sets a cookie that
+lasts 30 days and is renewed whenever the app is used. Nothing else is deployed for it: the app is
+built into the jar. With `ORANGE_PUBLIC_URL` set, ntfy pushes open the chat they are about.
