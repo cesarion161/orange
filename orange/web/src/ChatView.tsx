@@ -1,6 +1,7 @@
 import { type FormEvent, type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { type Action, ApiError, type ChatRow, type Message as M, type Thread, api } from './api';
+import { type Action, ApiError, type AuditEntry, type ChatRow, type Message as M, type Thread, api } from './api';
 import { ActionCard } from './ActionCard';
+import { AuditCard } from './AuditCard';
 import { Message } from './Message';
 import { linkProps, navigate } from './router';
 
@@ -10,21 +11,26 @@ export const QUICK_ANSWERS: Record<string, string[]> = {
   project_proposed: ['confirm', 'ignore'],
 };
 
-type Entry = { kind: 'message'; m: M } | { kind: 'action'; a: Action };
+type Card = { kind: 'action'; a: Action } | { kind: 'audit'; e: AuditEntry };
+type Entry = { kind: 'message'; m: M } | Card;
 
-/** Messages in the order orange gives them; each action card after the messages written before it. */
-export function timeline(messages: M[], actions: Action[]): Entry[] {
+/** Messages in the order orange gives them; each card (an action, an audit entry) after the messages written before it. */
+export function timeline(messages: M[], actions: Action[], audit: AuditEntry[] = []): Entry[] {
   const at = (s: string) => {
     const t = Date.parse(s);
     return Number.isNaN(t) ? Infinity : t;
   };
-  const left = [...actions].sort((a, b) => at(a.created_at) - at(b.created_at));
+  const created = (c: Card) => (c.kind === 'action' ? c.a.created_at : c.e.created_at);
+  const left: Card[] = [
+    ...actions.map((a): Card => ({ kind: 'action', a })),
+    ...audit.map((e): Card => ({ kind: 'audit', e })),
+  ].sort((x, y) => at(created(x)) - at(created(y)));
   const out: Entry[] = [];
   for (const m of messages) {
-    while (left.length && at(left[0].created_at) < at(m.created_at)) out.push({ kind: 'action', a: left.shift()! });
+    while (left.length && at(created(left[0])) < at(m.created_at)) out.push(left.shift()!);
     out.push({ kind: 'message', m });
   }
-  for (const a of left) out.push({ kind: 'action', a });
+  out.push(...left);
   return out;
 }
 
@@ -59,10 +65,11 @@ export function ChatView({ id, thread, row, reload, add }: Props) {
 
   const messages = shown?.messages ?? [];
   const actions = shown?.actions ?? [];
+  const audit = shown?.audit ?? [];
   const lastBody = messages.length ? messages[messages.length - 1].body.length : 0;
   useLayoutEffect(() => {
     bottom.current?.scrollIntoView?.({ block: 'end' });
-  }, [messages.length, actions.length, lastBody]);
+  }, [messages.length, actions.length, audit.length, lastBody]);
 
   const streaming = messages.some((m) => m.status === 'streaming');
   const kind = shown?.chat.item_kind ?? null;
@@ -152,8 +159,10 @@ export function ChatView({ id, thread, row, reload, add }: Props) {
 
       <div className="thread">
         {isNew && <p className="empty">Ask orange anything: what is running, where to focus, or build something in a project.</p>}
-        {timeline(messages, actions).map((e) =>
-          e.kind === 'message' ? <Message key={e.m.id} message={e.m} /> : <ActionCard key={e.a.id} action={e.a} />)}
+        {timeline(messages, actions, audit).map((e) =>
+          e.kind === 'message' ? <Message key={e.m.id} message={e.m} />
+            : e.kind === 'action' ? <ActionCard key={e.a.id} action={e.a} />
+              : <AuditCard key={e.e.id} entry={e.e} />)}
         <div ref={bottom} />
       </div>
 

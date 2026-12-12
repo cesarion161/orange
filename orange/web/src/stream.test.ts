@@ -105,4 +105,17 @@ describe('reduce', () => {
 
     expect(s.thread!.actions).toEqual([{ ...a, status: 'confirmed' }]);
   });
+
+  it('an audit entry is added once, updated when undone, and only to its own chat', () => {
+    let s = reduce(initial, { type: 'thread', thread: thread() });
+    const e = {
+      id: 'e1', chat_id: CHAT, tool: 'orange_set', summary: 'set base-branch', provenance: 'typed' as const,
+      status: 'done' as const, result: null, undoable: true, undo_result: null, created_at: 'x',
+    };
+    s = reduce(s, { type: 'audit', entry: e });
+    s = reduce(s, { type: 'audit', entry: { ...e, status: 'undone', undoable: false } });
+    s = reduce(s, { type: 'audit', entry: { ...e, id: 'e2', chat_id: 'another' } });
+
+    expect(s.thread!.audit).toEqual([{ ...e, status: 'undone', undoable: false }]);
+  });
 });

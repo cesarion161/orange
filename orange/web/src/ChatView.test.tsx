@@ -55,8 +55,22 @@ describe('ChatView', () => {
     const a = { id: 'a1', chat_id: 'c1', tool: 'orange_set', summary: 's', status: 'pending', result: null, created_at: '2026-12-11T10:00:01.5Z' };
 
     const order = timeline([m('m1', '2026-12-11T10:00:01Z'), m('m2', '2026-12-11T10:00:02Z')], [a])
-      .map((e) => (e.kind === 'message' ? e.m.id : e.a.id));
+      .map((e) => (e.kind === 'message' ? e.m.id : e.kind === 'action' ? e.a.id : e.e.id));
 
     expect(order).toEqual(['m1', 'a1', 'm2']);
+  });
+
+  it('audit cards take their place among messages and actions', () => {
+    const m = (id: string, at: string): Message => ({ id, chat_id: 'c1', author: 'user', body: id, status: 'complete', created_at: at });
+    const a = { id: 'a1', chat_id: 'c1', tool: 'orange_set', summary: 's', status: 'pending', result: null, created_at: '2026-12-11T10:00:03Z' };
+    const e = {
+      id: 'e1', chat_id: 'c1', tool: 'orange_set', summary: 's', provenance: 'typed' as const, status: 'done' as const,
+      result: null, undoable: true, undo_result: null, created_at: '2026-12-11T10:00:01.5Z',
+    };
+
+    const order = timeline([m('m1', '2026-12-11T10:00:01Z'), m('m2', '2026-12-11T10:00:02Z')], [a], [e])
+      .map((x) => (x.kind === 'message' ? x.m.id : x.kind === 'action' ? x.a.id : x.e.id));
+
+    expect(order).toEqual(['m1', 'e1', 'm2', 'a1']);
   });
 });

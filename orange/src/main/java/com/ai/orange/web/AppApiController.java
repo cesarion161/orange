@@ -2,6 +2,8 @@ package com.ai.orange.web;
 
 import com.ai.orange.chat.Chat;
 import com.ai.orange.chat.ChatActions;
+import com.ai.orange.chat.SteeringAudit;
+import com.ai.orange.chat.SteeringAuditRepository;
 import com.ai.orange.chat.ChatEvents;
 import com.ai.orange.chat.ChatRepository;
 import com.ai.orange.chat.ChatService;
@@ -41,6 +43,8 @@ public class AppApiController {
     static final int LIST_MAX = 200;
     /** The longest message the app may send. */
     static final int MESSAGE_MAX = 100_000;
+    /** The most audit log entries one list returns. */
+    static final int AUDIT_MAX = 200;
 
     private final WebSessions sessions;
     private final ApiToken apiToken;
@@ -48,9 +52,14 @@ public class AppApiController {
     private final ChatService service;
     private final ChatActions actions;
     private final ChatEvents events;
+    private final SteeringAudit audit;
+    private final SteeringAuditRepository auditLog;
 
     public AppApiController(WebSessions sessions, ApiToken apiToken, ChatRepository chats, ChatService service,
-                            ChatActions actions, ChatEvents events) {
+                            ChatActions actions, ChatEvents events, SteeringAudit audit,
+                            SteeringAuditRepository auditLog) {
+        this.audit = audit;
+        this.auditLog = auditLog;
         this.sessions = sessions;
         this.apiToken = apiToken;
         this.chats = chats;
@@ -120,6 +129,7 @@ public class AppApiController {
         m.put("chat", view);
         m.put("messages", chats.messages(id).stream().map(AppViews::message).toList());
         m.put("actions", chats.actions(id).stream().map(AppViews::action).toList());
+        m.put("audit", auditLog.ofChat(id).stream().map(AppViews::audit).toList());
         m.put("replying", service.replying(id));
         return ResponseEntity.ok(m);
     }
@@ -178,6 +188,21 @@ public class AppApiController {
                     .body(Map.of("message", "this action is no longer waiting for a confirmation"));
         }
         return ResponseEntity.ok(Map.of("message", "declined"));
+    }
+
+    /** The audit log of what chats changed in projects' setup, newest first. */
+    @GetMapping("/audit")
+    public List<Map<String, Object>> auditLog() {
+        return auditLog.recent(AUDIT_MAX).stream().map(AppViews::audit).toList();
+    }
+
+    /** Undoes an audit log entry: 200 with the line it put in the thread, 409 when it cannot (and why). */
+    @PostMapping("/audit/{id}/undo")
+    public ResponseEntity<Map<String, Object>> undo(@PathVariable UUID id) {
+        if (auditLog.find(id).isEmpty()) return ResponseEntity.notFound().build();
+        SteeringAudit.Undo result = audit.undo(id, "user:web");
+        if (!result.done()) return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("message", result.message()));
+        return ResponseEntity.ok(Map.of("message", result.message()));
     }
 
     private static String text(Map<String, Object> body) {

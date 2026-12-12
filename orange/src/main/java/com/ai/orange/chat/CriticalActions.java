@@ -25,12 +25,20 @@ import java.util.UUID;
  */
 public final class CriticalActions {
 
-    /** Whether a call is critical, and what it would do in a line for the Confirm card. */
-    public record Verdict(boolean critical, String summary) {
-        static final Verdict NONE = new Verdict(false, null);
+    /**
+     * Whether a call is critical, and what it would do in a line for the Confirm card. {@code typable}: the
+     * user typing the same command in the chat stands for the tap ({@link TypedCommands}); such a call is
+     * also written to the audit log ({@link SteeringAudit}).
+     */
+    public record Verdict(boolean critical, String summary, boolean typable) {
+        static final Verdict NONE = new Verdict(false, null, false);
 
         static Verdict of(String summary) {
-            return new Verdict(true, summary);
+            return new Verdict(true, summary, false);
+        }
+
+        static Verdict typable(String summary) {
+            return new Verdict(true, summary, true);
         }
     }
 
@@ -93,6 +101,16 @@ public final class CriticalActions {
         if ("archived".equals(text(args, "status").toLowerCase(Locale.ROOT))) {
             return Verdict.of("archive project " + quote(project) + " (its sessions go quiet)");
         }
+        String repo = text(args, "add_repo");
+        if (!repo.isEmpty()) {
+            String node = text(args, "node");
+            boolean other = !text(args, "name").isEmpty() || !text(args, "status").isEmpty()
+                    || (args.get("summary") != null && args.get("summary").isTextual());
+            return Verdict.typable("attach the repo " + quote(repo)
+                    + (repo.startsWith("/") && !node.isEmpty() ? " on node " + quote(node) : "")
+                    + " to project " + quote(project) + " (it moves there from any project that had it, with its sessions)"
+                    + (other ? ", and change the project as the call says" : ""));
+        }
         return Verdict.NONE;
     }
 
@@ -116,16 +134,18 @@ public final class CriticalActions {
     private static Verdict set(JsonNode args) {
         String key = text(args, "key").toLowerCase(Locale.ROOT);
         JsonNode value = args == null ? null : args.get("value");
+        boolean typable = "base-branch".equals(key) || "done".equals(key);
         boolean critical = switch (key) {
-            case EVIDENCE, "remote-push", "integration" -> true;
+            case EVIDENCE, "remote-push", "integration", "base-branch", "done" -> true;
             case "review" -> value != null && "never".equals(value.asText("").strip().toLowerCase(Locale.ROOT));
             default -> false;
         };
         if (!critical) return Verdict.NONE;
         String session = text(args, "session");
         String to = EVIDENCE.equals(key) ? ":" + commands(value) : " to " + (value == null ? "nothing" : bounded(value));
-        return Verdict.of("set " + key + " of project " + quote(text(args, "project"))
-                + (session.isEmpty() ? "" : " for session " + quote(session)) + to);
+        String summary = "set " + key + " of project " + quote(text(args, "project"))
+                + (session.isEmpty() ? "" : " for session " + quote(session)) + to;
+        return typable ? Verdict.typable(summary) : Verdict.of(summary);
     }
 
     private static Verdict resolve(JsonNode args, Lookups lookups) {

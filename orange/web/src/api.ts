@@ -48,10 +48,25 @@ export interface Action {
   created_at: string;
 }
 
+/** A change a chat made to a project's setup, from the audit log; `undoable` shows the Undo button. */
+export interface AuditEntry {
+  id: string;
+  chat_id: string | null;
+  tool: string;
+  summary: string;
+  provenance: 'typed' | 'confirmed';
+  status: 'done' | 'failed' | 'undone';
+  result: string | null;
+  undoable: boolean;
+  undo_result: string | null;
+  created_at: string;
+}
+
 export interface Thread {
   chat: Chat;
   messages: Message[];
   actions: Action[];
+  audit?: AuditEntry[];
   replying: boolean;
 }
 
@@ -135,4 +150,5 @@ export const api = {
   remove: (id: string) => request<void>('DELETE', `/app/api/chats/${encodeURIComponent(id)}`),
   confirm: (id: string) => request<{ message: string }>('POST', `/app/api/actions/${encodeURIComponent(id)}/confirm`),
   decline: (id: string) => request<{ message: string }>('POST', `/app/api/actions/${encodeURIComponent(id)}/decline`),
+  undo: (id: string) => request<{ message: string }>('POST', `/app/api/audit/${encodeURIComponent(id)}/undo`),
 };

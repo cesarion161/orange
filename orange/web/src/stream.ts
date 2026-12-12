@@ -2,7 +2,7 @@
 // the open thread, changed by what /app/api/stream says (message, chunk, action) and by what the
 // page reads (list, thread). `connect` is the stream itself.
 
-import type { Action, ChatRow, Chunk, Message, Thread } from './api';
+import type { Action, AuditEntry, ChatRow, Chunk, Message, Thread } from './api';
 
 export interface State {
   chats: ChatRow[];
@@ -15,7 +15,8 @@ export type Event =
   | { type: 'thread'; thread: Thread | null }
   | { type: 'message'; message: Message }
   | { type: 'chunk'; chunk: Chunk }
-  | { type: 'action'; action: Action };
+  | { type: 'action'; action: Action }
+  | { type: 'audit'; entry: AuditEntry };
 
 export const initial: State = { chats: [], chatsLoaded: false, thread: null };
 
@@ -86,6 +87,11 @@ export function reduce(state: State, event: Event): State {
       if (!t || t.chat.id !== event.action.chat_id) return state;
       return { ...state, thread: { ...t, actions: upsert(t.actions, event.action) } };
     }
+    case 'audit': {
+      const t = state.thread;
+      if (!t || t.chat.id !== event.entry.chat_id) return state;
+      return { ...state, thread: { ...t, audit: upsert(t.audit ?? [], event.entry) } };
+    }
   }
 }
 
@@ -145,6 +151,10 @@ export function connect(h: StreamHandlers): () => void {
     s.addEventListener('action', (e) => {
       const d = parse(e as MessageEvent);
       if (d) h.event({ type: 'action', action: d });
+    });
+    s.addEventListener('audit', (e) => {
+      const d = parse(e as MessageEvent);
+      if (d) h.event({ type: 'audit', entry: d });
     });
   };
 

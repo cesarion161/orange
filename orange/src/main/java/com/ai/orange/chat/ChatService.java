@@ -287,6 +287,14 @@ public class ChatService {
             String prompt = ChatPrompt.build(context(), about(chat.get()), thread, fence, ChatPrompt.CAP);
             cwd = Files.createDirectories(harness.runRoot().resolve("chat").resolve(UUID.randomUUID().toString()));
             ObjectNode input = Json.mapper().createObjectNode().put("chat_id", chatId.toString());
+            // The user's messages this run answers (after the last reply): what TypedCommands reads.
+            var turn = input.putArray("turn");
+            int from = 0;
+            for (int i = 0; i < thread.size(); i++) {
+                if (ChatMessage.ASSISTANT.equals(thread.get(i).author())) from = i + 1;
+            }
+            thread.subList(from, thread.size()).stream().filter(m -> ChatMessage.USER.equals(m.author()))
+                    .forEach(m -> turn.add(m.id().toString()));
             result = runner.runDirect(RunKind.CHAT, ROLE, cwd, prompt, runsProps.timeout(RunKind.CHAT),
                     JSONB.valueOf(input.toString()), e -> onEvent(r, e));
         } catch (IOException | RuntimeException e) {

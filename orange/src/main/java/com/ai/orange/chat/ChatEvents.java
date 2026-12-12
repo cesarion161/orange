@@ -31,7 +31,7 @@ public class ChatEvents {
     /** How many message states are remembered to publish each once. */
     private static final int SEEN = 2_000;
 
-    public sealed interface ChatEvent permits ListChanged, Message, Chunk, Action {}
+    public sealed interface ChatEvent permits ListChanged, Message, Chunk, Action, Audit {}
 
     /** A chat appeared, changed (title, status, last message) or went. */
     public record ListChanged(UUID chatId) implements ChatEvent {}
@@ -44,6 +44,9 @@ public class ChatEvents {
 
     /** A pending action was proposed, confirmed or declined. */
     public record Action(ChatAction a) implements ChatEvent {}
+
+    /** An audit log entry was written or undone. */
+    public record Audit(AuditEntry e) implements ChatEvent {}
 
     private final ChatRepository chats;
     private final List<Consumer<ChatEvent>> subscribers = new CopyOnWriteArrayList<>();

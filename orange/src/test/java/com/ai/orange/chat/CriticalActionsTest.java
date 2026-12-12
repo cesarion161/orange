@@ -134,6 +134,34 @@ class CriticalActionsTest {
         critical("orange_set", "{\"project\":\"x\",\"key\":\"integration\",\"value\":\"merge\"}");
     }
 
+    // ── the project's setup: critical, and the user's own typed command stands for the tap ──
+
+    @Test
+    void setupCallsAreCriticalAndTypable() {
+        for (String json : List.of("{\"project\":\"x\",\"key\":\"base-branch\",\"value\":\"develop\"}",
+                "{\"project\":\"x\",\"key\":\"done\",\"value\":[\"committed\"]}")) {
+            CriticalActions.Verdict v = check("orange_set", json);
+            assertThat(v.critical()).as(json).isTrue();
+            assertThat(v.typable()).as(json).isTrue();
+        }
+        CriticalActions.Verdict repo = check("orange_project_update", "{\"project\":\"x\",\"add_repo\":\"me/web\"}");
+        assertThat(repo.critical()).isTrue();
+        assertThat(repo.typable()).isTrue();
+        assertThat(repo.summary()).contains("\"me/web\"").contains("\"x\"");
+        assertThat(check("orange_project_update", "{\"project\":\"x\",\"add_repo\":\"/src/web\",\"node\":\"mac\"}")
+                .summary()).contains("on node \"mac\"");
+    }
+
+    @Test
+    void theRestOfTheListIsNeverTypable() {
+        assertThat(check("orange_set", "{\"project\":\"x\",\"key\":\"evidence\",\"value\":[\"true\"]}").typable())
+                .isFalse();
+        assertThat(check("orange_project_update", "{\"project\":\"x\",\"status\":\"archived\",\"add_repo\":\"me/web\"}")
+                .typable()).as("archiving stays a tap").isFalse();
+        assertThat(check("orange_project_update", "{\"name\":\"x\",\"add_repo\":\"me/web\"}").typable())
+                .as("creating a project stays a tap").isFalse();
+    }
+
     // ── what acts at once ──
 
     @Test

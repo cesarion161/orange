@@ -15,13 +15,20 @@ import java.util.UUID;
  * user through one of their chats (a running {@code chat} run's own token). A handler reads it with
  * {@link #of(McpTransportContext)} and records {@link #by()} as the author.
  *
- * @param chatId the chat whose run calls; null for the API token
- * @param runId  that chat run; null for the API token
+ * @param chatId   the chat whose run calls; null for the API token
+ * @param runId    that chat run; null for the API token
+ * @param actionId the pending action the user confirmed, when this is that confirmed call running; null
+ *                 for a run's own call
  */
-public record SteeringCaller(UUID chatId, UUID runId) {
+public record SteeringCaller(UUID chatId, UUID runId, UUID actionId) {
 
     /** The user, through the API token. */
-    public static final SteeringCaller USER = new SteeringCaller(null, null);
+    public static final SteeringCaller USER = new SteeringCaller(null, null, null);
+
+    /** A chat run's own call. */
+    public SteeringCaller(UUID chatId, UUID runId) {
+        this(chatId, runId, null);
+    }
 
     /** The {@link McpTransportContext} key the caller is stored under. */
     public static final String KEY = "steering_caller";

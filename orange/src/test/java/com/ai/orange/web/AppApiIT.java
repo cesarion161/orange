@@ -65,6 +65,8 @@ class AppApiIT {
     @Autowired ChatService service;
     @Autowired DSLContext dsl;
     @Autowired ChatEvents events;
+    @Autowired com.ai.orange.chat.SteeringAudit audit;
+    @Autowired com.ai.orange.project.ProjectService projects;
     @Autowired @Qualifier("resourceHandlerMapping") HandlerMapping resources;
 
     final String tag = "app-api-" + UUID.randomUUID();
@@ -79,7 +81,14 @@ class AppApiIT {
     @AfterEach
     void clean() {
         for (UUID id : created) waitFor(() -> !service.replying(id), Duration.ofSeconds(30));
+        dsl.deleteFrom(com.ai.orange.db.jooq.Tables.STEERING_AUDIT)
+                .where(com.ai.orange.db.jooq.Tables.STEERING_AUDIT.CHAT_ID.in(created)).execute();
         dsl.deleteFrom(CHATS).where(CHATS.ID.in(created)).execute();
+        dsl.deleteFrom(com.ai.orange.db.jooq.Tables.SPACE_ITEMS).where(com.ai.orange.db.jooq.Tables.SPACE_ITEMS.PROJECT_ID
+                .in(dsl.select(com.ai.orange.db.jooq.Tables.PROJECTS.ID).from(com.ai.orange.db.jooq.Tables.PROJECTS)
+                        .where(com.ai.orange.db.jooq.Tables.PROJECTS.NAME.eq(tag)))).execute();
+        dsl.deleteFrom(com.ai.orange.db.jooq.Tables.PROJECTS).where(com.ai.orange.db.jooq.Tables.PROJECTS.NAME.eq(tag))
+                .execute();
         dsl.deleteFrom(ATTENTION_ITEMS).where(ATTENTION_ITEMS.DEDUPE_KEY.like(tag + "%")).execute();
     }
 
@@ -291,6 +300,33 @@ class AppApiIT {
 
         assertThat(res.statusCode()).isEqualTo(409);
         assertThat(json(res).get("message").asText()).contains("no longer");
+    }
+
+    @Test
+    void auditEntryShowsInItsChatAndUndoesOnce() throws Exception {
+        var project = projects.create(tag, null);
+        Chat chat = chats.create(tag, Chat.USER, null, null, project.id());
+        created.add(chat.id());
+        audit.setConvention(new com.ai.orange.mcp.SteeringCaller(chat.id(), null), "orange_set",
+                Json.mapper().createObjectNode(), "set base-branch of project to \"develop\"", project.id(), null,
+                "base-branch", Json.mapper().getNodeFactory().textNode("develop"),
+                com.ai.orange.project.SpaceService.Author.USER);
+
+        JsonNode entry = json(get("/app/api/chats/" + chat.id())).path("audit").get(0);
+        assertThat(entry.path("provenance").asText()).isEqualTo("typed");
+        assertThat(entry.path("undoable").asBoolean()).isTrue();
+        assertThat(json(get("/app/api/audit")).findValuesAsText("id")).contains(entry.path("id").asText());
+
+        String undo = "/app/api/audit/" + entry.path("id").asText() + "/undo";
+        assertThat(WebAuthIT.send(port, "POST", undo, null, "Cookie", cookie).statusCode())
+                .as("a write needs X-Orange-Request").isEqualTo(403);
+        HttpResponse<String> first = write("POST", undo, null);
+        HttpResponse<String> again = write("POST", undo, null);
+
+        assertThat(first.statusCode()).as(first.body()).isEqualTo(200);
+        assertThat(json(first).path("message").asText()).startsWith("undone: ");
+        assertThat(again.statusCode()).isEqualTo(409);
+        assertThat(write("POST", "/app/api/audit/" + UUID.randomUUID() + "/undo", null).statusCode()).isEqualTo(404);
     }
 
     @Test

@@ -142,6 +142,28 @@ public class SpaceService {
         return items.findById(id).orElseThrow();
     }
 
+    /**
+     * Undoes a convention the user set (an audit log entry's undo): {@code itemId} must still be the value
+     * in force, else it changed since and nothing happens. The value before it comes back as a new item
+     * that supersedes it; with none before, it is dropped and the scope falls back to the next one.
+     *
+     * @throws IllegalArgumentException saying why it cannot be undone
+     */
+    @Transactional
+    public SpaceItem revertConvention(UUID itemId, JsonNode previous, Author author) {
+        SpaceItem found = items.findById(itemId).orElseThrow(() -> new IllegalArgumentException("the value is gone"));
+        lock(found.projectId());
+        SpaceItem item = items.findById(itemId).orElseThrow();
+        if (!SpaceItem.CONVENTION.equals(item.kind()) || !SpaceItem.ACTIVE.equals(item.status())) {
+            throw new IllegalArgumentException("it changed since: the value it set is " + item.status() + " now");
+        }
+        if (previous == null || previous.isNull() || previous.isMissingNode()) {
+            items.setStatus(itemId, Set.of(SpaceItem.ACTIVE), SpaceItem.DROPPED);
+            return items.findById(itemId).orElseThrow();
+        }
+        return setConvention(item.projectId(), item.sessionId(), item.key(), previous, author);
+    }
+
     /** Drops a proposal or an active item. */
     @Transactional
     public SpaceItem drop(UUID id) {

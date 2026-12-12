@@ -1,5 +1,6 @@
 package com.ai.orange.web;
 
+import com.ai.orange.chat.AuditEntry;
 import com.ai.orange.chat.Chat;
 import com.ai.orange.chat.ChatAction;
 import com.ai.orange.chat.ChatEvents;
@@ -76,6 +77,25 @@ final class AppViews {
         return m;
     }
 
+    /** An audit log entry; {@code undoable} says whether the Undo button shows. */
+    static Map<String, Object> audit(AuditEntry e) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", str(e.id()));
+        m.put("chat_id", str(e.chatId()));
+        m.put("tool", e.tool());
+        m.put("summary", e.summary());
+        m.put("provenance", e.provenance());
+        m.put("actor", e.actor());
+        m.put("status", e.status());
+        m.put("result", e.result());
+        m.put("undoable", e.undoable());
+        m.put("undone_by", e.undoneBy());
+        m.put("undo_result", e.undoResult());
+        m.put("undone_at", str(e.undoneAt()));
+        m.put("created_at", str(e.createdAt()));
+        return m;
+    }
+
     /** A live event's SSE name and its data. */
     static Map.Entry<String, Map<String, Object>> event(ChatEvents.ChatEvent e) {
         return switch (e) {
@@ -93,6 +113,7 @@ final class AppViews {
                 yield Map.entry("chunk", m);
             }
             case ChatEvents.Action(var a) -> Map.entry("action", action(a));
+            case ChatEvents.Audit(var a) -> Map.entry("audit", audit(a));
         };
     }
 

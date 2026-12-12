@@ -7,6 +7,7 @@ import com.ai.orange.brief.BriefService;
 import com.ai.orange.brief.MilestoneTracks;
 import com.ai.orange.chat.ChatActions;
 import com.ai.orange.chat.ChatRepository;
+import com.ai.orange.chat.SteeringAudit;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.planner.PlanRepository;
 import com.ai.orange.planner.PlanService;
@@ -75,9 +76,10 @@ public class SteeringMcpConfig {
     SteeringTools steeringTools(ProjectService projectService, ProjectRepository projects, SpaceService space,
                                 Conventions conventions, AttentionService attention, SessionRepository sessions,
                                 BriefService briefs, BriefLinks links, SteeringTools.Tasks steeringTaskTools,
-                                McpJsonMapper workerMcpJsonMapper, ChatActions chatActions, ChatRepository chats) {
+                                McpJsonMapper workerMcpJsonMapper, ChatActions chatActions, ChatRepository chats,
+                                SteeringAudit audit) {
         return new SteeringTools(projectService, projects, space, conventions, attention, sessions, briefs, links,
-                steeringTaskTools, workerMcpJsonMapper, chatActions, chats);
+                steeringTaskTools, workerMcpJsonMapper, chatActions, chats, audit);
     }
 
     @Bean(destroyMethod = "close")

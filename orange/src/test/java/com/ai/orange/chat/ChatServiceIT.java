@@ -107,9 +107,21 @@ class ChatServiceIT {
         Run run = runs.findById(reply.runId()).orElseThrow();
         assertThat(run.kind()).isEqualTo(RunKind.CHAT);
         assertThat(run.status()).isEqualTo(RunStatus.SUCCEEDED);
+        UUID asked = chats.messages(chat.id()).getFirst().id();
+        assertThat(turnOf(run)).as("the user's messages it answers, for TypedCommands").containsExactly(asked.toString());
         assertThat(seen).anySatisfy(e -> assertThat(e).isInstanceOfSatisfying(ChatEvents.Message.class,
                 m -> assertThat(m.m().id()).isEqualTo(reply.id())));
         assertThat(chat.title()).isEqualTo(("status? " + tag).substring(0, Math.min(60, ("status? " + tag).length())));
+    }
+
+    private static List<String> turnOf(Run run) {
+        try {
+            List<String> ids = new java.util.ArrayList<>();
+            com.ai.orange.json.Json.mapper().readTree(run.input().data()).path("turn").forEach(n -> ids.add(n.asText()));
+            return ids;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test

@@ -71,7 +71,7 @@ public class ChatActions {
         SteeringTools.Outcome outcome;
         try {
             outcome = tools.getObject()
-                    .runConfirmed(action.tool(), action.arguments(), new SteeringCaller(action.chatId(), action.runId()));
+                    .runConfirmed(action.tool(), action.arguments(), new SteeringCaller(action.chatId(), action.runId(), action.id()));
         } catch (RuntimeException e) {
             log.warn("chat {}: action {} ({}) could not act", action.chatId(), action.id(), action.tool(), e);
             outcome = new SteeringTools.Outcome(false, action.tool() + " failed: " + e.getClass().getSimpleName());

@@ -51,6 +51,11 @@ public class RepoRepository {
                 .execute();
     }
 
+    /** Deletes a repo while it is still in {@code projectId}; false when it is not (any more). */
+    public boolean deleteIn(UUID repoId, UUID projectId) {
+        return dsl.deleteFrom(REPOS).where(REPOS.ID.eq(repoId).and(REPOS.PROJECT_ID.eq(projectId))).execute() == 1;
+    }
+
     /** What a checkout reported as the default branch, kept when the repo has none yet. */
     public void setDefaultBranchIfNone(UUID repoId, String branch) {
         if (branch == null || branch.isBlank()) return;

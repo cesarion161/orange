@@ -11,7 +11,10 @@ import com.ai.orange.brief.MilestoneTracks;
 import com.ai.orange.chat.ChatAction;
 import com.ai.orange.chat.ChatActions;
 import com.ai.orange.chat.ChatRepository;
+import com.ai.orange.chat.ChatMessage;
 import com.ai.orange.chat.CriticalActions;
+import com.ai.orange.chat.SteeringAudit;
+import com.ai.orange.chat.TypedCommands;
 import com.ai.orange.evidence.Evidence;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.json.Json;
@@ -63,6 +66,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Optional;
 import java.util.Map;
 import java.util.UUID;
@@ -113,6 +118,7 @@ public class SteeringTools {
     private final McpJsonMapper jsonMapper;
     private final ChatActions chatActions;
     private final ChatRepository chats;
+    private final SteeringAudit audit;
     private final CriticalActions.Lookups lookups;
     private final Map<String, Handler> handlers = new LinkedHashMap<>();
     private final List<SyncToolSpecification> specifications;
@@ -136,7 +142,7 @@ public class SteeringTools {
     public SteeringTools(ProjectService projectService, ProjectRepository projects, SpaceService space,
                          Conventions conventions, AttentionService attention, SessionRepository sessions,
                          BriefService briefs, BriefLinks links, Tasks tasks, McpJsonMapper jsonMapper,
-                         ChatActions chatActions, ChatRepository chats) {
+                         ChatActions chatActions, ChatRepository chats, SteeringAudit audit) {
         this.projectService = projectService;
         this.projects = projects;
         this.space = space;
@@ -149,6 +155,7 @@ public class SteeringTools {
         this.jsonMapper = jsonMapper;
         this.chatActions = chatActions;
         this.chats = chats;
+        this.audit = audit;
         this.lookups = new SpaceLookups();
         this.specifications = build();
     }
@@ -325,7 +332,14 @@ public class SteeringTools {
                     arg(req, "summary") instanceof String s ? s : null, caller.by());
         }
         String repo = string(req, "add_repo");
-        if (!repo.isEmpty()) {
+        if (!repo.isEmpty() && caller.isChat()) {
+            String summary = summary("orange_project_update", req);
+            if (repo.startsWith("/")) {
+                audit.addCheckout(caller, "orange_project_update", args(req), summary, p.id(), string(req, "node"), repo);
+            } else {
+                audit.addGithubRepo(caller, "orange_project_update", args(req), summary, p.id(), repo);
+            }
+        } else if (!repo.isEmpty()) {
             if (repo.startsWith("/")) projectService.addRepo(p.id(), string(req, "node"), repo);
             else projectService.addGithubRepo(p.id(), RepoKey.of(repo));
         }
@@ -350,6 +364,10 @@ public class SteeringTools {
         UUID session = string(req, "session").isEmpty() ? null : uuid(req, "session");
         if (session != null && sessions.findById(session).filter(s -> p.id().equals(s.projectId())).isEmpty()) {
             return error("no such session in project " + p.name());
+        }
+        if (caller.isChat() && audited(req)) {
+            return ok(SpaceViews.of(audit.setConvention(caller, "orange_set", args(req), summary("orange_set", req),
+                    p.id(), session, string(req, "key"), value, author(caller))));
         }
         return ok(SpaceViews.of(space.setConvention(p.id(), session, string(req, "key"), value, author(caller))));
     }
@@ -649,9 +667,11 @@ public class SteeringTools {
             SteeringCaller caller = SteeringCaller.of(ctx);
             try {
                 if (caller.isChat()) {
-                    CriticalActions.Verdict verdict =
-                            CriticalActions.check(name, Json.mapper().valueToTree(req.arguments()), lookups);
-                    if (verdict.critical()) return waitForConfirmation(caller, name, req, verdict.summary());
+                    JsonNode args = Json.mapper().valueToTree(req.arguments());
+                    CriticalActions.Verdict verdict = CriticalActions.check(name, args, lookups);
+                    // The user typed this very command in the turn the run answers: it acts (and is audited).
+                    boolean typed = verdict.typable() && TypedCommands.typed(name, args, turn(caller));
+                    if (verdict.critical() && !typed) return waitForConfirmation(caller, name, req, verdict.summary());
                 }
             } catch (RuntimeException e) {
                 // The list could not be checked: nothing acts.
@@ -700,6 +720,46 @@ public class SteeringTools {
             if (c instanceof TextContent t) text.append(t.text());
         });
         return new Outcome(!Boolean.TRUE.equals(result.isError()), text.toString());
+    }
+
+    /** An {@code orange_set} the audit log records: base-branch and done, the keys the user may type. */
+    private static boolean audited(CallToolRequest req) {
+        String key = string(req, "key").toLowerCase(java.util.Locale.ROOT);
+        return "base-branch".equals(key) || "done".equals(key);
+    }
+
+    private static JsonNode args(CallToolRequest req) {
+        return Json.mapper().valueToTree(req.arguments() == null ? Map.of() : req.arguments());
+    }
+
+    /** The line the critical list words a call in: the audit log's summary of it. */
+    private String summary(String tool, CallToolRequest req) {
+        CriticalActions.Verdict verdict = CriticalActions.check(tool, args(req), lookups);
+        return verdict.summary() != null ? verdict.summary() : tool;
+    }
+
+    /**
+     * The user's own messages that a chat run answers (its run's {@code turn}, written by orange when the
+     * run started), and the chat's project: what {@link TypedCommands} reads. Nothing the model wrote or
+     * read is in it.
+     */
+    private TypedCommands.Turn turn(SteeringCaller caller) {
+        if (caller.runId() == null || caller.actionId() != null) return TypedCommands.Turn.NONE;
+        Set<String> ids = new HashSet<>();
+        tasks.runs().findById(caller.runId()).filter(r -> r.input() != null).ifPresent(r -> {
+            try {
+                Json.mapper().readTree(r.input().data()).path("turn").forEach(id -> ids.add(id.asText()));
+            } catch (JsonProcessingException e) {
+                // no readable turn: nothing counts as typed
+            }
+        });
+        if (ids.isEmpty()) return TypedCommands.Turn.NONE;
+        List<String> texts = chats.messages(caller.chatId()).stream()
+                .filter(m -> ChatMessage.USER.equals(m.author()) && ids.contains(m.id().toString()))
+                .map(ChatMessage::body).toList();
+        UUID projectId = chats.find(caller.chatId()).map(c -> c.projectId()).orElse(null);
+        String projectName = projectId == null ? null : projects.findById(projectId).map(Project::name).orElse(null);
+        return new TypedCommands.Turn(texts, projectId, projectName);
     }
 
     /** The author a caller's space items are recorded as: the user, or the user through a chat. */
