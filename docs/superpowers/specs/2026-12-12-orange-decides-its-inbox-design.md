@@ -131,11 +131,12 @@ When a task goes `needs_human`:
 D2 as answered on 2026-12-12 (every repo with a GitHub remote the user works in becomes an active project at once, filed and resolved by orange) is **replaced** by the user's decision of 2026-12-13: "I don't want it to be tracked automatically. Maybe let's make some simple action which I or claude can take in order for it to be tracked?"
 
 - **A repo orange has not seen** becomes a `proposed` project, as before D2, but **quietly**: no attention item, GitHub remote or not (only critical things reach the user). A checkout on GitHub is linked to its repo. `orange_projects` lists proposed projects. A checkout of a repo already in a project joins it, as before.
+- **A proposed project is muted like an archived one** (controller's ruling): its sessions are never judged and file nothing, and their work is never closed, so orange does not fetch the repo. The evidence ask and the session close refuse any project that is not active.
 - **Tracking is one explicit action**, all through the usual activation path (`ProjectService.update` to `active`, so `ProjectActivated` follows and with it D1's evidence trial):
   - `orange_track {repo}` on `/mcp/steering`: `repo` is `owner/name`, a GitHub URL, or the path of a checkout orange knows. It activates that repo's project (whatever its status), creates one named after the repo when orange has none (once the mirror clones), and says so when the project is active already. It answers with the project and what happens next.
   - The plugin's `/orange:track [owner/name | URL]`, typed in any Claude Code session: with no argument Claude reads the checkout's `git remote get-url origin` and calls `orange_track` with it.
-  - In a web chat, `orange_track` is on the critical list and typable: a typed "track owner/name" (or a URL or a path) acts without a tap and is audited with an undo that archives the project; otherwise it is a Confirm card.
-- **At start**, open `project_proposed` items from earlier versions are closed by orange without an answer ("left proposed"), their projects left proposed.
+  - In a web chat, `orange_track` is on the critical list and typable: a typed "track owner/name" (or a URL or a path) acts without a tap and is audited with an undo that puts the project's status before back (archived when the track created it); otherwise it is a Confirm card that says the project's status now. The other ways to activate a project from a chat (`orange_project_update` to active, `orange_resolve` confirming a proposal) are on the list too (a Confirm card).
+- **At start**, open `project_proposed` items from earlier versions stay open and answerable (`confirm`, `ignore`); a track resolves them.
 - **Archiving** stays on the critical list (a tap).
 
 ### 5.5 Session items, decision D3
@@ -207,7 +208,7 @@ Its shape is the judge's: no tools but its MCP tool, an empty directory, facts f
 - **FakeClaude scenarios:** `[[fake:decide-answer]]`, `[[fake:decide-escalate]]`, `[[fake:decide-low]]`.
 - **The minors:** a secret split across two chunks never appears in any SSE `chunk`; a message stored after the run started types its command; `docs/api` is not typable, while a known `owner/name` is.
 - **Live on the VPS:**
-  - after deploy, the 7 proposed projects stay proposed and their items are closed quietly; the user tracks the ones they want (§5.4, 2026-12-13);
+  - after deploy, the 7 proposed projects stay proposed and their items stay open; the user tracks the ones they want (§5.4, 2026-12-13);
   - the trial puts `sh test.sh` in force on orange-sandbox (already in force: skipped) and fails on orange-ai (Docker needed: filed with the reason, until R5);
   - the old idle and stale session items are gone.
 
@@ -248,4 +249,4 @@ Its shape is the judge's: no tools but its MCP tool, an empty directory, facts f
 7. **V29 also adds `attention_items.rationale`.**
    - `resolved_by` and `resolution` are free text today, and `orange`, `stale`, `moved_to_brief` and `superseded` need no constraint change.
    - `ChatInbox` posts its closing line for any resolver. The new line is "orange decided: …" when the resolver is `orange` and it has a rationale.
-   - The one-off start sweep (idempotent) resolves the open `session_idle` items, closes open proposals quietly without activating them (§5.4 as amended on 2026-12-13) and §5.5's staleness to old session items.
+   - The one-off start sweep (idempotent) resolves the open `session_idle` items, leaves open proposals open and activates nothing (§5.4 as amended on 2026-12-13) and §5.5's staleness to old session items.

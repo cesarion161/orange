@@ -137,6 +137,8 @@ public final class TypedCommands {
         if ((m = TRACK.matcher(s)).matches()) {
             String word = unwrap(m.group(1));
             if (!REPO_SHAPE.matcher(word).matches()) return Optional.empty();
+            // A GitHub URL counts only when it is the repo itself, not a page in it (…/tree/main, …/pull/3).
+            if (word.contains("://") && !GITHUB_URL.matcher(word).matches()) return Optional.empty();
             return Optional.of(new Command("orange_track", null, repo(word), null, null, null));
         }
         return Optional.empty();

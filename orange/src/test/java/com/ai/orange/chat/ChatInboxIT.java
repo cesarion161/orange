@@ -116,6 +116,7 @@ class ChatInboxIT {
     @Autowired TaskService taskService;
     @Autowired TaskRepository tasks;
     @Autowired ProjectService projectService;
+    @Autowired ChatActions actions;
 
     final String tag = "chat-inbox-" + UUID.randomUUID();
     final List<UUID> briefIds = new CopyOnWriteArrayList<>();
@@ -263,6 +264,14 @@ class ChatInboxIT {
         assertThat(reopen.path("reopened_by").asText()).isEqualTo("user:chat:" + chat.id());
     }
 
+    /** Taps Confirm on the chat's one pending action. */
+    private void confirmPending(Chat chat) {
+        var pending = dsl.selectFrom(com.ai.orange.db.jooq.Tables.CHAT_ACTIONS)
+                .where(com.ai.orange.db.jooq.Tables.CHAT_ACTIONS.CHAT_ID.eq(chat.id())).fetch();
+        assertThat(pending).hasSize(1);
+        assertThat(actions.confirm(pending.getFirst().getId()).done()).isTrue();
+    }
+
     @Test
     void aProposedProjectConfirmedFromItsChat() {
         Project project = projectService.resolve("local", "/tmp/" + tag + "-confirm", null, null);
@@ -276,6 +285,9 @@ class ChatInboxIT {
                 + "\",\"answer\":\"confirm\"}]]");
 
         waitFor(() -> !service.replying(chat.id()), Duration.ofSeconds(60));
+        // Activating a project is on the critical list: a Confirm card first, then the user's tap.
+        assertThat(projectService.find(project.id().toString()).orElseThrow().status()).isEqualTo(Project.PROPOSED);
+        confirmPending(chat);
         assertThat(projectService.find(project.id().toString()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
         AttentionItem resolved = items.findById(item.id()).orElseThrow();
         assertThat(resolved.resolvedBy()).isEqualTo("user:chat:" + chat.id());
@@ -296,6 +308,9 @@ class ChatInboxIT {
                 + "\",\"status\":\"active\"}]]");
 
         waitFor(() -> !service.replying(chat.id()), Duration.ofSeconds(60));
+        // Activating a project is on the critical list: a Confirm card first, then the user's tap.
+        assertThat(projectService.find(project.id().toString()).orElseThrow().status()).isEqualTo(Project.PROPOSED);
+        confirmPending(chat);
         assertThat(projectService.find(project.id().toString()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
         AttentionItem resolved = items.findById(item.id()).orElseThrow();
         assertThat(resolved.resolvedBy()).isEqualTo("user:chat:" + chat.id());

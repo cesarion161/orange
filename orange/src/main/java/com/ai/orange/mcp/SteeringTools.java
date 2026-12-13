@@ -599,7 +599,8 @@ public class SteeringTools {
         Project p = t.project();
         Map<String, Object> out = SpaceViews.of(p);
         out.put("outcome", t.outcome());
-        out.put("github_repos", projectService.githubRepos(p.id()).stream().map(SpaceViews::of).toList());
+        List<com.ai.orange.repo.Repo> githubRepos = projectService.githubRepos(p.id());
+        out.put("github_repos", githubRepos.stream().map(SpaceViews::of).toList());
         List<String> next = new ArrayList<>();
         next.add(switch (t.outcome()) {
             case ProjectCreation.Tracked.CREATED -> "orange now tracks " + p.name() + ", a new active project.";
@@ -607,7 +608,7 @@ public class SteeringTools {
                     + ").";
             default -> "orange already tracks " + p.name() + "; nothing changed.";
         });
-        if (projectService.githubRepos(p.id()).isEmpty()) {
+        if (githubRepos.isEmpty()) {
             next.add("It has no GitHub repo, so orange cannot work on it yet: attach one with orange_project_update "
                     + "add_repo owner/name.");
         } else if (tasks.planService().evidenceInForce(p.id())) {
@@ -845,6 +846,27 @@ public class SteeringTools {
         public Optional<List<String>> planApprovalEvidence(UUID attentionId) {
             return tasks.planService().approvalEvidence(attentionId);
         }
+
+        @Override
+        public Optional<CriticalActions.ProjectState> project(String ref) {
+            return projectService.find(ref).map(SteeringTools::state);
+        }
+
+        @Override
+        public Optional<CriticalActions.ProjectState> proposalProject(UUID attentionId) {
+            return attention.find(attentionId).filter(i -> AttentionItem.PROJECT_PROPOSED.equals(i.kind())
+                            && !AttentionItem.RESOLVED.equals(i.status()) && i.projectId() != null)
+                    .flatMap(i -> projects.findById(i.projectId())).map(SteeringTools::state);
+        }
+
+        @Override
+        public Optional<CriticalActions.ProjectState> trackedProject(String repo) {
+            return tasks.creation().projectOf(repo).map(SteeringTools::state);
+        }
+    }
+
+    private static CriticalActions.ProjectState state(Project p) {
+        return new CriticalActions.ProjectState(p.name(), p.status());
     }
 
     /** A convention's value, or a missing node when its body cannot be read (the card says so). */

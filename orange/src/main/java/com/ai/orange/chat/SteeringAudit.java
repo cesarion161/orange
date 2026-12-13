@@ -138,15 +138,21 @@ public class SteeringAudit {
         });
     }
 
-    /** Tracks a repo for a chat ({@link ProjectCreation#track}), and records it; undo archives the project. */
+    /**
+     * Tracks a repo for a chat ({@link ProjectCreation#track}), and records it. The repo is read and, when
+     * new, cloned before the audited transaction opens; undo puts the project's status before back (a
+     * project the track created is archived).
+     */
     public ProjectCreation.Tracked track(SteeringCaller caller, String tool, JsonNode args, String summary,
                                          String repo) {
+        ProjectCreation.TrackTarget target = creation.prepare(repo);
         return record(caller, tool, args, summary, () -> {
-            ProjectCreation.Tracked t = creation.track(repo, caller.by());
+            ProjectCreation.Tracked t = creation.track(target, caller.by());
             String name = t.project().name();
             if (!t.changed()) return new Acted<>(t, name + " was already tracked", null);
             ObjectNode undo = Json.mapper().createObjectNode().put("kind", "track")
                     .put("project_id", t.project().id().toString());
+            undo.put("previous_status", t.previousStatus());
             return new Acted<>(t, (ProjectCreation.Tracked.CREATED.equals(t.outcome()) ? "created and tracked "
                     : "tracked ") + name, undo);
         });
@@ -283,8 +289,13 @@ public class SteeringAudit {
                 if (!Project.ACTIVE.equals(p.status())) {
                     throw new IllegalArgumentException("the project is " + p.status() + " now");
                 }
-                projectService.update(projectId, null, Project.ARCHIVED, null);
-                yield "the project is archived: orange stops tracking it and its sessions go quiet";
+                // Back to what it was; a project the track created had nothing before, so it is archived.
+                JsonNode prev = undo.get("previous_status");
+                String back = prev == null || prev.isNull() || !Project.STATUSES.contains(prev.asText())
+                        ? Project.ARCHIVED : prev.asText();
+                projectService.update(projectId, null, back, null);
+                yield "the project is " + back + " again: orange stops working on it (evidence commands a trial "
+                        + "put in force meanwhile stay)";
             }
             default -> throw new IllegalArgumentException("unknown undo: " + kind);
         };

@@ -47,7 +47,7 @@ class InboxStartSweepIT {
         Project local = projects.insert("local-" + tag, Project.PROPOSED, null);
         AttentionItem keep = item(AttentionItem.PROJECT_PROPOSED, "pl:" + tag, local.id(), null);
 
-        assertThat(sweep.run()).as("items of other tests may be open too").isGreaterThanOrEqualTo(4);
+        assertThat(sweep.run()).as("items of other tests may be open too").isGreaterThanOrEqualTo(2);
         assertThat(sweep.run()).isZero();
 
         AttentionItem idleAfter = items.findById(idle.id()).orElseThrow();
@@ -55,14 +55,9 @@ class InboxStartSweepIT {
         assertThat(idleAfter.resolvedBy()).isEqualTo("orange");
         assertThat(idleAfter.resolution()).isEqualTo("moved to the brief");
         assertThat(items.findById(stale.id()).orElseThrow().status()).isEqualTo(AttentionItem.RESOLVED);
-        // Old proposals close quietly and their projects stay proposed: the user tracks a repo, orange does not.
-        for (AttentionItem closed : java.util.List.of(proposed, keep)) {
-            AttentionItem after = items.findById(closed.id()).orElseThrow();
-            assertThat(after.status()).isEqualTo(AttentionItem.RESOLVED);
-            assertThat(after.resolvedBy()).isEqualTo("orange");
-            assertThat(after.resolution()).isEqualTo(InboxStartSweep.NOT_ASKED);
-            assertThat(after.rationale()).contains("/orange:track");
-        }
+        // Proposals stay open and answerable, their projects proposed: the user tracks a repo, orange does not.
+        assertThat(items.findById(proposed.id()).orElseThrow().status()).isNotEqualTo(AttentionItem.RESOLVED);
+        assertThat(items.findById(keep.id()).orElseThrow().status()).isNotEqualTo(AttentionItem.RESOLVED);
         assertThat(projects.findById(onGithub.id()).orElseThrow().status()).isEqualTo(Project.PROPOSED);
         assertThat(projects.findById(local.id()).orElseThrow().status()).isEqualTo(Project.PROPOSED);
         assertThat(events.stream(ProjectActivated.class)).extracting(ProjectActivated::projectId)

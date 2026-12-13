@@ -76,7 +76,25 @@ public final class CriticalActions {
          * Empty for any other item.
          */
         Optional<List<String>> planApprovalEvidence(UUID attentionId);
+
+        /** A project by name or id, as {@code orange_project_update} finds it: its name and status. */
+        default Optional<ProjectState> project(String ref) {
+            return Optional.empty();
+        }
+
+        /** When the attention item is an open {@code project_proposed} item: its project's name and status. */
+        default Optional<ProjectState> proposalProject(UUID attentionId) {
+            return Optional.empty();
+        }
+
+        /** The project a track of {@code repo} would act on, if orange has one for it. */
+        default Optional<ProjectState> trackedProject(String repo) {
+            return Optional.empty();
+        }
     }
+
+    /** A project as a card names it. */
+    public record ProjectState(String name, String status) {}
 
     /** A convention in force: its key and its value (a missing node when it cannot be read). */
     public record Convention(String key, JsonNode value) {}
@@ -91,6 +109,8 @@ public final class CriticalActions {
     static final int MAX_COMMANDS = 20;
     /** The answers that archive a proposed project ({@code AttentionService.resolve}). */
     private static final java.util.Set<String> ARCHIVING = java.util.Set.of("ignore", "no", "archive");
+    /** The answers that activate a proposed project ({@code AttentionService.resolve}). */
+    private static final java.util.Set<String> ACTIVATING = java.util.Set.of("confirm", "yes", "active");
 
     private CriticalActions() {}
 
@@ -114,13 +134,12 @@ public final class CriticalActions {
         try {
             return switch (tool) {
                 case "orange_project_create" -> projectCreate(args);
-                case "orange_project_update" -> projectUpdate(args);
+                case "orange_project_update" -> projectUpdate(args, lookups);
                 case "orange_accept" -> evidenceProposal(args, lookups);
                 case "orange_drop", "orange_done" -> activeGuard(tool, args, lookups);
                 case "orange_set" -> set(args);
                 case "orange_resolve" -> resolve(args, lookups);
-                case "orange_track" -> Verdict.typable("track the repo " + quote(text(args, "repo"))
-                        + ": orange makes it an active project (creating one when it has none) and tries its tests");
+                case "orange_track" -> track(args, lookups);
                 default -> Verdict.NONE;
             };
         } catch (TooLong e) {
@@ -149,11 +168,40 @@ public final class CriticalActions {
         return Verdict.of(s.toString());
     }
 
-    private static Verdict projectUpdate(JsonNode args) {
+    /**
+     * Tracking a repo: its project becomes active (orange works there and tries its tests). Typable: the user
+     * typing {@code track owner/name} stands for the tap. The card says the project's status now.
+     */
+    private static Verdict track(JsonNode args, Lookups lookups) {
+        String repo = text(args, "repo");
+        Optional<ProjectState> p = repo.isEmpty() ? Optional.empty() : lookups.trackedProject(repo);
+        String what;
+        if (p.isEmpty()) {
+            what = "orange creates an active project for it (once it can read the repo) and tries its tests";
+        } else if ("active".equals(p.get().status())) {
+            what = "its project " + quote(p.get().name()) + " is tracked already: nothing changes";
+        } else {
+            what = "its project " + quote(p.get().name()) + " (now " + quote(p.get().status())
+                    + ") becomes active, and orange works there and tries its tests";
+        }
+        return Verdict.typable("track the repo " + quote(repo) + ": " + what);
+    }
+
+    private static Verdict projectUpdate(JsonNode args, Lookups lookups) {
         String project = text(args, "project");
         if (project.isEmpty()) return Verdict.of("create project " + quote(text(args, "name")));
-        if ("archived".equals(text(args, "status").toLowerCase(Locale.ROOT))) {
+        String status = text(args, "status").toLowerCase(Locale.ROOT);
+        if ("archived".equals(status)) {
             return Verdict.of("archive project " + quote(project) + " (its sessions go quiet)");
+        }
+        if ("active".equals(status)) {
+            Optional<ProjectState> p = lookups.project(project);
+            if (p.isPresent() && !"active".equals(p.get().status())) {
+                return Verdict.of("activate project " + quote(p.get().name()) + " (now " + quote(p.get().status())
+                        + "): orange tracks it, works there and tries its tests"
+                        + (text(args, "add_repo").isEmpty() ? "" : ", and attach the repo " + quote(text(args, "add_repo")))
+                        + (text(args, "name").isEmpty() ? "" : ", renaming it to " + quote(text(args, "name"))));
+            }
         }
         String repo = text(args, "add_repo");
         if (!repo.isEmpty()) {
@@ -232,6 +280,13 @@ public final class CriticalActions {
         String answer = text(args, "answer").toLowerCase(Locale.ROOT);
         if (ARCHIVING.contains(answer) && lookups.isProjectProposal(id)) {
             return Verdict.of("ignore the proposed project of item " + id + ": it is archived and its sessions go quiet");
+        }
+        if (ACTIVATING.contains(answer)) {
+            Optional<ProjectState> p = lookups.proposalProject(id);
+            if (p.isPresent() && "proposed".equals(p.get().status())) {
+                return Verdict.of("confirm the proposed project " + quote(p.get().name()) + " of item " + id
+                        + " (now \"proposed\"): it becomes active, and orange tracks it, works there and tries its tests");
+            }
         }
         if (!PlanService.approves(text(args, "answer"))) return Verdict.NONE;
         Optional<List<String>> proposed = lookups.planApprovalEvidence(id);

@@ -92,7 +92,7 @@ public class SessionService {
         if (!steering && project == null && s.projectId() != null) {
             project = projects.findById(s.projectId()).orElse(null);
         }
-        boolean muted = steering || project != null && project.archived();
+        boolean muted = steering || project != null && project.muted();
 
         String lastMessage = e.payloadText("last_message");
         boolean asks = NeutralEvent.STOPPED.equals(e.type()) && QuestionDetector.asks(lastMessage);
@@ -188,7 +188,7 @@ public class SessionService {
             Project project = s.projectId() == null ? null : projects.findById(s.projectId()).orElse(null);
             SessionReactor.Sweep sweep = SessionReactor.onSweep(s.waitingReason(),
                     Duration.between(s.waitingSince(), now), props.waitingEscalateAfter(),
-                    s.steering() || project != null && project.archived());
+                    s.steering() || project != null && project.muted());
             if (sweep.escalate()) {
                 int n = attention.escalateForSession(s.id(),
                         List.of(AttentionItem.SESSION_QUESTION, AttentionItem.SESSION_WAITING), AttentionItem.URGENT);

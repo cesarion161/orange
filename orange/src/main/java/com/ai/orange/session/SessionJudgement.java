@@ -113,7 +113,7 @@ public class SessionJudgement {
             case Verdict.ESCALATE -> escalate(s, project, run, stopEventId, v.question(), v.proposedAnswer(),
                     AttentionItem.URGENCIES.contains(v.urgency()) ? v.urgency() : AttentionItem.NORMAL, v.rationale(), now);
             // "It is finished" is a claim: orange checks it, and the stop hook goes on waiting.
-            case Verdict.VERIFY -> closing.start(s, stopEventId);
+            case Verdict.VERIFY -> closing.start(s, run, stopEventId);
             case Verdict.IDLE -> {
                 verdicts.insert(s.id(), run.id(), stopEventId, v.kind(), null, v.rationale(), null, Verdict.PENDING);
                 sessions.save(s.waiting(Session.STOPPED, Session.WAIT_FINISHED, now));

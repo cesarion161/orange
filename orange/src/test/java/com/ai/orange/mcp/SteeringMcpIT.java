@@ -1,5 +1,6 @@
 package com.ai.orange.mcp;
 
+import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
 import static com.ai.orange.db.jooq.Tables.BRIEFS;
 import static com.ai.orange.db.jooq.Tables.PROJECTS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
@@ -139,6 +140,7 @@ class SteeringMcpIT {
     @Autowired Conventions conventions;
     @Autowired TaskEventRepository taskEvents;
     @Autowired ApplicationEvents appEvents;
+    @Autowired com.ai.orange.project.ProjectCreation trackCreation;
 
     McpTestClient mcp;
     String name;
@@ -260,6 +262,62 @@ class SteeringMcpIT {
     }
 
     @Test
+    void aProposedProjectIsMutedUntilTracked() throws Exception {
+        Session s = stoppedSessionIn("/tmp/" + name);
+        assertThat(projects.find(s.projectId().toString()).orElseThrow().status()).isEqualTo(Project.PROPOSED);
+        assertThat(dsl.fetchCount(ATTENTION_ITEMS, ATTENTION_ITEMS.SESSION_ID.eq(s.id())))
+                .as("a question in an untracked repo files nothing").isZero();
+
+        call("orange_track", args().put("repo", "/tmp/" + name));
+        Session again = stoppedSessionIn("/tmp/" + name);
+
+        assertThat(dsl.fetchCount(ATTENTION_ITEMS, ATTENTION_ITEMS.SESSION_ID.eq(again.id())))
+                .as("tracked: the question is filed").isEqualTo(1);
+    }
+
+    @Test
+    void twoTracksOfOneNewRepoMakeOneProject() throws Exception {
+        GITHUB.create("me/" + name);
+        // Both prepared (and cloned) before either acts: the second finds the first's project under the lock.
+        var first = trackCreation.prepare("me/" + name);
+        var second = trackCreation.prepare("https://github.com/me/" + name);
+        assertThat(first.cloned()).isTrue();
+        assertThat(second.cloned()).isTrue();
+
+        var a = trackCreation.track(first, "user");
+        var b = trackCreation.track(second, "user");
+
+        assertThat(a.outcome()).isEqualTo("created");
+        assertThat(b.outcome()).isEqualTo("already_active");
+        assertThat(b.project().id()).isEqualTo(a.project().id());
+        assertThat(projects.githubRepos(a.project().id())).hasSize(1);
+        assertThat(dsl.fetchCount(PROJECTS, PROJECTS.NAME.startsWith(name))).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentTracksOfOneNewRepoMakeOneProject() throws Exception {
+        GITHUB.create("me/" + name);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            var latch = new java.util.concurrent.CountDownLatch(1);
+            List<java.util.concurrent.Future<com.ai.orange.project.ProjectCreation.Tracked>> runs = new java.util.ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                runs.add(pool.submit(() -> {
+                    latch.await();
+                    return trackCreation.track("me/" + name, "user");
+                }));
+            }
+            latch.countDown();
+            var outcomes = new java.util.ArrayList<String>();
+            for (var r : runs) outcomes.add(r.get(60, java.util.concurrent.TimeUnit.SECONDS).outcome());
+            assertThat(outcomes).containsExactlyInAnyOrder("created", "already_active");
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(dsl.fetchCount(PROJECTS, PROJECTS.NAME.startsWith(name))).isEqualTo(1);
+    }
+
+    @Test
     void trackRefusesWhatItCannotTrack() throws Exception {
         int before = dsl.fetchCount(PROJECTS);
         assertThat(refused("orange_track", args())).contains("repo");
@@ -270,6 +328,16 @@ class SteeringMcpIT {
         String why = refused("orange_track", args().put("repo", "me/missing-" + name));
         assertThat(why).contains("cannot read").doesNotContain(TOKEN);
         assertThat(dsl.fetchCount(PROJECTS)).as("nothing was created").isEqualTo(before);
+    }
+
+    /** The open item of a kind of a project, as orange_attention lists it; null when there is none. */
+    JsonNode openItem(UUID projectId, String kind) throws Exception {
+        for (JsonNode item : call("orange_attention", args())) {
+            if (projectId.toString().equals(item.path("project_id").asText()) && kind.equals(item.path("kind").asText())) {
+                return item;
+            }
+        }
+        return null;
     }
 
     @Test
@@ -358,18 +426,9 @@ class SteeringMcpIT {
         Session s = stoppedSessionIn(repoRoot);
         legacyProposal(s);
 
-        JsonNode open = call("orange_attention", args());
-        JsonNode proposed = null;
-        JsonNode question = null;
-        for (JsonNode item : open) {
-            if (s.projectId().toString().equals(item.path("project_id").asText())) {
-                if ("project_proposed".equals(item.path("kind").asText())) proposed = item;
-                if ("session_question".equals(item.path("kind").asText())) question = item;
-            }
-        }
+        JsonNode proposed = openItem(s.projectId(), "project_proposed");
         assertThat(proposed).isNotNull();
-        assertThat(question).isNotNull();
-        assertThat(question.path("title").asText()).contains(name).contains("Shall I continue?");
+        assertThat(openItem(s.projectId(), "session_question")).as("an untracked project is muted").isNull();
 
         assertThat(refused("orange_resolve", args().put("id", proposed.path("id").asText()).put("answer", "maybe")))
                 .contains("confirm or ignore");
@@ -377,14 +436,21 @@ class SteeringMcpIT {
         assertThat(resolved.path("status").asText()).isEqualTo("resolved");
         assertThat(projects.find(name).orElseThrow().status()).isEqualTo(Project.ACTIVE);
 
+        // Tracked now: a stop that asks files its question.
+        Session asking = stoppedSessionIn(repoRoot);
+        assertThat(asking.projectId()).isEqualTo(s.projectId());
+        JsonNode question = openItem(s.projectId(), "session_question");
+        assertThat(question).isNotNull();
+        assertThat(question.path("title").asText()).contains(name).contains("Shall I continue?");
+
         JsonNode listed = call("orange_projects", args());
         JsonNode row = null;
         for (JsonNode p : listed) if (name.equals(p.path("name").asText())) row = p;
-        assertThat(row.path("sessions").asInt()).isEqualTo(1);
+        assertThat(row.path("sessions").asInt()).isEqualTo(2);
         assertThat(row.path("open_attention").asInt()).isEqualTo(1);
 
         JsonNode rows = call("orange_sessions", args().put("project", name));
-        assertThat(rows).hasSize(1);
+        assertThat(rows).hasSize(2);
         assertThat(rows.get(0).path("status").asText()).isEqualTo("stopped");
         assertThat(rows.get(0).path("waiting_reason").asText()).isEqualTo("question");
 

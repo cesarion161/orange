@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.jooq.DSLContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -45,11 +46,13 @@ public class ProjectCreation {
     private final Mirrors mirrors;
     private final SpaceService space;
     private final ProjectRepository projectRepos;
+    private final DSLContext dsl;
     private final TransactionTemplate tx;
 
     public ProjectCreation(ProjectService projects, RepoRepository repos, RepoProperties repoProps, GithubRepos github,
-                           Mirrors mirrors, SpaceService space, ProjectRepository projectRepos,
+                           Mirrors mirrors, SpaceService space, ProjectRepository projectRepos, DSLContext dsl,
                            PlatformTransactionManager txManager) {
+        this.dsl = dsl;
         this.projects = projects;
         this.projectRepos = projectRepos;
         this.repos = repos;
@@ -152,26 +155,79 @@ public class ProjectCreation {
      * @throws IllegalArgumentException saying what to correct; nothing changes then
      */
     public Tracked track(String repoRef, String by) {
+        return track(prepare(repoRef), by);
+    }
+
+    /**
+     * What a track acts on, read and made ready outside any transaction: the repo's key (null for a
+     * checkout's path, which names its project instead), and whether orange cloned the repo's mirror
+     * because it had no project for it.
+     */
+    public record TrackTarget(String ref, RepoKey key, UUID checkoutProjectId, boolean cloned) {}
+
+    /**
+     * The first half of a track: parses the repo, and when orange has no project for it, clones its mirror
+     * (slow, and so never inside a transaction). Changes nothing in the database.
+     *
+     * @throws IllegalArgumentException saying what to correct
+     */
+    public TrackTarget prepare(String repoRef) {
         String ref = repoRef == null ? "" : repoRef.strip();
         if (ref.isEmpty()) {
             throw new IllegalArgumentException("give repo: owner/name, its GitHub URL, or the path of a checkout "
                     + "orange knows");
         }
-        if (ref.startsWith("/")) return activate(projectOfCheckout(ref), by);
+        if (ref.startsWith("/")) return new TrackTarget(ref, null, projectOfCheckout(ref).id(), false);
         RepoKey key = trackKey(ref);
-        Optional<Repo> known = repos.findByKey(key).filter(r -> r.projectId() != null);
-        if (known.isPresent()) {
-            return activate(projects.find(known.get().projectId().toString())
-                    .orElseThrow(() -> new IllegalArgumentException("the project of " + key + " is gone")), by);
+        if (repos.findByKey(key).filter(r -> r.projectId() != null).isPresent()) {
+            return new TrackTarget(ref, key, null, false);
         }
         clone(key, 1);
-        Project created = tx.execute(s -> {
+        return new TrackTarget(ref, key, null, true);
+    }
+
+    /**
+     * The second half: activates the repo's project, or creates one, in one transaction (the caller's when
+     * there is one). Tracks of one repo take turns on a lock of its key, and the repo is looked up again
+     * under it, so two tracks of a new repo make one project.
+     */
+    public Tracked track(TrackTarget target, String by) {
+        return tx.execute(s -> {
+            if (target.checkoutProjectId() != null) {
+                return activate(projects.find(target.checkoutProjectId().toString())
+                        .orElseThrow(() -> new IllegalArgumentException("the project of " + target.ref() + " is gone")), by);
+            }
+            RepoKey key = target.key();
+            dsl.execute("select pg_advisory_xact_lock(hashtext(?))", "orange-track:" + key);
+            Optional<Repo> known = repos.findByKey(key).filter(r -> r.projectId() != null);
+            if (known.isPresent()) {
+                return activate(projects.find(known.get().projectId().toString())
+                        .orElseThrow(() -> new IllegalArgumentException("the project of " + key + " is gone")), by);
+            }
+            if (!target.cloned()) {
+                throw new IllegalArgumentException("the project of " + key + " went away meanwhile; track it again");
+            }
             Project p = projects.create(projects.freeName(key.name()), null);
             projects.addGithubRepo(p.id(), key);
-            return p;
+            log.info("{} tracked {}: new project {}", by, key, p.name());
+            return new Tracked(p, Tracked.CREATED, null);
         });
-        log.info("{} tracked {}: new project {}", by, key, created.name());
-        return new Tracked(created, Tracked.CREATED, null);
+    }
+
+    /**
+     * The project a track of {@code repoRef} would act on, if orange has one; empty for a repo it has none
+     * for or a value that is no repo. Reads only: what the Confirm card says.
+     */
+    public Optional<Project> projectOf(String repoRef) {
+        String ref = repoRef == null ? "" : repoRef.strip();
+        if (ref.isEmpty()) return Optional.empty();
+        try {
+            if (ref.startsWith("/")) return Optional.of(projectOfCheckout(ref));
+            return repos.findByKey(trackKey(ref)).filter(r -> r.projectId() != null)
+                    .flatMap(r -> projects.find(r.projectId().toString()));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
     }
 
     private Tracked activate(Project p, String by) {

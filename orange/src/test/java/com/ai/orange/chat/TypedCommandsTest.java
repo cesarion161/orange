@@ -232,6 +232,8 @@ class TypedCommandsTest {
         assertThat(trackTyped("me/site", "track this repo")).as("no repo named").isFalse();
         assertThat(trackTyped("me/site", "track everything")).isFalse();
         assertThat(trackTyped("/src/site", "track /src/Site")).as("paths are exact").isFalse();
+        assertThat(trackTyped("https://github.com/me/site/tree/main", "track https://github.com/me/site/tree/main"))
+                .as("a page of the repo is not the repo").isFalse();
         assertThat(TypedCommands.typed("orange_track", json("{\"repo\":\"me/site\",\"name\":\"x\"}"),
                 new TypedCommands.Turn(List.of("track me/site"), PROJECT, "web"), Set.of()))
                 .as("an argument the command does not say").isFalse();

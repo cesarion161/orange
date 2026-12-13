@@ -146,6 +146,12 @@ class SessionReporterIT {
         hook(fixture, repo);
     }
 
+    /** The user tracks the test's repo: only a tracked project's sessions file items. */
+    void track() {
+        Project p = projectService.create(repo.getFileName().toString(), null);
+        projectService.addRepo(p.id(), "test-node", repo.toString());
+    }
+
     Session session() {
         return sessions.find("claude-code", sessionId).orElseThrow();
     }
@@ -203,6 +209,7 @@ class SessionReporterIT {
 
     @Test
     void aQuestionIsFiledThenUrgentThenResolvedByTheUsersPrompt() throws Exception {
+        track();
         hook("session-start");
         hook("user-prompt-submit");
         assertThat(session().intent()).isEqualTo("Add retry with backoff to the gateway client");
@@ -279,6 +286,7 @@ class SessionReporterIT {
 
     @Test
     void aPermissionPromptWaitsUntilAToolRunsAgain() throws Exception {
+        track();
         hook("user-prompt-submit");
         long before = sessions.countEvents(session().id());
         hook("post-tool-use");
@@ -311,6 +319,7 @@ class SessionReporterIT {
 
     @Test
     void theEndOfASessionResolvesItsItems() throws Exception {
+        track();
         hook("user-prompt-submit");
         hook("stop-question");
         hook("session-end");

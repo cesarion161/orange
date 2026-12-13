@@ -67,6 +67,7 @@ class SteeringAuditIT {
     @Autowired SpaceRepository space;
     @Autowired SpaceService spaceService;
     @Autowired DSLContext dsl;
+    @Autowired com.ai.orange.attention.AttentionService attentionService;
 
     final String tag = "audit-" + UUID.randomUUID();
     final List<UUID> runIds = new ArrayList<>();
@@ -91,6 +92,8 @@ class SteeringAuditIT {
     void clean() {
         dsl.deleteFrom(STEERING_AUDIT).where(STEERING_AUDIT.CHAT_ID.eq(chat.id())).execute();
         dsl.deleteFrom(CHATS).where(CHATS.TITLE.eq(tag)).execute();
+        dsl.deleteFrom(com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS)
+                .where(com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS.PROJECT_ID.eq(proposed.id())).execute();
         for (Project p : List.of(project, other, proposed)) {
             dsl.deleteFrom(PROJECT_REPOS).where(PROJECT_REPOS.PROJECT_ID.eq(p.id())).execute();
             dsl.deleteFrom(REPOS).where(REPOS.PROJECT_ID.eq(p.id())).execute();
@@ -298,8 +301,52 @@ class SteeringAuditIT {
         assertThat(entry.summary()).contains("track the repo").contains(proposedKey);
         assertThat(entry.undoable()).isTrue();
 
-        assertThat(audit.undo(entry.id(), "user:web").done()).isTrue();
+        var undone = audit.undo(entry.id(), "user:web");
+        assertThat(undone.done()).isTrue();
+        assertThat(undone.message()).contains("proposed again").contains("stay");
+        assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).as("back to what it was")
+                .isEqualTo(Project.PROPOSED);
+    }
+
+    @Test
+    void undoOfATrackPutsAPausedProjectBack() throws Exception {
+        projects.update(proposed.id(), null, Project.PAUSED, null);
+
+        call(reply("track " + proposedKey), "orange_track", trackArgs(proposedKey));
+        assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
+
+        assertThat(audit.undo(single().id(), "user:web").done()).isTrue();
+        assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).isEqualTo(Project.PAUSED);
+    }
+
+    @Test
+    void undoOfATrackOnlyWhileTheProjectIsStillActive() throws Exception {
+        call(reply("track " + proposedKey), "orange_track", trackArgs(proposedKey));
+        projects.update(proposed.id(), null, Project.ARCHIVED, null);
+
+        assertThat(audit.undo(single().id(), "user:web").message()).contains("archived now");
         assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).isEqualTo(Project.ARCHIVED);
+    }
+
+    @Test
+    void activatingAProjectFromAChatOtherwiseWaitsForConfirm() throws Exception {
+        ObjectNode update = Json.mapper().createObjectNode().put("project", proposed.name()).put("status", "active");
+        JsonNode answer = call(reply("make " + proposed.name() + " active"), "orange_project_update", update);
+
+        assertThat(answer.path("status").asText()).as(answer.toString()).isEqualTo("needs_confirmation");
+        assertThat(answer.path("summary").asText()).contains("activate project").contains("\"proposed\"");
+        assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).isEqualTo(Project.PROPOSED);
+
+        var item = attentionService.raise(com.ai.orange.attention.AttentionItem.PROJECT_PROPOSED,
+                "project:" + proposed.id() + ":proposed", com.ai.orange.attention.AttentionItem.NORMAL, proposed.id(),
+                null, "New project: " + proposed.name(), "");
+        ObjectNode resolve = Json.mapper().createObjectNode().put("id", item.id().toString()).put("answer", "confirm");
+        JsonNode confirm = call(reply("confirm"), "orange_resolve", resolve);
+        assertThat(confirm.path("status").asText()).as(confirm.toString()).isEqualTo("needs_confirmation");
+        assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).isEqualTo(Project.PROPOSED);
+
+        assertThat(actions.confirm(UUID.fromString(answer.path("action_id").asText())).done()).isTrue();
+        assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
     }
 
     @Test

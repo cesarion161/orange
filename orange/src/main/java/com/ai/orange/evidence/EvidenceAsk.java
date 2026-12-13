@@ -56,7 +56,7 @@ public class EvidenceAsk {
      * trials resume and fail, a new item is filed, keyed by the one orange resolved.
      */
     public void trialFailed(Project project, EvidenceTrial trial) {
-        if (project == null || trial == null) return;
+        if (project == null || trial == null || !Project.ACTIVE.equals(project.status())) return;
         String commands = String.join(", ", trial.commands());
         String head = EvidenceTrials.shortSha(trial.headSha());
         StringBuilder body = new StringBuilder("orange cannot tell when work in ").append(project.name())
@@ -116,9 +116,12 @@ public class EvidenceAsk {
                 .map(Change::token);
     }
 
-    /** Files the item, once per project (a user who dropped the proposal does not get it again). */
+    /**
+     * Files the item, once per project (a user who dropped the proposal does not get it again). Only for an
+     * active project: orange asks nothing about a repo the user has not tracked.
+     */
     public void ask(Project project, List<String> detected) {
-        if (project == null) return;
+        if (project == null || !Project.ACTIVE.equals(project.status())) return;
         if (attentionItems.findByKey(key(project)).isPresent()) return;
         StringBuilder body = new StringBuilder("orange cannot tell when work in ").append(project.name())
                 .append(" is done: the project has no evidence commands, so its work is not verified or integrated.\n");
