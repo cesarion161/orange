@@ -19,11 +19,16 @@ import com.ai.orange.session.SessionRepository;
 import com.ai.orange.task.Task;
 import com.ai.orange.task.TaskRepository;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -72,8 +77,6 @@ public class ProjectImages implements RunImages {
     private final Map<UUID, ReentrantLock> locks = new ConcurrentHashMap<>();
     /** When {@link #sweep} last looked at a project's base. */
     private final Map<UUID, Instant> looked = new ConcurrentHashMap<>();
-    /** Heads whose inputs were refused and said so, as {@code project/variant/head}: said once per head. */
-    private final Set<String> refusalsTold = ConcurrentHashMap.newKeySet();
 
     public ProjectImages(WorkerImageRepository images, ImageBuilder builder, ImageAsk ask, ProjectRepository projects,
                          TaskRepository tasks, SessionRepository sessions, BaseCheckouts checkouts,
@@ -147,7 +150,12 @@ public class ProjectImages implements RunImages {
                 WorkerImage row = images.ensure(projectId, null, inputs.hash(), v, tag, ImageBuilder.source(d),
                         ImageBuilder.baseRef(d), head.get().sha(), d.notes());
                 // A failed image is never built again; a retrying one waits for its time (the sweep).
-                if (WorkerImage.BUILDING.equals(row.status())) builder.queue(projectId, null, head.get().sha(), row);
+                if (WorkerImage.BUILDING.equals(row.status())) {
+                    builder.queue(projectId, null, head.get().sha(), row);
+                } else if (WorkerImage.READY.equals(row.status()) && ask.open(projectId) && isCurrent(row)) {
+                    // The base went back to inputs that are built: that image is current again.
+                    ask.built(projectId, row.tag());
+                }
             }
         } finally {
             lock.unlock();
@@ -156,7 +164,7 @@ public class ProjectImages implements RunImages {
 
     private record Derived(Detection detection, Map<Variant, ImageInputs.Inputs> inputs) {}
 
-    private Derived derive(UUID projectId, java.nio.file.Path clone, Set<Variant> variants) {
+    private Derived derive(UUID projectId, Path clone, Set<Variant> variants) {
         Detection d = ImageDetector.detect(clone, work.workerImage(projectId).orElse(null),
                 builder.evidenceCommands(projectId));
         Map<Variant, ImageInputs.Inputs> inputs = new EnumMap<>(Variant.class);
@@ -166,14 +174,35 @@ public class ProjectImages implements RunImages {
         return new Derived(d, inputs);
     }
 
-    /** Inputs no image can be built from: said once per head, in the project's item. */
+    /**
+     * Inputs no image can be built from: recorded as an image that failed for good (deterministic, the refusal
+     * as its log), so the project's runs wait or keep its last ready image, and said once in the project's item.
+     */
     private void refused(Project p, Detection d, Variant v, BaseCheckouts.BaseHead head, String why) {
         log.warn("the worker image of {} ({}) cannot be built from {}: {}", p.name(), v.dbValue(), head.sha(), why);
-        if (!refusalsTold.add(p.id() + "/" + v.dbValue() + "/" + head.sha())) return;
-        WorkerImage told = new WorkerImage(null, p.id(), null, "", v, "no image", ImageBuilder.source(d),
-                ImageBuilder.baseRef(d), null, head.sha(), d.notes(), WorkerImage.FAILED, 0, null,
-                WorkerImage.DETERMINISTIC, "orange: " + why, null, null, null, null);
-        ask.failed(p, told, ImageAsk.meanwhile(images.current(p.id(), v)));
+        String hash = refusedHash(d, v, why);
+        String id = p.id().toString().replace("-", "");
+        String tag = "orange-project-" + id.substring(id.length() - 8) + ":" + v.dbValue() + "-" + hash.substring(0, 16);
+        images.refused(p.id(), hash, v, tag, ImageBuilder.source(d), ImageBuilder.baseRef(d), head.sha(), d.notes(),
+                        "orange: the inputs are refused: " + why)
+                .ifPresent(row -> ask.failed(p, row, ImageAsk.meanwhile(images.current(p.id(), v))));
+    }
+
+    /** What keys refused inputs: what was detected and why it was refused. */
+    static String refusedHash(Detection d, Variant v, String why) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            String text = String.join("\u0000", "refused", v.dbValue(), ImageBuilder.source(d),
+                    ImageBuilder.baseRef(d), why);
+            return HexFormat.of().formatHex(md.digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Whether {@code row} is the image the project's runs of its variant start from. */
+    private boolean isCurrent(WorkerImage row) {
+        return images.current(row.projectId(), row.variant()).map(c -> c.id().equals(row.id())).orElse(false);
     }
 
     /**
@@ -244,7 +273,8 @@ public class ProjectImages implements RunImages {
         Project p = projects.findById(row.projectId()).orElse(null);
         if (p == null) return;
         if (WorkerImage.READY.equals(row.status())) {
-            ask.built(p.id(), row.tag());
+            // Only the image the base asks for: an older inputs' retry that passed late resolves nothing.
+            if (isCurrent(row)) ask.built(p.id(), row.tag());
         } else if (WorkerImage.FAILED.equals(row.status())) {
             ask.failed(p, row, ImageAsk.meanwhile(images.current(p.id(), row.variant())));
         }

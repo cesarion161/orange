@@ -12,6 +12,9 @@ import com.ai.orange.TestcontainersConfiguration;
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.harness.RunSpec;
+import com.ai.orange.harness.container.ContainerRuntime;
+import com.ai.orange.harness.container.ContainerSpec;
+import com.ai.orange.harness.container.DockerCommand;
 import com.ai.orange.harness.container.ContainerTestSupport;
 import com.ai.orange.images.WorkerImage.Variant;
 import com.ai.orange.json.Json;
@@ -111,6 +114,7 @@ class ProjectImagesIT {
     @Autowired AttentionRepository attention;
     @Autowired SchedulerPause pause;
     @Autowired DSLContext dsl;
+    @Autowired ContainerRuntime containers;
 
     /** The specs the runner started, by run. */
     final Map<UUID, RunSpec> started = new ConcurrentHashMap<>();
@@ -388,8 +392,8 @@ class ProjectImagesIT {
         RunResult review = runner.execute(start(runs, runsProps, task.id(), RunKind.DIFF_REVIEW, "reviewer",
                 headInput(git(wt, "rev-parse", "HEAD"))));
         assertThat(review.status()).as(String.valueOf(review.reason())).isEqualTo(RunStatus.SUCCEEDED);
-        assertThat(started.get(review.runId()).sandbox()).isNotNull();
-        assertThat(started.get(review.runId()).sandbox().image()).as("a review needs no toolchain").isNull();
+        assertThat(dockerImage(started.get(review.runId()))).as("a review needs no toolchain")
+                .isEqualTo(containers.settings().image());
 
         // A plan.
         Path dir = PLANS.resolve(UUID.randomUUID().toString());
@@ -397,7 +401,71 @@ class ProjectImagesIT {
         Files.writeString(dir.resolve("repo").resolve("README.md"), "the project\n");
         PlannerService.PlanResult plan = planner.plan(dir, "Build it. [[fake:plan]]");
         assertThat(plan.status()).isEqualTo("success");
-        assertThat(started.get(plan.runId()).sandbox()).isNotNull();
-        assertThat(started.get(plan.runId()).sandbox().image()).as("a plan needs no toolchain").isNull();
+        assertThat(dockerImage(started.get(plan.runId()))).as("a plan needs no toolchain")
+                .isEqualTo(containers.settings().image());
+    }
+
+    /** The image of the {@code docker run} line the run's spec makes: the first word after the options. */
+    String dockerImage(RunSpec spec) throws Exception {
+        assertThat(spec.sandbox()).as("a contained run").isNotNull();
+        List<String> argv = containers.command(new ContainerSpec(DockerCommand.runName(spec.runId()),
+                spec.sandbox().labels(), spec.cwd(), List.of(), Map.of(), Map.of(), true, List.of("claude"),
+                spec.sandbox().image(), containers.settings().limits(spec.sandbox().limitsKey()), "n", false))
+                .command();
+        assertThat(argv).doesNotContain(images.findAll().stream().map(WorkerImage::tag).toArray(String[]::new));
+        return argv.get(argv.indexOf("claude") - 1);
+    }
+
+    @Test
+    void refusedInputsHoldTheRunsAndFileOneItem() {
+        Fixture f = project("FROM debian:bookworm-slim");
+
+        projectImages.ensure(f.id());
+
+        WorkerImage refused = images.findAll().stream().filter(i -> i.projectId().equals(f.id())).findFirst()
+                .orElseThrow();
+        assertThat(refused.status()).isEqualTo(WorkerImage.FAILED);
+        assertThat(refused.failureKind()).isEqualTo(WorkerImage.DETERMINISTIC);
+        assertThat(refused.logTail()).contains("has a FROM");
+        assertThat(refused.runId()).as("nothing to build").isNull();
+        // No silent fallback to the default image: the runs wait, as the item says.
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).isTrue();
+        assertThat(projectImages.imageFor(f.id(), Variant.PLAIN)).isEmpty();
+        assertThat(unresolved(f)).singleElement().satisfies(item ->
+                assertThat(item.body()).contains("has a FROM").contains("nothing: its runs wait"));
+
+        // Read again: nothing new to say, and nothing to build.
+        AttentionItem item = unresolved(f).getFirst();
+        projectImages.ensure(f.id());
+        assertThat(unresolved(f)).singleElement().satisfies(i -> assertThat(i.body()).isEqualTo(item.body()));
+        assertThat(images.findAll().stream().filter(i -> i.projectId().equals(f.id()))).hasSize(1);
+    }
+
+    @Test
+    void aRevertToABuiltImageMakesItCurrentAgain() {
+        Fixture f = project("RUN true");
+        projectImages.ensure(f.id());
+        WorkerImage first = build(f);
+        assertThat(first.status()).isEqualTo(WorkerImage.READY);
+        fragment(f, "RUN echo two");
+        projectImages.ensure(f.id());
+        WorkerImage second = build(f);
+        assertThat(second.status()).isEqualTo(WorkerImage.READY);
+        assertThat(projectImages.imageFor(f.id(), Variant.PLAIN)).contains(second.tag());
+        fragment(f, "RUN exit 3");
+        projectImages.ensure(f.id());
+        assertThat(build(f).status()).isEqualTo(WorkerImage.FAILED);
+        assertThat(unresolved(f)).hasSize(1);
+        AttentionItem open = unresolved(f).getFirst();
+
+        // The base goes back to the first inputs, which are built.
+        fragment(f, "RUN true");
+        projectImages.ensure(f.id());
+
+        assertThat(projectImages.imageFor(f.id(), Variant.PLAIN)).contains(first.tag());
+        assertThat(unresolved(f)).isEmpty();
+        assertThat(attention.findById(open.id()).orElseThrow().resolution()).isEqualTo("built " + first.tag());
+        assertThat(images.findAll().stream().filter(i -> i.projectId().equals(f.id()))
+                .filter(i -> WorkerImage.BUILDING.equals(i.status()))).as("nothing is built again").isEmpty();
     }
 }

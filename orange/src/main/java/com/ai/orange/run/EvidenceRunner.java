@@ -200,7 +200,15 @@ public class EvidenceRunner implements RunExecutor {
         String image = null;
         try {
             // The project's toolchain: once per run, and only for commands that run in containers.
-            if (containers != null && containers.enabled()) image = images.imageFor(run);
+            if (containers != null && containers.enabled()) {
+                try {
+                    image = images.imageFor(run);
+                } catch (RuntimeException e) {
+                    // The project's image, not orange's: nothing is recorded, nothing counts, nothing pauses.
+                    log.error("verify run {}: could not look up its project's image: {}", run.id(), e.toString());
+                    return lifecycle.finish(run, RunResult.failed(run.id(), "image_unavailable"));
+                }
+            }
             if (run.kind() == RunKind.EVIDENCE_TRIAL) return trial(run, image);
             return run.attendedSessionId() != null ? verifySession(run, image) : verify(run, head, image);
         } catch (LeaseLost e) {

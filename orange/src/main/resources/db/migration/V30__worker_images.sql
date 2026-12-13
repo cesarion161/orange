@@ -6,6 +6,7 @@ ALTER TABLE runs ADD CONSTRAINT runs_kind_check CHECK (kind IN ('plan', 'impleme
 
 -- task_id is set while the image is only a task's candidate, null once it is the base's.
 -- failure_kind unknown is a failure recorded while retrying, before it is known to recur.
+-- current_at: when a ready base image last became the one the base's inputs ask for; the newest is current.
 CREATE TABLE worker_images (
     id              uuid PRIMARY KEY DEFAULT uuidv7(),
     project_id      uuid NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
@@ -25,6 +26,7 @@ CREATE TABLE worker_images (
     log_tail        text,
     run_id          uuid,
     last_used_at    timestamptz,
+    current_at      timestamptz,
     created_at      timestamptz NOT NULL DEFAULT now(),
     updated_at      timestamptz NOT NULL DEFAULT now(),
     UNIQUE (project_id, inputs_hash, variant)

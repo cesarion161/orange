@@ -387,8 +387,9 @@ public class WorkerRunner implements RunExecutor {
                 try {
                     image = images.imageFor(run);
                 } catch (RuntimeException e) {
+                    // The project's image, not orange's: nothing counts and nothing pauses.
                     log.error("run {}: could not look up its project's image: {}", run.id(), e.toString());
-                    return conclude(run, RunResult.failed(run.id(), "start_failed"), null);
+                    return conclude(run, RunResult.failed(run.id(), "image_unavailable"), null);
                 }
             }
             String startSha = null;

@@ -34,6 +34,8 @@ public class WorkerImageRepository {
      * The row for this project, inputs and variant, made {@code building} when new. An existing row comes
      * back as it is, except that a {@code removed} one starts over ({@code building}, no attempts), and a
      * candidate seen again without a task ({@code taskIdOrNull} null) loses its task: it became the base's.
+     * Without a task the base asks for these inputs now: the row's {@code current_at} is now, and once it is
+     * {@code ready} it is the base's {@link #current} image.
      */
     public WorkerImage ensure(UUID projectId, UUID taskIdOrNull, String hash, Variant v, String tag, String source,
                               String baseRef, String headSha, List<String> notes) {
@@ -66,15 +68,56 @@ public class WorkerImageRepository {
                 .set(WORKER_IMAGES.NOTES, DSL.when(removed, notesJson).otherwise(WORKER_IMAGES.NOTES))
                 .set(WORKER_IMAGES.TASK_ID, taskIdOrNull == null
                         ? DSL.inline((UUID) null) : WORKER_IMAGES.TASK_ID)
+                .set(WORKER_IMAGES.CURRENT_AT, taskIdOrNull == null
+                        ? DSL.currentOffsetDateTime() : WORKER_IMAGES.CURRENT_AT)
                 .returning().fetchOne());
     }
 
-    /** The newest {@code ready} image of the project and variant that serves the base (no task). */
+    /**
+     * A row for inputs no image can be built from ({@code ImageInputs} refused them): {@code failed},
+     * deterministic, {@code why} as its log, like a build that failed for good, and the base's now. Empty when
+     * the row is there already and not {@code removed} (it was told before); a removed one is failed again.
+     */
+    public Optional<WorkerImage> refused(UUID projectId, String hash, Variant v, String tag, String source,
+                                         String baseRef, String headSha, List<String> notes, String why) {
+        JSONB notesJson = json(notes);
+        return dsl.insertInto(WORKER_IMAGES)
+                .set(WORKER_IMAGES.PROJECT_ID, projectId)
+                .set(WORKER_IMAGES.INPUTS_HASH, hash)
+                .set(WORKER_IMAGES.VARIANT, v.dbValue())
+                .set(WORKER_IMAGES.TAG, tag)
+                .set(WORKER_IMAGES.SOURCE, source)
+                .set(WORKER_IMAGES.BASE_REF, baseRef)
+                .set(WORKER_IMAGES.HEAD_SHA, headSha)
+                .set(WORKER_IMAGES.NOTES, notesJson)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.FAILED)
+                .set(WORKER_IMAGES.FAILURE_KIND, WorkerImage.DETERMINISTIC)
+                .set(WORKER_IMAGES.LOG_TAIL, why)
+                .set(WORKER_IMAGES.CURRENT_AT, DSL.currentOffsetDateTime())
+                .onConflict(WORKER_IMAGES.PROJECT_ID, WORKER_IMAGES.INPUTS_HASH, WORKER_IMAGES.VARIANT)
+                .doUpdate()
+                .set(WORKER_IMAGES.STATUS, WorkerImage.FAILED)
+                .set(WORKER_IMAGES.FAILURE_KIND, WorkerImage.DETERMINISTIC)
+                .set(WORKER_IMAGES.LOG_TAIL, why)
+                .set(WORKER_IMAGES.HEAD_SHA, headSha)
+                .set(WORKER_IMAGES.NOTES, notesJson)
+                .set(WORKER_IMAGES.TASK_ID, DSL.inline((UUID) null))
+                .set(WORKER_IMAGES.CURRENT_AT, DSL.currentOffsetDateTime())
+                .where(WORKER_IMAGES.STATUS.eq(WorkerImage.REMOVED))
+                .returning().fetchOptional().map(WorkerImageRepository::toDomain);
+    }
+
+    /**
+     * The base's image of the project and variant (no task): of its {@code ready} images, the one the base's
+     * inputs asked for last ({@code current_at}). While the base asks for one that is not built, the last
+     * ready one it asked for stays current.
+     */
     public Optional<WorkerImage> current(UUID projectId, Variant v) {
         return dsl.selectFrom(WORKER_IMAGES)
                 .where(WORKER_IMAGES.PROJECT_ID.eq(projectId).and(WORKER_IMAGES.VARIANT.eq(v.dbValue()))
                         .and(WORKER_IMAGES.TASK_ID.isNull()).and(WORKER_IMAGES.STATUS.eq(WorkerImage.READY)))
-                .orderBy(WORKER_IMAGES.CREATED_AT.desc(), WORKER_IMAGES.ID.desc())
+                .orderBy(WORKER_IMAGES.CURRENT_AT.desc().nullsLast(), WORKER_IMAGES.CREATED_AT.desc(),
+                        WORKER_IMAGES.ID.desc())
                 .limit(1).fetchOptional().map(WorkerImageRepository::toDomain);
     }
 

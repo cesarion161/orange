@@ -4,6 +4,7 @@ import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.project.Project;
+import com.ai.orange.project.ProjectRepository;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -13,6 +14,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The one {@code worker_image_failed} item of a project (R5 spec §6.4): its worker image does not build. New
@@ -30,10 +33,15 @@ public class ImageAsk {
 
     private final AttentionService attention;
     private final AttentionRepository items;
+    private final ProjectRepository projects;
+    private final TransactionTemplate tx;
 
-    public ImageAsk(AttentionService attention, AttentionRepository items) {
+    public ImageAsk(AttentionService attention, AttentionRepository items, ProjectRepository projects,
+                    PlatformTransactionManager txManager) {
         this.attention = attention;
         this.items = items;
+        this.projects = projects;
+        this.tx = new TransactionTemplate(txManager);
     }
 
     /** {@code "still the image from <date>"} for the image the project keeps using, else {@link #NOTHING}. */
@@ -50,13 +58,17 @@ public class ImageAsk {
     public void failed(Project p, WorkerImage row, String meanwhile) {
         String title = title(p);
         String body = body(p, row, meanwhile);
-        Optional<AttentionItem> open = openItem(p.id());
-        if (open.isPresent()) {
-            attention.rewrite(open.get().id(), title, body);
-            return;
-        }
-        attention.raise(KIND, key(p.id(), row.inputsHash(), Instant.now()), AttentionItem.NORMAL, p.id(), null,
-                title, body);
+        tx.executeWithoutResult(s -> {
+            // Under the project's lock: two failures at once (two variants, a refusal and a build) file one item.
+            projects.lock(p.id());
+            Optional<AttentionItem> open = openItem(p.id());
+            if (open.isPresent()) {
+                attention.rewrite(open.get().id(), title, body);
+                return;
+            }
+            attention.raise(KIND, key(p.id(), row.inputsHash(), Instant.now()), AttentionItem.NORMAL, p.id(), null,
+                    title, body);
+        });
     }
 
     /** Resolves the project's item, if one is open, as orange: {@code "built <tag>"}. */

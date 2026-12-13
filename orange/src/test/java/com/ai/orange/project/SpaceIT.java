@@ -15,11 +15,19 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** The project space: items supersede instead of changing, agents only propose, conventions resolve in order. */
 @SpringBootTest
 @Import(TestcontainersConfiguration.class)
+@RecordApplicationEvents
 class SpaceIT {
+
+    @Autowired ApplicationEvents events;
+    @Autowired PlatformTransactionManager txManager;
 
     @Autowired ProjectService projects;
     @Autowired SpaceService space;
@@ -196,5 +204,36 @@ class SpaceIT {
         assertThat(projects.update(p.id(), null, Project.PAUSED, "On hold").status()).isEqualTo(Project.PAUSED);
         assertThat(projects.find(p.name()).orElseThrow().summary()).isEqualTo("On hold");
         assertThat(projects.find(p.id().toString())).isPresent();
+    }
+
+    @Test
+    void aConventionInForcePublishesItsChangeAfterTheCommit() throws Exception {
+        Project p = project();
+        java.util.function.Supplier<java.util.List<ConventionChanged>> changes = () -> events.stream(ConventionChanged.class)
+                .filter(e -> e.projectId().equals(p.id())).toList();
+
+        SpaceItem set = space.setConvention(p.id(), null, "worker-image", json("\"debian:bookworm\""), Author.USER);
+        assertThat(changes.get()).containsExactly(new ConventionChanged(p.id(), "worker-image"));
+
+        // A proposal changes nothing in force: nothing is published, until it is accepted.
+        SpaceItem proposal = space.setConvention(p.id(), null, "evidence-docker", json("true"), Author.agent("run-1"));
+        assertThat(changes.get()).hasSize(1);
+        space.accept(proposal.id());
+        assertThat(changes.get()).last().isEqualTo(new ConventionChanged(p.id(), "evidence-docker"));
+
+        // Dropping the value in force is a change too.
+        space.drop(set.id());
+        assertThat(changes.get()).hasSize(3).last().isEqualTo(new ConventionChanged(p.id(), "worker-image"));
+
+        // A rolled-back change publishes nothing.
+        new TransactionTemplate(txManager).executeWithoutResult(s -> {
+            try {
+                space.setConvention(p.id(), null, "worker-image", json("\"default\""), Author.USER);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            s.setRollbackOnly();
+        });
+        assertThat(changes.get()).hasSize(3);
     }
 }
