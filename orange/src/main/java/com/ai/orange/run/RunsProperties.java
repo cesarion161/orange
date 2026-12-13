@@ -35,16 +35,18 @@ public record RunsProperties(
         @DefaultValue("30s") Duration reaperSweep,
         @DefaultValue("14d") Duration retention) {
 
-    static final Map<RunKind, Integer> DEFAULT_SLOTS = Map.of(
-            RunKind.PLAN, 1, RunKind.IMPLEMENT, 4, RunKind.CI_FIX, 2, RunKind.VERIFY, 2,
-            RunKind.DIFF_REVIEW, 2, RunKind.INTEGRATE, 1, RunKind.JUDGE, 2, RunKind.BRIEF, 0, RunKind.CHAT, 0,
-            RunKind.DECIDE, 1);
-    static final Map<RunKind, Duration> DEFAULT_TIMEOUTS = Map.of(
-            RunKind.PLAN, Duration.ofMinutes(30), RunKind.IMPLEMENT, Duration.ofMinutes(60),
-            RunKind.CI_FIX, Duration.ofMinutes(40), RunKind.VERIFY, Duration.ofMinutes(30),
-            RunKind.DIFF_REVIEW, Duration.ofMinutes(20), RunKind.INTEGRATE, Duration.ofMinutes(10),
-            RunKind.JUDGE, Duration.ofMinutes(5), RunKind.BRIEF, Duration.ofMinutes(5),
-            RunKind.CHAT, Duration.ofMinutes(5), RunKind.DECIDE, Duration.ofMinutes(3));
+    static final Map<RunKind, Integer> DEFAULT_SLOTS = Map.ofEntries(
+            Map.entry(RunKind.PLAN, 1), Map.entry(RunKind.IMPLEMENT, 4), Map.entry(RunKind.CI_FIX, 2),
+            Map.entry(RunKind.VERIFY, 2), Map.entry(RunKind.DIFF_REVIEW, 2), Map.entry(RunKind.INTEGRATE, 1),
+            Map.entry(RunKind.JUDGE, 2), Map.entry(RunKind.BRIEF, 0), Map.entry(RunKind.CHAT, 0),
+            Map.entry(RunKind.DECIDE, 1), Map.entry(RunKind.IMAGE_BUILD, 1));
+    static final Map<RunKind, Duration> DEFAULT_TIMEOUTS = Map.ofEntries(
+            Map.entry(RunKind.PLAN, Duration.ofMinutes(30)), Map.entry(RunKind.IMPLEMENT, Duration.ofMinutes(60)),
+            Map.entry(RunKind.CI_FIX, Duration.ofMinutes(40)), Map.entry(RunKind.VERIFY, Duration.ofMinutes(30)),
+            Map.entry(RunKind.DIFF_REVIEW, Duration.ofMinutes(20)), Map.entry(RunKind.INTEGRATE, Duration.ofMinutes(10)),
+            Map.entry(RunKind.JUDGE, Duration.ofMinutes(5)), Map.entry(RunKind.BRIEF, Duration.ofMinutes(5)),
+            Map.entry(RunKind.CHAT, Duration.ofMinutes(5)), Map.entry(RunKind.DECIDE, Duration.ofMinutes(3)),
+            Map.entry(RunKind.IMAGE_BUILD, Duration.ofMinutes(30)));
 
     public RunsProperties {
         if (workerId == null || workerId.isBlank()) workerId = generatedWorkerId();

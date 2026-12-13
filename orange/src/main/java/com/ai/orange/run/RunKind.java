@@ -29,7 +29,9 @@ public enum RunKind {
     /** orange decides an inbox item itself (inbox spec). Agent, role {@code decide}; started in the background. */
     DECIDE("decide"),
     /** A repo's suggested evidence commands tried once on its head. Orange's own code, not an agent. */
-    EVIDENCE_TRIAL("evidence_trial");
+    EVIDENCE_TRIAL("evidence_trial"),
+    /** Builds a project's worker image (R5 images spec). Orange's own code, not an agent. */
+    IMAGE_BUILD("image_build");
 
     private final String dbValue;
 

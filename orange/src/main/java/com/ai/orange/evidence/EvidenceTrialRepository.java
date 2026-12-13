@@ -26,7 +26,7 @@ public class EvidenceTrialRepository {
 
     /** Starts a trial; empty when this project, repo and head was already tried. */
     public Optional<EvidenceTrial> insert(UUID projectId, UUID repoId, String headSha, List<String> commands,
-                                          UUID runId) {
+                                          UUID runId, String imageTag) {
         return dsl.insertInto(EVIDENCE_TRIALS)
                 .set(EVIDENCE_TRIALS.PROJECT_ID, projectId)
                 .set(EVIDENCE_TRIALS.REPO_ID, repoId)
@@ -34,6 +34,7 @@ public class EvidenceTrialRepository {
                 .set(EVIDENCE_TRIALS.COMMANDS, json(commands))
                 .set(EVIDENCE_TRIALS.RESULT, EvidenceTrial.RUNNING)
                 .set(EVIDENCE_TRIALS.RUN_ID, runId)
+                .set(EVIDENCE_TRIALS.IMAGE_TAG, imageTag)
                 .onConflictDoNothing()
                 .returning().fetchOptional().map(EvidenceTrialRepository::toDomain);
     }
@@ -66,10 +67,11 @@ public class EvidenceTrialRepository {
                 .map(EvidenceTrialRepository::toDomain);
     }
 
-    /** The trial of this project, repo and head, if there is one. */
-    public Optional<EvidenceTrial> findByHead(UUID projectId, UUID repoId, String headSha) {
+    /** The trial of this project, repo, head and image (null: the default image), if there is one. */
+    public Optional<EvidenceTrial> findByHead(UUID projectId, UUID repoId, String headSha, String imageTag) {
         return dsl.selectFrom(EVIDENCE_TRIALS).where(EVIDENCE_TRIALS.PROJECT_ID.eq(projectId)
-                .and(EVIDENCE_TRIALS.REPO_ID.eq(repoId)).and(EVIDENCE_TRIALS.HEAD_SHA.eq(headSha)))
+                .and(EVIDENCE_TRIALS.REPO_ID.eq(repoId)).and(EVIDENCE_TRIALS.HEAD_SHA.eq(headSha))
+                .and(EVIDENCE_TRIALS.IMAGE_TAG.isNotDistinctFrom(imageTag)))
                 .fetchOptional().map(EvidenceTrialRepository::toDomain);
     }
 
@@ -139,6 +141,6 @@ public class EvidenceTrialRepository {
             throw new IllegalStateException("unreadable commands of trial " + r.getId(), e);
         }
         return new EvidenceTrial(r.getId(), r.getProjectId(), r.getRepoId(), r.getHeadSha(), commands,
-                r.getResult(), r.getOutputTail(), r.getRunId(), r.getCreatedAt());
+                r.getResult(), r.getOutputTail(), r.getRunId(), r.getCreatedAt(), r.getImageTag());
     }
 }

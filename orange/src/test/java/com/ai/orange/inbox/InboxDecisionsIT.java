@@ -247,7 +247,7 @@ class InboxDecisionsIT {
         Project p = project(false);
         Run trialRun = runs.queueDetached(RunKind.EVIDENCE_TRIAL, "verify", 50, JSONB.valueOf("{}"));
         EvidenceTrial trial = trials.insert(p.id(), repos.ofProject(p.id()).getFirst().id(), "0".repeat(40),
-                List.of("sh test.sh"), trialRun.id()).orElseThrow();
+                List.of("sh test.sh"), trialRun.id(), null).orElseThrow();
         try {
             Plan plan = decidingPlan(p, InboxDecisions.WAITING_FOR_TRIAL, true);
             backdatePlan(plan, 120);

@@ -231,7 +231,7 @@ public class EvidenceTrials {
         String head = Git.run(mirror, Git.QUICK, "rev-parse", ref + "^{commit}").strip();
         // A head is judged once: a trial that passed or failed is final. One that could not run (a restart,
         // a lease that ran out, Docker down) said nothing about the commands, and is tried again.
-        Optional<EvidenceTrial> earlier = trials.findByHead(projectId, repo.id(), head);
+        Optional<EvidenceTrial> earlier = trials.findByHead(projectId, repo.id(), head, null);
         if (earlier.isPresent() && !EvidenceTrial.UNAVAILABLE.equals(earlier.get().result())) return Optional.empty();
         String seen = projectId + "/" + repo.id() + "/" + head;
         if (nothingDetected.contains(seen)) return Optional.empty();
@@ -255,7 +255,7 @@ public class EvidenceTrials {
             Run run = runs.queueDetached(RunKind.EVIDENCE_TRIAL, ROLE, PRIORITY, JSONB.valueOf(input.toString()));
             boolean started = earlier.isPresent()
                     ? trials.retry(earlier.get().id(), detected, run.id())
-                    : trials.insert(projectId, repo.id(), head, detected, run.id()).isPresent();
+                    : trials.insert(projectId, repo.id(), head, detected, run.id(), null).isPresent();
             if (!started) {
                 s.setRollbackOnly();
                 return null;
@@ -468,7 +468,7 @@ public class EvidenceTrials {
             if (p != null && Project.ACTIVE.equals(p.status()) && !evidenceInForce(projectId)
                     && !retried(runError)) {
                 ask.trialFailed(p, new EvidenceTrial(trial.id(), projectId, trial.repoId(), trial.headSha(),
-                        trial.commands(), result, outputTail, trial.runId(), trial.createdAt()));
+                        trial.commands(), result, outputTail, trial.runId(), trial.createdAt(), trial.imageTag()));
             }
             log.info("evidence trial {} of {}: {}", trial.id(), p == null ? projectId : p.name(), result);
             finished(new TrialFinished(projectId, false));
