@@ -378,6 +378,30 @@ class ImageBuilderIT {
         assertThat(buildLog(f.runId())).extracting(e -> e.payload().data()).anyMatch(l -> l.contains(next.tag()));
     }
 
+    @Test
+    void aRepoThatStaysAwayFailsAtTheFourthAttempt() {
+        Fixture f = queued("RUN true");
+        String missing = "0".repeat(40);
+        UUID runId = f.runId();
+        // The mirror has no such commit, and fetching does not bring it: the repo's own trouble, as with a revoked token.
+        dsl.update(RUNS).set(RUNS.INPUT, org.jooq.JSONB.valueOf(runs.findById(runId).orElseThrow().input().data()
+                .replace(f.head(), missing))).where(RUNS.ID.eq(runId)).execute();
+        for (int i = 1; i <= 4; i++) {
+            RunResult result = builder.execute(claim(runId));
+            assertThat(result.reason()).isEqualTo("repo_unavailable");
+            WorkerImage after = record(f);
+            assertThat(after.attempts()).as("attempt " + i).isEqualTo(i);
+            assertThat(after.failureKind()).isEqualTo(WorkerImage.TRANSIENT);
+            if (i < 4) {
+                assertThat(after.status()).as("attempt " + i).isEqualTo(WorkerImage.RETRYING);
+                runId = builder.queue(f.project().id(), null, missing, after);
+            } else {
+                assertThat(after.status()).isEqualTo(WorkerImage.FAILED);
+                assertThat(after.logTail()).contains("has no commit");
+            }
+        }
+    }
+
     /** Commits {@code link} as a symbolic link to {@code target}. */
     private static void commitLink(RepoKey key, String link, String target) {
         Path work = RunTestSupport.tempDir("image-link-");

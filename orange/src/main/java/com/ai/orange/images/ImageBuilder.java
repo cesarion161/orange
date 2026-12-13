@@ -303,7 +303,7 @@ public class ImageBuilder implements RunExecutor {
 
     /** Waits for the build, renewing the lease; stops it at the timeout, a lost lease or orange's stop. */
     private void supervise(Run run, Active a) {
-        long deadline = System.nanoTime() + runsProps.timeout(RunKind.IMAGE_BUILD).toNanos();
+        long deadline = System.nanoTime() + timeout().toNanos();
         long beat = runsProps.heartbeat().toNanos();
         try {
             while (true) {
@@ -337,11 +337,22 @@ public class ImageBuilder implements RunExecutor {
             log.info("image build run {}: {}", run.id(), c.note());
             return finish(run, RunStatus.SUCCEEDED, null);
         }
+        if ("timeout".equals(stop)) {
+            // A build that outlasts its time says something about its inputs: an attempt, by the transient schedule.
+            attemptFailed(run, image, BuildFailures.Kind.TRANSIENT, false, "orange: the build did not finish within "
+                    + timeout());
+            return finish(run, RunStatus.FAILED, "timeout");
+        }
         if (stop != null || attempt == null || attempt instanceof Stopped) {
             String reason = stop != null ? stop : "coordinator_restart";
             giveBack(run, image, "the build was stopped (" + reason + ")");
             if ("lease_lost".equals(reason)) return lifecycle.fromRow(run.id());
             return finish(run, "cancelled".equals(reason) ? RunStatus.CANCELLED : RunStatus.FAILED, reason);
+        }
+        if (attempt instanceof Unavailable u && "repo_unavailable".equals(u.reason())) {
+            // A repo that stays away (deleted, a revoked token) must reach a person: an attempt, transient.
+            attemptFailed(run, image, BuildFailures.Kind.TRANSIENT, false, "orange: " + u.why());
+            return finish(run, RunStatus.FAILED, u.reason());
         }
         if (attempt instanceof Unavailable u) {
             giveBack(run, image, u.why());
@@ -356,9 +367,14 @@ public class ImageBuilder implements RunExecutor {
             return finish(run, RunStatus.FAILED, "image_build_failed");
         }
         Failed f = (Failed) attempt;
-        BuildFailures.Kind kind = BuildFailures.classify(f.log(), unknownBefore);
+        attemptFailed(run, image, BuildFailures.classify(f.log(), unknownBefore), unknownBefore, f.log());
+        return finish(run, RunStatus.FAILED, "image_build_failed");
+    }
+
+    /** A failed attempt of the image: {@code retrying} or {@code failed} by {@link BuildFailures#next}. */
+    private void attemptFailed(Run run, WorkerImage image, BuildFailures.Kind kind, boolean unknownBefore, String text) {
         BuildFailures.Next next = BuildFailures.next(image.attempts(), kind, unknownBefore);
-        String tail = lastLines(f.log(), LOG_TAIL_LINES);
+        String tail = lastLines(text, LOG_TAIL_LINES);
         if (WorkerImage.FAILED.equals(next.status())) {
             String recorded = kind == BuildFailures.Kind.TRANSIENT ? WorkerImage.TRANSIENT : WorkerImage.DETERMINISTIC;
             if (images.failed(image.id(), run.id(), recorded, tail)) {
@@ -370,13 +386,12 @@ public class ImageBuilder implements RunExecutor {
         } else {
             String recorded = kind == BuildFailures.Kind.UNKNOWN ? WorkerImage.UNKNOWN : WorkerImage.TRANSIENT;
             if (images.retrying(image.id(), run.id(), OffsetDateTime.now().plus(next.retryAfter()), recorded, tail)) {
-                log.warn("image build run {}: {} failed ({}), trying again in {}", run.id(), image.tag(), recorded,
-                        next.retryAfter());
+                log.warn("image build run {}: {} failed ({}), trying again in {}", run.id(), image.tag(),
+                        recorded, next.retryAfter());
             } else {
                 notOwn(run, image, "retrying");
             }
         }
-        return finish(run, RunStatus.FAILED, "image_build_failed");
     }
 
     /**
@@ -394,6 +409,10 @@ public class ImageBuilder implements RunExecutor {
     private static void notOwn(Run run, WorkerImage image, String would) {
         log.info("image build run {}: {} is no longer building under this run; not marking it {}", run.id(),
                 image.tag(), would);
+    }
+
+    private Duration timeout() {
+        return runsProps.timeout(RunKind.IMAGE_BUILD);
     }
 
     private RunResult finish(Run run, RunStatus status, String reason) {
@@ -496,10 +515,17 @@ public class ImageBuilder implements RunExecutor {
                             AtomicInteger seq) {
         String tag = inputs.tag(in.projectId(), image.variant());
         WorkerImage fresh = tx.execute(s -> {
-            images.markRemoved(image.id());
+            // Only while the image is still this run's to build: otherwise it was removed or rebuilt meanwhile.
+            if (!images.markRemoved(image.id(), run.id())) return null;
             return images.ensure(in.projectId(), in.taskId(), inputs.hash(), image.variant(), tag, source(d),
                     baseRef(d), in.headSha(), d.notes());
         });
+        if (fresh == null) {
+            String note = "orange: the inputs at " + shortSha(in.headSha()) + " changed, but " + image.tag()
+                    + " is no longer this run's to build";
+            line(run, seq, note);
+            return new Changed(note);
+        }
         // Not when those inputs failed for good, or are being built already.
         UUID next = queue(in.projectId(), in.taskId(), in.headSha(), fresh);
         String note = "orange: the inputs at " + shortSha(in.headSha()) + " are not the ones queued ("

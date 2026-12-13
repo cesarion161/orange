@@ -198,6 +198,12 @@ public class WorkerImageRepository {
                 .where(building(id, runId)).execute() > 0;
     }
 
+    /** {@link #markRemoved(UUID)} by the build run {@code runId}; false when the image is no longer its own. */
+    public boolean markRemoved(UUID id, UUID runId) {
+        return dsl.update(WORKER_IMAGES).set(WORKER_IMAGES.STATUS, WorkerImage.REMOVED)
+                .where(building(id, runId)).execute() > 0;
+    }
+
     /** Adds {@code note} to the image's notes, once. */
     public void addNote(UUID id, String note) {
         JSONB one = json(List.of(note));

@@ -285,4 +285,20 @@ class WorkerImageRepositoryIT {
         assertThat(back.nextAttemptAt()).isCloseTo(next, org.assertj.core.api.Assertions.within(1,
                 java.time.temporal.ChronoUnit.SECONDS));
     }
+
+    @Test
+    void aRunRemovesOnlyItsOwnBuildingImage() {
+        UUID p = project();
+        WorkerImage a = ensure(p, null, "h", Variant.PLAIN);
+        Run stale = runningRun();
+        images.startBuild(a.id(), stale.id());
+        runs.finish(stale.id(), RunStatus.FAILED, "x", BigDecimal.ZERO, 0, 0, 0, null);
+        Run current = runningRun();
+        images.startBuild(a.id(), current.id());
+
+        assertThat(images.markRemoved(a.id(), stale.id())).isFalse();
+        assertThat(images.findById(a.id()).orElseThrow().status()).isEqualTo(WorkerImage.BUILDING);
+        assertThat(images.markRemoved(a.id(), current.id())).isTrue();
+        assertThat(images.findById(a.id()).orElseThrow().status()).isEqualTo(WorkerImage.REMOVED);
+    }
 }
