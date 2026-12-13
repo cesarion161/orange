@@ -26,7 +26,7 @@ class ReviewPolicyTest {
             "ALWAYS, false, true,  true",
             "ALWAYS, true,  true,  true"})
     void requiredFollowsTheModeTheTaskAndTheRisk(Mode mode, boolean taskAsks, boolean risky, boolean required) {
-        assertThat(ReviewPolicy.required(mode, taskAsks, risky)).isEqualTo(required);
+        assertThat(ReviewPolicy.required(mode, taskAsks, risky, false)).isEqualTo(required);
     }
 
     @Test
@@ -40,5 +40,17 @@ class ReviewPolicyTest {
         assertThat(Mode.parse(Json.mapper().readTree("[\"risky\"]"))).isEqualTo(Mode.RISKY);
         assertThat(Mode.parse(MissingNode.getInstance())).isEqualTo(Mode.RISKY);
         assertThat(Mode.parse(null)).isEqualTo(Mode.RISKY);
+    }
+
+    @Test
+    void imageInputsAreReviewedEvenUnderNever() {
+        for (Mode mode : Mode.values()) {
+            assertThat(ReviewPolicy.required(mode, false, false, true)).as(mode.name()).isTrue();
+        }
+    }
+
+    @Test
+    void withoutImageInputsNeverStaysNever() {
+        assertThat(ReviewPolicy.required(Mode.NEVER, true, true, false)).isFalse();
     }
 }

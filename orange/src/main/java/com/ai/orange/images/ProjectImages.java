@@ -18,8 +18,13 @@ import com.ai.orange.session.Session;
 import com.ai.orange.session.SessionRepository;
 import com.ai.orange.task.Task;
 import com.ai.orange.task.TaskRepository;
+import com.ai.orange.task.TaskStatus;
+import com.ai.orange.worktree.Git;
+import com.ai.orange.worktree.WorktreeService;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -28,10 +33,13 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.EnumMap;
 import java.util.EnumSet;
+import java.util.Collection;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -49,6 +57,10 @@ import org.springframework.stereotype.Component;
  * <p>A project's {@code implement} and {@code ci_fix} runs, and the commands of its verifies and evidence trials,
  * start from its newest {@code ready} image; everything else (a plan, a diff review, the export) from the default
  * image. Project images exist only in container mode.
+ *
+ * <p>A task whose head changes the image's inputs gets a candidate image of its own before its verify
+ * ({@link #forHead}, {@link #buildCandidate}; R5 spec §6.5); its implement and fix runs still start from the
+ * project's current image.
  *
  * <p>{@link #ensure} runs when a project becomes active, when its {@code worker-image} or {@code evidence-docker}
  * convention changes, and every {@code orange.evidence.trial-recheck} from {@link #sweep}. With the run loop off
@@ -71,6 +83,7 @@ public class ProjectImages implements RunImages {
     private final BaseCheckouts checkouts;
     private final WorkConventions work;
     private final ContainerRuntime containers;
+    private final WorktreeService worktrees;
     private final RunsProperties runsProps;
     private final Duration recheck;
     /** One {@link #ensure} per project at a time. */
@@ -80,8 +93,9 @@ public class ProjectImages implements RunImages {
 
     public ProjectImages(WorkerImageRepository images, ImageBuilder builder, ImageAsk ask, ProjectRepository projects,
                          TaskRepository tasks, SessionRepository sessions, BaseCheckouts checkouts,
-                         WorkConventions work, ContainerRuntime containers, RunsProperties runsProps,
-                         @Value("${orange.evidence.trial-recheck:10m}") Duration recheck) {
+                         WorkConventions work, ContainerRuntime containers, WorktreeService worktrees,
+                         RunsProperties runsProps, @Value("${orange.evidence.trial-recheck:10m}") Duration recheck) {
+        this.worktrees = worktrees;
         this.images = images;
         this.builder = builder;
         this.ask = ask;
@@ -244,12 +258,249 @@ public class ProjectImages implements RunImages {
         images.findById(row.get().id()).ifPresent(r -> builder.queue(projectId, null, r.headSha(), r));
     }
 
+    // ─────────────────────────── a task's head (R5 spec §6.5) ───────────────────────────
+
+    /** The paths that are always image inputs; a devcontainer Dockerfile's copy sources come on top. */
+    public static final List<String> INPUT_PATTERNS = List.of(".orange/**", ".devcontainer/**", ".devcontainer.json");
+
+    /** The variant a project's verifies start from: {@code docker} under {@code evidence-docker}. */
+    public Variant verifyVariant(UUID projectIdOrNull) {
+        return projectIdOrNull != null && work.evidenceDocker(projectIdOrNull) ? Variant.DOCKER : Variant.PLAIN;
+    }
+
+    /**
+     * What {@code head} of the task asks of the image of variant {@code v}: read from the task's worktree
+     * (orange's own directory, which no container writes) while it is at {@code head}, regular files only.
+     * {@link HeadImage#SAME} for a task of no project, in process mode, for a worktree that is not at the head
+     * (the verify finds that itself), for a repo that asks for the default image, and when the head's inputs are
+     * those of the project's current image.
+     */
+    public HeadImage forHead(Task t, String head, Variant v) {
+        return resolve(t, head, v).state();
+    }
+
+    /**
+     * Records the candidate image of the task's head and queues its build: a detached {@code image_build} with
+     * the task in its input. Inputs no image can be built from are recorded as a candidate that failed for good,
+     * so the verify says why. Nothing when the head asks for nothing new.
+     */
+    public void buildCandidate(Task t, String head, Variant v) {
+        Optional<HeadInputs> read = headInputs(t, head, v);
+        if (read.isEmpty()) return;
+        HeadInputs hi = read.get();
+        ReentrantLock lock = locks.computeIfAbsent(t.projectId(), id -> new ReentrantLock());
+        lock.lock();
+        try {
+            Detection d = hi.detection();
+            if (hi.inputs().refusal().isPresent()) {
+                String why = hi.inputs().refusal().get();
+                log.info("the image inputs of task {} at {} are refused: {}", t.id(), head, why);
+                images.refusedCandidate(t.projectId(), t.id(), hi.hash(), v, hi.tag(), ImageBuilder.source(d),
+                        ImageBuilder.baseRef(d), head, d.notes(), "orange: the inputs are refused: " + why);
+                return;
+            }
+            WorkerImage row = images.ensure(t.projectId(), t.id(), hi.hash(), v, hi.tag(), ImageBuilder.source(d),
+                    ImageBuilder.baseRef(d), head, d.notes());
+            if (WorkerImage.BUILDING.equals(row.status())) {
+                UUID run = builder.queue(t.projectId(), t.id(), head, row);
+                if (run != null) log.info("task {} changes the worker image: candidate {} queued", t.id(), row.tag());
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** The image the task's head asks for, as recorded (by this task, another, or the base); empty when none. */
+    public Optional<WorkerImage> candidateFor(UUID taskId, String head, Variant v) {
+        return tasks.findById(taskId).flatMap(t -> resolve(t, head, v).row());
+    }
+
+    /**
+     * The paths of the task's repo that are image inputs at {@code head}: {@link #INPUT_PATTERNS}, and the files
+     * a devcontainer Dockerfile copies (read from the task's worktree while it is at the head).
+     */
+    public Set<String> imageInputPaths(Task t, String head) {
+        Set<String> paths = new TreeSet<>(INPUT_PATTERNS);
+        if (t.projectId() == null || head == null || head.isBlank()) return paths;
+        Path wt = worktrees.resolve(t.id());
+        try {
+            if (!Files.exists(wt.resolve(".git"), LinkOption.NOFOLLOW_LINKS) || !head.equals(Git.head(wt))) {
+                return paths;
+            }
+        } catch (RuntimeException e) {
+            return paths;
+        }
+        paths.addAll(copied(t.projectId(), wt));
+        return paths;
+    }
+
+    /**
+     * The same for a session's work: its head is read from a clone of {@code ref} of the repo's mirror made by
+     * orange's git (no container sees it), and only when the head has a devcontainer at all.
+     */
+    public Set<String> imageInputPaths(UUID projectId, Path mirror, String ref, String head) {
+        Set<String> paths = new TreeSet<>(INPUT_PATTERNS);
+        if (projectId == null || mirror == null || head == null || head.isBlank()) return paths;
+        try {
+            String found = Git.run(mirror, Git.QUICK, "ls-tree", "--name-only", head, "--", ".devcontainer",
+                    ".devcontainer.json");
+            if (found.isBlank()) return paths;
+            paths.addAll(checkouts.read(new BaseCheckouts.BaseHead(null, mirror, null, ref, head), "image-inputs",
+                    clone -> copied(projectId, clone)));
+        } catch (IOException | RuntimeException e) {
+            log.warn("could not read the image inputs of {} at {}: {}", mirror, head, e.toString());
+        }
+        return paths;
+    }
+
+    /** The changed paths that are image inputs ({@link #imageInputPaths}), in their order. */
+    public static List<String> touched(Set<String> inputPaths, Collection<String> changed) {
+        return changed.stream().filter(c -> inputPaths.stream().anyMatch(p -> matches(p, c))).distinct().toList();
+    }
+
+    private static boolean matches(String pattern, String path) {
+        if (pattern.endsWith("/**")) {
+            String dir = pattern.substring(0, pattern.length() - 3);
+            return path.equals(dir) || path.startsWith(dir + "/");
+        }
+        return path.equals(pattern);
+    }
+
+    /** The files a devcontainer build ships from {@code checkout}, beyond the patterns; none without one. */
+    private Set<String> copied(UUID projectId, Path checkout) {
+        Path root = checkout.toAbsolutePath().normalize();
+        if (!Files.exists(root.resolve(".devcontainer.json"), LinkOption.NOFOLLOW_LINKS)
+                && !Files.isDirectory(root.resolve(".devcontainer"), LinkOption.NOFOLLOW_LINKS)) {
+            return Set.of();
+        }
+        Detection d = ImageDetector.detect(root, work.workerImage(projectId).orElse(null),
+                builder.evidenceCommands(projectId));
+        if (d.source() != Detection.Source.DEVCONTAINER) return Set.of();
+        ImageInputs.Inputs inputs = ImageInputs.of(root, d, Variant.PLAIN, builder.layer());
+        return new TreeSet<>(inputs.shippedPaths());
+    }
+
+    /** What a head's inputs are; {@code tag} and {@code hash} also for refused inputs (as {@link #refused} keys them). */
+    private record HeadInputs(Detection detection, ImageInputs.Inputs inputs, String hash, String tag) {}
+
+    /** The head's state, and the row of its inputs if one is recorded. */
+    private record Resolved(HeadImage state, Optional<WorkerImage> row) {
+        static final Resolved SAME = new Resolved(HeadImage.SAME, Optional.empty());
+    }
+
+    private Resolved resolve(Task t, String head, Variant v) {
+        Optional<HeadInputs> read;
+        try {
+            read = headInputs(t, head, v);
+        } catch (RuntimeException e) {
+            log.warn("could not read the image inputs of task {} at {}: {}", t.id(), head, e.toString());
+            return Resolved.SAME;
+        }
+        if (read.isEmpty()) return Resolved.SAME;
+        String hash = read.get().hash();
+        Optional<WorkerImage> current = images.current(t.projectId(), v);
+        if (current.isPresent() && current.get().inputsHash().equals(hash)) return Resolved.SAME;
+        Optional<WorkerImage> row = images.byHash(t.projectId(), hash, v)
+                .filter(r -> !WorkerImage.REMOVED.equals(r.status()));
+        if (row.isEmpty()) return new Resolved(HeadImage.NEEDED, row);
+        HeadImage state = switch (row.get().status()) {
+            case WorkerImage.READY -> HeadImage.READY;
+            case WorkerImage.FAILED -> HeadImage.FAILED;
+            // Recorded but never queued (the queueing failed): queued again.
+            case WorkerImage.BUILDING -> row.get().runId() == null ? HeadImage.NEEDED : HeadImage.PENDING;
+            default -> HeadImage.PENDING;
+        };
+        return new Resolved(state, row);
+    }
+
+    /** The head's inputs, read from the task's worktree while it is at {@code head}; empty when nothing to compare. */
+    private Optional<HeadInputs> headInputs(Task t, String head, Variant v) {
+        if (!containers.enabled() || t.projectId() == null || head == null || head.isBlank()) return Optional.empty();
+        Path wt = worktrees.resolve(t.id()).toAbsolutePath().normalize();
+        if (!Files.exists(wt.resolve(".git"), LinkOption.NOFOLLOW_LINKS) || !head.equals(Git.head(wt))) {
+            return Optional.empty();
+        }
+        Detection d = ImageDetector.detect(wt, work.workerImage(t.projectId()).orElse(null),
+                builder.evidenceCommands(t.projectId()));
+        // A repo that asks for the default image has no inputs to differ by: its runs keep the project's.
+        if (d.source() == Detection.Source.DEFAULT) return Optional.empty();
+        ImageInputs.Inputs inputs = ImageInputs.of(wt, d, v, builder.layer());
+        if (inputs.refusal().isPresent()) {
+            String hash = refusedHash(d, v, inputs.refusal().get());
+            return Optional.of(new HeadInputs(d, inputs, hash, tagOf(t.projectId(), v, hash)));
+        }
+        return Optional.of(new HeadInputs(d, inputs, inputs.hash(), inputs.tag(t.projectId(), v)));
+    }
+
+    private static String tagOf(UUID projectId, Variant v, String hash) {
+        String id = projectId.toString().replace("-", "");
+        return "orange-project-" + id.substring(id.length() - 8) + ":" + v.dbValue() + "-" + hash.substring(0, 16);
+    }
+
+    /**
+     * The task is cancelled: its candidates go ({@code removed}), unless another open task of the project has a
+     * head with the same inputs, which keeps the image as its own. A build in progress here is stopped.
+     */
+    public void cancelled(Task t) {
+        if (t.projectId() == null) return;
+        List<WorkerImage> rows = images.candidatesOf(t.id());
+        if (rows.isEmpty()) return;
+        List<Task> others = tasks.findByProjectAndStatus(t.projectId(), TaskStatus.READY, TaskStatus.RUNNING,
+                TaskStatus.VERIFYING, TaskStatus.VERIFIED, TaskStatus.NEEDS_HUMAN).stream()
+                .filter(o -> !o.id().equals(t.id()) && o.headSha() != null).toList();
+        for (WorkerImage row : rows) {
+            Optional<Task> heir = others.stream().filter(o -> resolve(o, o.headSha(), row.variant()).row()
+                    .map(r -> r.id().equals(row.id())).orElse(false)).findFirst();
+            if (heir.isPresent() && images.handOver(row.id(), t.id(), heir.get().id())) {
+                log.info("candidate {} of cancelled task {} stays: task {} has the same inputs", row.tag(), t.id(),
+                        heir.get().id());
+            }
+        }
+        int n = images.removeCandidates(t.id());
+        if (n > 0) log.info("task {} cancelled: {} candidate image(s) removed", t.id(), n);
+        for (WorkerImage row : rows) {
+            if (row.runId() != null && images.findById(row.id()).map(r -> WorkerImage.REMOVED.equals(r.status()))
+                    .orElse(false)) {
+                builder.cancel(row.runId());
+            }
+        }
+    }
+
     // ─────────────────────────── RunImages ───────────────────────────
 
+    /**
+     * A task's verify of a head whose image inputs are new starts from that head's candidate once it is built;
+     * every other run of a project kind from the project's current image.
+     */
     @Override
     public String imageFor(Run run) {
         if (!PROJECT_KINDS.contains(run.kind()) || !containers.enabled()) return null;
+        Optional<WorkerImage> candidate = headRow(run).filter(r -> WorkerImage.READY.equals(r.status()));
+        if (candidate.isPresent()) {
+            images.touch(candidate.get().id());
+            return candidate.get().tag();
+        }
         return projectOf(run).flatMap(id -> imageFor(id, Variant.PLAIN)).orElse(null);
+    }
+
+    @Override
+    public Optional<String> imageGap(Run run) {
+        return headRow(run).filter(r -> WorkerImage.FAILED.equals(r.status()))
+                .map(r -> r.logTail() == null || r.logTail().isBlank() ? "(no build log)" : r.logTail());
+    }
+
+    /** For a task's verify: the row of the inputs its head asks for, when they are not the current image's. */
+    private Optional<WorkerImage> headRow(Run run) {
+        if (run.kind() != RunKind.VERIFY || run.taskId() == null || !containers.enabled()) return Optional.empty();
+        Task t = tasks.findById(run.taskId()).orElse(null);
+        if (t == null || t.projectId() == null) return Optional.empty();
+        String head = "";
+        try {
+            head = run.input() == null ? "" : Json.mapper().readTree(run.input().data()).path("head_sha").asText("");
+        } catch (Exception e) {
+            return Optional.empty();
+        }
+        return resolve(t, head, verifyVariant(t.projectId())).row();
     }
 
     @Override

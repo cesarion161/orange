@@ -2,6 +2,7 @@ package com.ai.orange.run;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.ai.orange.images.HeadImage;
 import com.ai.orange.json.Json;
 import com.ai.orange.run.ReactorDecision.Action;
 import com.ai.orange.run.ReactorDecision.LastRun;
@@ -32,6 +33,7 @@ class ReactorDecisionTest {
         boolean review;
         boolean evidenceMissing;
         boolean integrationHeld;
+        HeadImage image = HeadImage.SAME;
 
         S(TaskStatus status) {
             this.status = status;
@@ -48,10 +50,11 @@ class ReactorDecisionTest {
         S reviewPassed() { review = true; return this; }
         S evidenceMissing() { evidenceMissing = true; return this; }
         S integrationHeld() { integrationHeld = true; return this; }
+        S image(HeadImage i) { image = i; return this; }
 
         Action decide() {
             return ReactorDecision.decide(new TaskSnapshot(status, failures, active, paused, workspace, head, last,
-                    verify, reviewRequired, review, evidenceMissing, integrationHeld), NEEDS_HUMAN_AFTER);
+                    verify, reviewRequired, review, evidenceMissing, integrationHeld, image), NEEDS_HUMAN_AFTER);
         }
     }
 
@@ -264,5 +267,36 @@ class ReactorDecisionTest {
     @Test
     void aVerifiedTaskWhoseProjectDoesNotPushStaysVerified() {
         assertThat(task(TaskStatus.VERIFIED).head(HEAD).integrationHeld().decide()).isEqualTo(new Action.None());
+    }
+
+    // ── a head whose image inputs differ from the project's (R5 spec §6.5) ──
+
+    @Test
+    void newImageInputsBuildACandidateFirst() {
+        assertThat(task(TaskStatus.VERIFYING).head(HEAD).image(HeadImage.NEEDED).decide())
+                .isEqualTo(new Action.QueueImageBuild(HEAD));
+    }
+
+    @Test
+    void pendingCandidateWaits() {
+        assertThat(task(TaskStatus.VERIFYING).head(HEAD).image(HeadImage.PENDING).decide()).isEqualTo(new Action.None());
+    }
+
+    @Test
+    void readyOrFailedCandidateQueuesVerify() {
+        // A failed candidate is verified too: the verify records the image's gap.
+        for (HeadImage i : List.of(HeadImage.READY, HeadImage.FAILED)) {
+            assertThat(task(TaskStatus.VERIFYING).head(HEAD).image(i).decide()).as(i.name())
+                    .isEqualTo(new Action.QueueVerify(HEAD));
+        }
+    }
+
+    @Test
+    void sameImageQueuesVerifyAsBefore() {
+        assertThat(task(TaskStatus.VERIFYING).head(HEAD).image(HeadImage.SAME).decide())
+                .isEqualTo(new Action.QueueVerify(HEAD));
+        // Once its checks passed, the image is not asked again.
+        assertThat(task(TaskStatus.VERIFYING).head(HEAD).verifyPassed().image(HeadImage.NEEDED).decide())
+                .isEqualTo(new Action.MarkVerified());
     }
 }

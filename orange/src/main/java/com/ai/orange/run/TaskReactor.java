@@ -4,6 +4,8 @@ import com.ai.orange.evidence.EvidenceAsk;
 import com.ai.orange.evidence.EvidenceDetector;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.evidence.TaskEvidence;
+import com.ai.orange.images.HeadImage;
+import com.ai.orange.images.ProjectImages;
 import com.ai.orange.project.ProjectRepository;
 import com.ai.orange.json.Json;
 import com.ai.orange.listener.PgNotificationEvent;
@@ -22,6 +24,7 @@ import com.ai.orange.worktree.WorktreeService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.jooq.JSONB;
@@ -37,7 +40,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * Moves each task along the evidence-gated lifecycle by queueing its next run. It reacts to
  * {@code task_changed} and {@code run_changed}, and sweeps every active task as a backstop.
  * Each reaction locks the task's row, so concurrent reactions decide one at a time and the
- * one-active-run index catches anything else.
+ * one-active-run index catches anything else. {@code image_changed} wakes the verifying tasks of its
+ * project: a candidate image they wait for may be built (R5 spec §6.5).
  */
 @Component
 public class TaskReactor {
@@ -60,6 +64,7 @@ public class TaskReactor {
     private final ProjectRepository projects;
     private final IntegrationProperties integration;
     private final TaskAttention taskAttention;
+    private final ProjectImages projectImages;
     private final TransactionTemplate tx;
 
     public TaskReactor(TaskRepository tasks, RunRepository runs, EvidenceRepository evidence,
@@ -67,7 +72,9 @@ public class TaskReactor {
                        RoutingProperties routing, WorkConventions conventions, RiskPaths riskPaths,
                        RunsProperties props, TaskEvidence taskEvidence, EvidenceAsk evidenceAsk,
                        ProjectRepository projects, IntegrationProperties integration,
-                       TaskAttention taskAttention, PlatformTransactionManager txManager) {
+                       TaskAttention taskAttention, ProjectImages projectImages,
+                       PlatformTransactionManager txManager) {
+        this.projectImages = projectImages;
         this.integration = integration;
         this.taskAttention = taskAttention;
         this.taskEvidence = taskEvidence;
@@ -112,8 +119,12 @@ public class TaskReactor {
     @EventListener
     void onNotification(PgNotificationEvent event) {
         if (!props.loopEnabled()) return;
-        if (!"task_changed".equals(event.channel()) && !"run_changed".equals(event.channel())) return;
         if (event.payload() == null || event.payload().isBlank()) return;
+        if ("image_changed".equals(event.channel())) {
+            onImageChanged(event.payload().strip());
+            return;
+        }
+        if (!"task_changed".equals(event.channel()) && !"run_changed".equals(event.channel())) return;
         UUID taskId;
         try {
             taskId = UUID.fromString(event.payload().strip());
@@ -122,6 +133,23 @@ public class TaskReactor {
         }
         // Off the listener thread: a reaction takes a lock and may wait for it.
         Thread.ofVirtual().name("react-" + taskId).start(() -> safeReact(taskId));
+    }
+
+    /** A project's image changed: its verifying tasks may have a candidate to verify on now. */
+    private void onImageChanged(String payload) {
+        UUID projectId;
+        try {
+            projectId = UUID.fromString(payload);
+        } catch (IllegalArgumentException e) {
+            return;
+        }
+        Thread.ofVirtual().name("react-images-" + projectId).start(() -> {
+            try {
+                for (Task t : tasks.findByProjectAndStatus(projectId, TaskStatus.VERIFYING)) safeReact(t.id());
+            } catch (RuntimeException e) {
+                log.warn("reacting to the images of project {} failed: {}", projectId, e.toString());
+            }
+        });
     }
 
     private void safeReact(UUID taskId) {
@@ -148,23 +176,38 @@ public class TaskReactor {
         boolean reviewRequired = t.status() == TaskStatus.VERIFYING && verifyPassed && !reviewPassed
                 && reviewRequired(t, head);
         boolean evidenceMissing = t.status() == TaskStatus.VERIFYING && !verifyPassed && taskEvidence.missing(t);
+        // Only a head about to be verified asks for its image; it reads the task's worktree.
+        HeadImage image = t.status() == TaskStatus.VERIFYING && !verifyPassed && !evidenceMissing && !active
+                && !paused && head != null && !head.isBlank()
+                ? projectImages.forHead(t, head, projectImages.verifyVariant(t.projectId())) : HeadImage.SAME;
         return new TaskSnapshot(t.status(), t.failures(), active, paused, workspace, head, last, verifyPassed,
                 reviewRequired, reviewPassed, evidenceMissing,
                 t.status() == TaskStatus.VERIFIED && t.repoId() != null
-                        && !(integration.remotePush() && conventions.remotePush(t.projectId(), null)));
+                        && !(integration.remotePush() && conventions.remotePush(t.projectId(), null)),
+                image);
     }
 
     /**
      * Whether {@code head} needs a diff review (remote-first spec §7.3): the {@code review} convention
      * of the task's project (the global one for a task of no project); the task's own {@code review}
-     * and {@code risk} flags decide before its diff is read.
+     * and {@code risk} flags decide before its diff is read. A change to the worker image's inputs is
+     * reviewed whatever the convention says (R5 spec §6.5).
      */
     private boolean reviewRequired(Task t, String head) {
         ReviewPolicy.Mode mode = conventions.review(t.projectId(), null);
-        if (mode != ReviewPolicy.Mode.RISKY) return ReviewPolicy.required(mode, false, false);
+        if (mode == ReviewPolicy.Mode.ALWAYS) return true;
         JsonNode meta = metadata(t);
-        if (meta.path("review").asBoolean(false) || meta.path("risk").asBoolean(false)) return true;
-        return ReviewPolicy.required(mode, false, riskPaths.touches(worktrees.resolve(t.id()), worktrees.base(t.id()).ref(), head));
+        boolean taskAsks = meta.path("review").asBoolean(false) || meta.path("risk").asBoolean(false);
+        if (mode == ReviewPolicy.Mode.RISKY && taskAsks) return true;
+        Optional<List<String>> changed = riskPaths.changed(worktrees.resolve(t.id()), worktrees.base(t.id()).ref(), head);
+        boolean risky = changed.map(riskPaths::anyRisky).orElse(true);
+        return ReviewPolicy.required(mode, taskAsks, risky, !imageInputsTouched(t, head, changed).isEmpty());
+    }
+
+    /** The paths of the head's diff that are image inputs; none when the diff cannot be read. */
+    private List<String> imageInputsTouched(Task t, String head, Optional<List<String>> changed) {
+        if (changed.isEmpty() || changed.get().isEmpty()) return List.of();
+        return ProjectImages.touched(projectImages.imageInputPaths(t, head), changed.get());
     }
 
     private static JsonNode metadata(Task t) {
@@ -187,7 +230,12 @@ public class TaskReactor {
             }
             case Action.QueueFix a -> queue(task, RunKind.CI_FIX, "ci_fixer", feedbackInput(a.feedback()));
             case Action.QueueVerify a -> queue(task, RunKind.VERIFY, ACTOR, headInput(a.headSha()));
-            case Action.QueueDiffReview a -> queue(task, RunKind.DIFF_REVIEW, "reviewer", headInput(a.headSha()));
+            case Action.QueueImageBuild a -> {
+                // A fetch and a queueing of their own: after the commit, never under the task's lock.
+                String head = a.headSha();
+                return () -> projectImages.buildCandidate(task, head, projectImages.verifyVariant(task.projectId()));
+            }
+            case Action.QueueDiffReview a -> queue(task, RunKind.DIFF_REVIEW, "reviewer", reviewInput(task, a.headSha()));
             case Action.QueueIntegrate a -> queue(task, RunKind.INTEGRATE, ACTOR, headInput(a.headSha()));
             case Action.MarkVerified a -> {
                 if (tasks.transitionStatus(task.id(), TaskStatus.VERIFYING, TaskStatus.VERIFIED)) {
@@ -237,6 +285,16 @@ public class TaskReactor {
         } catch (Exception e) {
             return JSONB.valueOf("{}");
         }
+    }
+
+    /** The head, and the image inputs its diff touches: the reviewer is told (R5 spec §6.5). */
+    private JSONB reviewInput(Task task, String headSha) {
+        ObjectNode input = Json.mapper().createObjectNode().put("head_sha", headSha);
+        Optional<List<String>> changed = riskPaths.changed(worktrees.resolve(task.id()), worktrees.base(task.id()).ref(),
+                headSha);
+        List<String> image = imageInputsTouched(task, headSha, changed);
+        if (!image.isEmpty()) image.forEach(input.putArray("image_inputs")::add);
+        return JSONB.valueOf(input.toString());
     }
 
     private static JSONB headInput(String headSha) {

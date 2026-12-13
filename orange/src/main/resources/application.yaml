@@ -98,7 +98,9 @@ orange:
     risk:
       min-tier: large
       min-effort: high
-      paths: ["**/auth/**", "**/migrations/**", "**/db/migration/**", "**/payments/**", "infra/**", ".github/workflows/**"]
+      # The worker image's inputs (R5 spec §6.5) are reviewed whatever the review convention says; they are risky too.
+      paths: ["**/auth/**", "**/migrations/**", "**/db/migration/**", "**/payments/**", "infra/**", ".github/workflows/**",
+              ".orange/**", ".devcontainer/**", ".devcontainer.json"]
     escalation:
       tier-up-after-failures: 2
       needs-human-after-failures: 3

@@ -118,6 +118,15 @@ public class TaskRepository {
                 .fetch(TASKS.ID);
     }
 
+    /** The project's tasks of these statuses, oldest first. */
+    public List<Task> findByProjectAndStatus(UUID projectId, TaskStatus... statuses) {
+        return dsl.selectFrom(TASKS)
+                .where(TASKS.PROJECT_ID.eq(projectId)
+                        .and(TASKS.STATUS.in(java.util.Arrays.stream(statuses).map(TaskStatus::dbValue).toList())))
+                .orderBy(TASKS.CREATED_AT.asc(), TASKS.ID.asc())
+                .fetch().map(TaskRepository::toDomain);
+    }
+
     /**
      * Atomically transitions a task's status. Returns true if the row was
      * updated; false if the current status no longer matches {@code expected}.

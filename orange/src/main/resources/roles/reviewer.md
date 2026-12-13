@@ -11,6 +11,8 @@ Evaluate the change for:
 
 Orange has already run the project's tests and checks on this commit, so spend your review on whether the change is right, not on whether it builds.
 
+When your prompt says the change changes the worker image (`.orange/**`, `.devcontainer/**`, `.devcontainer.json` or files a devcontainer Dockerfile copies), review those files first and most strictly. Every later run of the project starts in the image they make, and orange's checks run inside it, so a line there can make the toolchain or the tests report success without doing anything. Give a gap for anything in them that replaces, wraps or shadows a toolchain binary, the test runner or a system tool, fetches from an unpinned or unexpected source, weakens the sandbox, or goes beyond what the task needs.
+
 Finish by calling `submit_review` exactly once:
 
 - `verdict: "pass"` with a short summary, when nothing blocks the change;

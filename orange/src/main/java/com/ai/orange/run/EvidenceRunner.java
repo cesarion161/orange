@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -62,6 +63,10 @@ public class EvidenceRunner implements RunExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(EvidenceRunner.class);
     static final String STATUS_COMMAND = "git status --porcelain";
+    /** The evidence kind, command and output of a head whose worker image does not build (R5 spec §6.5). */
+    public static final String IMAGE_KIND = "image";
+    public static final String IMAGE_COMMAND = "worker image";
+    public static final String IMAGE_GAP = "the worker image does not build: ";
     /** How long a killed command gets to release its output pipe. */
     private static final long DRAIN_MILLIS = 2_000;
     /** How long a removed container's client gets to end before the container is removed once more. */
@@ -198,11 +203,13 @@ public class EvidenceRunner implements RunExecutor {
         String head = inputHead(run);
         lifecycle.started(run, Json.mapper().createObjectNode().put("head_sha", head));
         String image = null;
+        Optional<String> imageGap = Optional.empty();
         try {
             // The project's toolchain: once per run, and only for commands that run in containers.
             if (containers != null && containers.enabled()) {
                 try {
                     image = images.imageFor(run);
+                    imageGap = images.imageGap(run);
                 } catch (RuntimeException e) {
                     // The project's image, not orange's: nothing is recorded, nothing counts, nothing pauses.
                     log.error("verify run {}: could not look up its project's image: {}", run.id(), e.toString());
@@ -210,7 +217,7 @@ public class EvidenceRunner implements RunExecutor {
                 }
             }
             if (run.kind() == RunKind.EVIDENCE_TRIAL) return trial(run, image);
-            return run.attendedSessionId() != null ? verifySession(run, image) : verify(run, head, image);
+            return run.attendedSessionId() != null ? verifySession(run, image) : verify(run, head, image, imageGap);
         } catch (LeaseLost e) {
             log.warn("verify run {} lost its lease; stopping", run.id());
             return lifecycle.fromRow(run.id());
@@ -279,7 +286,8 @@ public class EvidenceRunner implements RunExecutor {
         return conclude(run, outcome);
     }
 
-    private RunResult verify(Run run, String head, String image) {
+    /** @param imageGap the head asks for a worker image that does not build: its log tail, the head's gap */
+    private RunResult verify(Run run, String head, String image, Optional<String> imageGap) {
         Path wt = run.taskId() == null ? null : worktrees.resolve(run.taskId());
         if (wt == null || head.isBlank() || !Files.exists(wt.resolve(".git"))) {
             log.error("verify run {}: no worktree or head to verify (task {}, head '{}')", run.id(), run.taskId(), head);
@@ -297,6 +305,16 @@ public class EvidenceRunner implements RunExecutor {
             String listing = tail(String.join("\n", dirty) + "\n");
             evidence.record(run.taskId(), run.id(), head, "custom", STATUS_COMMAND, null, listing, false);
             gaps.add(new EvidenceGap("custom", STATUS_COMMAND, null, listing));
+        }
+
+        if (imageGap.isPresent()) {
+            // The head's image inputs do not build: nothing can run on the image it asks for. That is the head's
+            // gap, which sends the task back for a fix and counts; the commands wait for an image that builds.
+            String why = IMAGE_GAP + lastChars(imageGap.get(), Math.max(0, props.outputTailChars() - IMAGE_GAP.length()));
+            evidence.record(run.taskId(), run.id(), head, IMAGE_KIND, IMAGE_COMMAND, null, why, false);
+            gaps.add(new EvidenceGap(IMAGE_KIND, IMAGE_COMMAND, null, why));
+            log.info("verify run {}: the worker image of {} does not build", run.id(), head);
+            return conclude(run, new RunOutcome.Verification(false, false, gaps));
         }
 
         long deadline = System.nanoTime() + runsProps.timeout(RunKind.VERIFY).toNanos();
@@ -504,7 +522,10 @@ public class EvidenceRunner implements RunExecutor {
     }
 
     private String tail(String text) {
-        int max = props.outputTailChars();
+        return lastChars(text, props.outputTailChars());
+    }
+
+    private static String lastChars(String text, int max) {
         return text.length() <= max ? text : text.substring(text.length() - max);
     }
 

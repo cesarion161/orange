@@ -32,8 +32,10 @@ public class WorkerImageRepository {
 
     /**
      * The row for this project, inputs and variant, made {@code building} when new. An existing row comes
-     * back as it is, except that a {@code removed} one starts over ({@code building}, no attempts), and a
-     * candidate seen again without a task ({@code taskIdOrNull} null) loses its task: it became the base's.
+     * back as it is, except that a {@code removed} one starts over ({@code building}, no attempts, the asker's),
+     * and a candidate seen again without a task ({@code taskIdOrNull} null) loses its task: it became the base's.
+     * A task that asks for inputs another task's candidate (or the base) has already recorded gets that row as
+     * it is: the image is the same.
      * Without a task the base asks for these inputs now: the row's {@code current_at} is now, and once it is
      * {@code ready} it is the base's {@link #current} image.
      */
@@ -68,8 +70,9 @@ public class WorkerImageRepository {
                 .set(WORKER_IMAGES.BASE_REF, DSL.when(removed, baseRef).otherwise(WORKER_IMAGES.BASE_REF))
                 .set(WORKER_IMAGES.HEAD_SHA, DSL.when(removed, headSha).otherwise(WORKER_IMAGES.HEAD_SHA))
                 .set(WORKER_IMAGES.NOTES, DSL.when(removed, notesJson).otherwise(WORKER_IMAGES.NOTES))
-                .set(WORKER_IMAGES.TASK_ID, taskIdOrNull == null
-                        ? DSL.inline((UUID) null) : WORKER_IMAGES.TASK_ID)
+                // A removed row starts over as the asker's: a candidate of this task, or the base's.
+                .set(WORKER_IMAGES.TASK_ID, taskIdOrNull == null ? DSL.inline((UUID) null)
+                        : DSL.when(removed, DSL.val(taskIdOrNull)).otherwise(WORKER_IMAGES.TASK_ID))
                 .set(WORKER_IMAGES.CURRENT_AT, taskIdOrNull == null
                         ? DSL.currentOffsetDateTime() : WORKER_IMAGES.CURRENT_AT)
                 .returning().fetchOne());
@@ -150,6 +153,63 @@ public class WorkerImageRepository {
                 .and(WORKER_IMAGES.TASK_ID.isNull());
         return dsl.fetchExists(WORKER_IMAGES, base.and(WORKER_IMAGES.STATUS.ne(WorkerImage.REMOVED)))
                 && !dsl.fetchExists(WORKER_IMAGES, base.and(WORKER_IMAGES.STATUS.eq(WorkerImage.READY)));
+    }
+
+    /**
+     * The project's row of these inputs and variant, whoever recorded it (the base, or any task's candidate: the
+     * image is the same), {@code removed} included.
+     */
+    public Optional<WorkerImage> byHash(UUID projectId, String hash, Variant v) {
+        return dsl.selectFrom(WORKER_IMAGES)
+                .where(WORKER_IMAGES.PROJECT_ID.eq(projectId).and(WORKER_IMAGES.INPUTS_HASH.eq(hash))
+                        .and(WORKER_IMAGES.VARIANT.eq(v.dbValue())))
+                .fetchOptional().map(WorkerImageRepository::toDomain);
+    }
+
+    /**
+     * A task's candidate for inputs no image can be built from: {@code failed}, deterministic, {@code why} as
+     * its log, never the base's ({@code current_at} null). An existing row is left as it is unless it was
+     * {@code removed}: then it is this refusal, the task's.
+     */
+    public void refusedCandidate(UUID projectId, UUID taskId, String hash, Variant v, String tag, String source,
+                                 String baseRef, String headSha, List<String> notes, String why) {
+        JSONB notesJson = json(notes);
+        dsl.insertInto(WORKER_IMAGES)
+                .set(WORKER_IMAGES.PROJECT_ID, projectId)
+                .set(WORKER_IMAGES.TASK_ID, taskId)
+                .set(WORKER_IMAGES.INPUTS_HASH, hash)
+                .set(WORKER_IMAGES.VARIANT, v.dbValue())
+                .set(WORKER_IMAGES.TAG, tag)
+                .set(WORKER_IMAGES.SOURCE, source)
+                .set(WORKER_IMAGES.BASE_REF, baseRef)
+                .set(WORKER_IMAGES.HEAD_SHA, headSha)
+                .set(WORKER_IMAGES.NOTES, notesJson)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.FAILED)
+                .set(WORKER_IMAGES.FAILURE_KIND, WorkerImage.DETERMINISTIC)
+                .set(WORKER_IMAGES.LOG_TAIL, why)
+                .onConflict(WORKER_IMAGES.PROJECT_ID, WORKER_IMAGES.INPUTS_HASH, WORKER_IMAGES.VARIANT)
+                .doUpdate()
+                .set(WORKER_IMAGES.STATUS, WorkerImage.FAILED)
+                .set(WORKER_IMAGES.FAILURE_KIND, WorkerImage.DETERMINISTIC)
+                .set(WORKER_IMAGES.LOG_TAIL, why)
+                .set(WORKER_IMAGES.HEAD_SHA, headSha)
+                .set(WORKER_IMAGES.NOTES, notesJson)
+                .set(WORKER_IMAGES.TASK_ID, taskId)
+                .where(WORKER_IMAGES.STATUS.eq(WorkerImage.REMOVED))
+                .execute();
+    }
+
+    /** The task's candidates not yet removed. */
+    public List<WorkerImage> candidatesOf(UUID taskId) {
+        return dsl.selectFrom(WORKER_IMAGES)
+                .where(WORKER_IMAGES.TASK_ID.eq(taskId).and(WORKER_IMAGES.STATUS.ne(WorkerImage.REMOVED)))
+                .orderBy(WORKER_IMAGES.CREATED_AT.asc()).fetch(WorkerImageRepository::toDomain);
+    }
+
+    /** A candidate of {@code from} becomes {@code to}'s, whose head has the same inputs. False when it is not {@code from}'s. */
+    public boolean handOver(UUID id, UUID from, UUID to) {
+        return dsl.update(WORKER_IMAGES).set(WORKER_IMAGES.TASK_ID, to)
+                .where(WORKER_IMAGES.ID.eq(id).and(WORKER_IMAGES.TASK_ID.eq(from))).execute() > 0;
     }
 
     /** The image a task's change would use: its row by inputs and variant, only while it is the task's. */

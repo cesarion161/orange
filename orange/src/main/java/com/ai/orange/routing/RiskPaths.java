@@ -3,6 +3,8 @@ package com.ai.orange.routing;
 import com.ai.orange.worktree.Git;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -30,16 +32,29 @@ public class RiskPaths {
      * so a move out of a risk path or a quoted non-ASCII name is not missed.
      */
     public boolean touches(Path repo, String from, String to) {
+        return changed(repo, from, to).map(names -> names.stream().anyMatch(routing::isRiskPath)).orElse(true);
+    }
+
+    /** Whether one of {@code paths} is a risk path. */
+    public boolean anyRisky(List<String> paths) {
+        return paths.stream().anyMatch(routing::isRiskPath);
+    }
+
+    /**
+     * The paths the work changed, read as {@link #touches} reads them; empty (with a warning) when the diff
+     * cannot be read.
+     */
+    public Optional<List<String>> changed(Path repo, String from, String to) {
         if (from == null || from.isBlank() || to == null || to.isBlank()) {
             log.warn("no diff to read in {} ({}..{}): counting it as risky", repo, from, to);
-            return true;
+            return Optional.empty();
         }
         try {
             String names = Git.run(repo, Git.QUICK, "diff", "--name-only", "--no-renames", "-z", from + "..." + to);
-            return Arrays.stream(names.split("\0")).filter(n -> !n.isEmpty()).anyMatch(routing::isRiskPath);
+            return Optional.of(Arrays.stream(names.split("\0")).filter(n -> !n.isEmpty()).toList());
         } catch (RuntimeException e) {
             log.warn("could not read the diff {}..{} in {}: counting it as risky ({})", from, to, repo, e.toString());
-            return true;
+            return Optional.empty();
         }
     }
 }

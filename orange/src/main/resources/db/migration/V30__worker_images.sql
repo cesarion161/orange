@@ -51,3 +51,8 @@ ALTER TABLE evidence_trials ADD COLUMN image_tag text;
 ALTER TABLE evidence_trials DROP CONSTRAINT evidence_trials_project_id_repo_id_head_sha_key;
 ALTER TABLE evidence_trials ADD CONSTRAINT evidence_trials_head_image_key
     UNIQUE NULLS NOT DISTINCT (project_id, repo_id, head_sha, image_tag);
+
+-- A head whose worker image does not build is a gap of its own kind (R5 spec §6.5).
+ALTER TABLE evidence DROP CONSTRAINT evidence_kind_check;
+ALTER TABLE evidence ADD CONSTRAINT evidence_kind_check CHECK (kind IN ('tests', 'build', 'lint', 'custom',
+    'diff_review', 'screenshot', 'manual', 'image'));

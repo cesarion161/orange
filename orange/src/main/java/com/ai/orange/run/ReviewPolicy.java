@@ -7,6 +7,10 @@ import com.fasterxml.jackson.databind.JsonNode;
  * review is optional. The {@code review} convention says {@code never}, {@code risky} (the default:
  * a task that asks for one, or work that is risky) or {@code always}. A task's own flag adds a review
  * under {@code risky} but never overrides {@code never}, which is the user's word.
+ *
+ * <p>One exception (R5 spec §6.5, builder's call): a change to the worker image's inputs is always reviewed,
+ * {@code never} included. A merged fragment shapes the sandbox of every later run of the project, and can make
+ * a toolchain report success, which no check of orange's can see.
  */
 public final class ReviewPolicy {
 
@@ -26,7 +30,9 @@ public final class ReviewPolicy {
 
     private ReviewPolicy() {}
 
-    public static boolean required(Mode mode, boolean taskAsks, boolean risky) {
+    /** @param imageInputs the work changes the worker image's inputs */
+    public static boolean required(Mode mode, boolean taskAsks, boolean risky, boolean imageInputs) {
+        if (imageInputs) return true;
         return switch (mode) {
             case NEVER -> false;
             case RISKY -> taskAsks || risky;

@@ -5,6 +5,7 @@ import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.evidence.EvidenceAsk;
 import com.ai.orange.evidence.EvidenceRepository;
+import com.ai.orange.images.ProjectImages;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.SpaceItem;
@@ -27,6 +28,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import org.jooq.JSONB;
@@ -80,12 +82,14 @@ public class SessionClosing {
     private final RiskPaths riskPaths;
     private final EvidenceAsk evidenceAsk;
     private final SessionChecks sessionChecks;
+    private final ProjectImages projectImages;
 
     public SessionClosing(SessionRepository sessions, SessionService sessionService, VerdictRepository verdicts,
                           RunRepository runs, EvidenceRepository evidence, SessionWorkRepository work,
                           WorkConventions conventions, SpaceService space, AttentionService attention,
                           AttentionRepository attentionItems, RiskPaths riskPaths, EvidenceAsk evidenceAsk,
-                          SessionChecks sessionChecks) {
+                          SessionChecks sessionChecks, ProjectImages projectImages) {
+        this.projectImages = projectImages;
         this.sessionChecks = sessionChecks;
         this.evidenceAsk = evidenceAsk;
         this.sessions = sessions;
@@ -165,10 +169,18 @@ public class SessionClosing {
                         .put("head_sha", check.headSha()).put("branch", check.branch());
                 if (check.baseSha() != null) next.put("base_sha", check.baseSha());
                 if (check.baseBranch() != null) next.put("base_branch", check.baseBranch());
-                boolean reviewable = conventions.done(s.projectId(), s.id()).contains(WorkConventions.EVIDENCE)
+                boolean reviewable = false;
+                if (conventions.done(s.projectId(), s.id()).contains(WorkConventions.EVIDENCE)
                         && check.baseSha() != null && !check.baseSha().equals(check.headSha())
-                        && !evidence.sessionHasPassingDiffReview(s.id(), check.headSha())
-                        && reviewRequired(s, check);
+                        && !evidence.sessionHasPassingDiffReview(s.id(), check.headSha())) {
+                    Optional<Path> mirror = sessionChecks.mirrorOf(s);
+                    Optional<List<String>> changed = mirror.flatMap(m -> riskPaths.changed(m, check.baseSha(),
+                            check.headSha()));
+                    List<String> image = imageInputsTouched(s, check, mirror, changed);
+                    // The reviewer is told (R5 spec §6.5).
+                    if (!image.isEmpty()) image.forEach(next.putArray("image_inputs")::add);
+                    reviewable = reviewRequired(s, changed, !image.isEmpty());
+                }
                 boolean nothingNew = check.baseSha() != null && check.baseSha().equals(check.headSha());
                 if (nothingNew) {
                     // The base already has this commit: there is nothing to review, rebase or push, and
@@ -302,13 +314,23 @@ public class SessionClosing {
     // ─────────────────────────── the ends ───────────────────────────
 
     /** A gap goes back into the session: the stop hook blocks the stop with it. */
-    /** Whether the {@code review} convention asks for a diff review of this work (remote-first spec §7.3). */
-    private boolean reviewRequired(Session s, RunOutcome.SessionCheck check) {
+    /**
+     * Whether the {@code review} convention asks for a diff review of this work (remote-first spec §7.3); a
+     * change to the worker image's inputs is reviewed whatever it says (R5 spec §6.5). A diff that cannot be
+     * read counts as risky.
+     */
+    private boolean reviewRequired(Session s, Optional<List<String>> changed, boolean imageInputs) {
         ReviewPolicy.Mode mode = conventions.review(s.projectId(), s.id());
-        if (mode != ReviewPolicy.Mode.RISKY) return ReviewPolicy.required(mode, false, false);
-        Optional<Path> mirror = sessionChecks.mirrorOf(s);
-        boolean risky = mirror.isEmpty() || riskPaths.touches(mirror.get(), check.baseSha(), check.headSha());
-        return ReviewPolicy.required(mode, false, risky);
+        boolean risky = changed.map(riskPaths::anyRisky).orElse(true);
+        return ReviewPolicy.required(mode, false, risky, imageInputs);
+    }
+
+    /** The paths of the work's diff that are image inputs; none when the diff cannot be read. */
+    private List<String> imageInputsTouched(Session s, RunOutcome.SessionCheck check, Optional<Path> mirror,
+                                            Optional<List<String>> changed) {
+        if (mirror.isEmpty() || changed.isEmpty() || changed.get().isEmpty()) return List.of();
+        return ProjectImages.touched(projectImages.imageInputPaths(s.projectId(), mirror.get(),
+                SessionChecks.checkRef(s.id()), check.headSha()), changed.get());
     }
 
     static String notOnGithubKey(Session s) {

@@ -1,5 +1,6 @@
 package com.ai.orange.run;
 
+import com.ai.orange.images.HeadImage;
 import com.ai.orange.json.Json;
 import com.ai.orange.task.TaskStatus;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -22,7 +23,8 @@ import org.jooq.JSONB;
  *       failed fix; otherwise implement (with review gaps as feedback, or a failed attempt's own
  *       feedback);</li>
  *   <li>verifying or verified, and the worktree moved under orange → a person;</li>
- *   <li>verifying → verify, then a diff review when the review policy asks for one, then verified;</li>
+ *   <li>verifying → when the head's image inputs are new, their candidate image first (and a wait while it
+ *       builds); then verify, then a diff review when the review policy asks for one, then verified;</li>
  *   <li>verified → integrate;</li>
  *   <li>anything else → nothing.</li>
  * </ol>
@@ -47,11 +49,13 @@ public final class ReactorDecision {
      * @param evidenceMissing    the task's project asks for evidence and has no evidence commands in force
      * @param integrationHeld    the task is of a repo whose project does not push ({@code remote-push} off):
      *                           a mirror has no other base to integrate onto, so the work stays verified
+     * @param image              what the head asks of the worker image ({@link HeadImage}); read only for a
+     *                           verifying task whose head has not passed its checks, else {@link HeadImage#SAME}
      */
     public record TaskSnapshot(TaskStatus status, int failures, boolean hasActiveRun, boolean paused,
                                boolean workspaceAvailable, String headSha, LastRun lastRun, boolean verifyPassed,
                                boolean reviewRequired, boolean reviewPassed, boolean evidenceMissing,
-                               boolean integrationHeld) {}
+                               boolean integrationHeld, HeadImage image) {}
 
     public sealed interface Action {
         /** @param feedback a JSON array of {@code {source, summary, detail}}, or null */
@@ -60,6 +64,9 @@ public final class ReactorDecision {
         record QueueFix(JSONB feedback) implements Action {}
 
         record QueueVerify(String headSha) implements Action {}
+
+        /** The head's image inputs are new: their candidate image is built before the verify (R5 spec §6.5). */
+        record QueueImageBuild(String headSha) implements Action {}
 
         record QueueDiffReview(String headSha) implements Action {}
 
@@ -93,7 +100,14 @@ public final class ReactorDecision {
                 if (worktreeMoved(last)) yield new Action.NeedsHuman("worktree_moved");
                 if (s.headSha() == null || s.headSha().isBlank()) yield new Action.None();
                 if (!s.verifyPassed()) {
-                    yield s.evidenceMissing() ? new Action.WaitForEvidence() : new Action.QueueVerify(s.headSha());
+                    if (s.evidenceMissing()) yield new Action.WaitForEvidence();
+                    yield switch (s.image() == null ? HeadImage.SAME : s.image()) {
+                        case NEEDED -> new Action.QueueImageBuild(s.headSha());
+                        // A candidate building or waiting for another try: its end wakes the reactor.
+                        case PENDING -> new Action.None();
+                        // A failed candidate is verified too: the verify records it as the head's gap.
+                        case SAME, READY, FAILED -> new Action.QueueVerify(s.headSha());
+                    };
                 }
                 if (s.reviewRequired() && !s.reviewPassed()) yield new Action.QueueDiffReview(s.headSha());
                 yield new Action.MarkVerified();
@@ -143,6 +157,9 @@ public final class ReactorDecision {
             String summary;
             if (EvidenceRunner.STATUS_COMMAND.equals(g.command())) {
                 summary = "Uncommitted or untracked files are left in the worktree: commit or remove them";
+            } else if (EvidenceRunner.IMAGE_KIND.equals(g.source())) {
+                summary = "The worker image does not build from this branch's image inputs (.orange/worker.Dockerfile, "
+                        + "the devcontainer): fix them so it builds";
             } else if (g.exitCode() != null && g.exitCode() == -1) {
                 summary = "`" + g.command() + "` timed out";
             } else {
