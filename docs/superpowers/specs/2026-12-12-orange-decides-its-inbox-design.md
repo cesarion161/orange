@@ -27,7 +27,7 @@ None of these needed the user's judgement. Each needed either a decision orange 
 1. **Plans.** A plan dispatches unless it trips the critical list. The planner's `ask_first` goes to a decision run before it can reach the user.
 2. **Evidence.** orange puts the commands it detected in force itself, once they have passed on the project's base in a container (decision D1).
 3. **Stuck tasks.** orange tries to unstick a task from the project's facts before asking. The number of tries per task is capped.
-4. **Proposed projects.** A repo the user works in becomes an active project without asking (decision D2). Archiving stays a tap.
+4. **Proposed projects.** ~~A repo the user works in becomes an active project without asking (decision D2).~~ Replaced by the user's decision of 2026-12-13 (§5.4): orange never tracks a repo by itself; a new repo waits as a quiet proposal, and the user tracks it with one explicit action.
 5. **Session items.** Items about the user's own sessions expire when the session moves on, ends or goes stale. "Finished and idle" notes leave the inbox for the brief (decision D3).
 6. **One definition of "ask the user".** The critical list (`CriticalActions`) guards orange's own decisions as it already guards a chat's calls.
 7. **The PR #45 minors:**
@@ -126,12 +126,17 @@ When a task goes `needs_human`:
 
 **Undo.** The reopen is visible in the task's events. The user's cancel or reopen work as before.
 
-### 5.4 Proposed projects (`project_proposed`), decision D2
+### 5.4 Proposed projects (`project_proposed`): explicit tracking (D2 replaced, 2026-12-13)
 
-- **A repo the user works in with a GitHub remote** becomes an `active` project at once. orange files its `project_proposed` item and resolves it itself at once (`confirm`, with a one-line rationale), so it shows where decisions show: in the brief, in the steering start context's count and in a chat with its undo ("To stop tracking it, archive it."); a space note says "orange is tracking new-web (healthara/new-web) since …; archive it from a chat to stop".
-- **A repo without a GitHub remote** stays `proposed` and silent. orange cannot close its sessions anyway, and the existing `repo_not_on_github` note already says so once. Its sessions are still judged, as today.
+D2 as answered on 2026-12-12 (every repo with a GitHub remote the user works in becomes an active project at once, filed and resolved by orange) is **replaced** by the user's decision of 2026-12-13: "I don't want it to be tracked automatically. Maybe let's make some simple action which I or claude can take in order for it to be tracked?"
+
+- **A repo orange has not seen** becomes a `proposed` project, as before D2, but **quietly**: no attention item, GitHub remote or not (only critical things reach the user). A checkout on GitHub is linked to its repo. `orange_projects` lists proposed projects. A checkout of a repo already in a project joins it, as before.
+- **Tracking is one explicit action**, all through the usual activation path (`ProjectService.update` to `active`, so `ProjectActivated` follows and with it D1's evidence trial):
+  - `orange_track {repo}` on `/mcp/steering`: `repo` is `owner/name`, a GitHub URL, or the path of a checkout orange knows. It activates that repo's project (whatever its status), creates one named after the repo when orange has none (once the mirror clones), and says so when the project is active already. It answers with the project and what happens next.
+  - The plugin's `/orange:track [owner/name | URL]`, typed in any Claude Code session: with no argument Claude reads the checkout's `git remote get-url origin` and calls `orange_track` with it.
+  - In a web chat, `orange_track` is on the critical list and typable: a typed "track owner/name" (or a URL or a path) acts without a tap and is audited with an undo that archives the project; otherwise it is a Confirm card.
+- **At start**, open `project_proposed` items from earlier versions are closed by orange without an answer ("left proposed"), their projects left proposed.
 - **Archiving** stays on the critical list (a tap).
-- **Activation then follows the usual path:** the evidence trial of §5.2 runs on the new project.
 
 ### 5.5 Session items, decision D3
 
@@ -196,19 +201,19 @@ Its shape is the judge's: no tools but its MCP tool, an empty directory, facts f
   - one where the fake escalates reaches the inbox with the proposed answer;
   - a stuck task is reopened once by orange, then asks;
   - a detected `sh test.sh` passes its trial and goes in force, and a failing one files the item with the output;
-  - a new repo with a GitHub remote becomes active with no item;
+  - a new repo with a GitHub remote stays proposed with no item, and `orange_track` activates it (§5.4, 2026-12-13);
   - a stale session's items resolve `stale` on sweep;
   - a decision answer that would approve planner-proposed evidence is filed, not acted on.
 - **FakeClaude scenarios:** `[[fake:decide-answer]]`, `[[fake:decide-escalate]]`, `[[fake:decide-low]]`.
 - **The minors:** a secret split across two chunks never appears in any SSE `chunk`; a message stored after the run started types its command; `docs/api` is not typable, while a known `owner/name` is.
 - **Live on the VPS:**
-  - after deploy, the 7 proposed projects are active;
+  - after deploy, the 7 proposed projects stay proposed and their items are closed quietly; the user tracks the ones they want (§5.4, 2026-12-13);
   - the trial puts `sh test.sh` in force on orange-sandbox (already in force: skipped) and fails on orange-ai (Docker needed: filed with the reason, until R5);
   - the old idle and stale session items are gone.
 
 ## 10. Decisions for the user (answered 2026-12-12: yes to D1, D2 and D3)
 - **D1, orange's own evidence.** May orange put the commands it detected in force itself, once they pass on the base in a container? Recommended: yes. The commands come from orange's fixed table, not from the repo or a model, and the trial proves them. The planner's proposed commands stay a tap.
-- **D2, proposed projects.** Should every repo with a GitHub remote that the user works in become an active project without asking? Recommended: yes, with archiving as a tap from a chat. The alternative is one item per new repo, as today.
+- **D2, proposed projects.** Should every repo with a GitHub remote that the user works in become an active project without asking? Recommended: yes, with archiving as a tap from a chat. The alternative is one item per new repo, as today. **Replaced on 2026-12-13 by the user: no automatic tracking and no item; an explicit track action instead (§5.4).**
 - **D3, idle notes.** Should "finished and is idle" stop being an inbox item and become a line in the brief? Recommended: yes. Pushes for questions and permission prompts stay.
 
 ## 11. Left to the builder
@@ -243,4 +248,4 @@ Its shape is the judge's: no tools but its MCP tool, an empty directory, facts f
 7. **V29 also adds `attention_items.rationale`.**
    - `resolved_by` and `resolution` are free text today, and `orange`, `stale`, `moved_to_brief` and `superseded` need no constraint change.
    - `ChatInbox` posts its closing line for any resolver. The new line is "orange decided: …" when the resolver is `orange` and it has a rationale.
-   - The one-off start sweep (idempotent) resolves the open `session_idle` items, applies §5.4 to open proposals and §5.5's staleness to old session items.
+   - The one-off start sweep (idempotent) resolves the open `session_idle` items, closes open proposals quietly without activating them (§5.4 as amended on 2026-12-13) and §5.5's staleness to old session items.

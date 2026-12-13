@@ -72,12 +72,18 @@ class SteeringAuditIT {
     final List<UUID> runIds = new ArrayList<>();
     Project project;
     Project other;
+    /** A project orange proposed from a session in an unknown GitHub repo: what the user tracks. */
+    Project proposed;
+    String proposedKey;
     Chat chat;
 
     @BeforeEach
     void setUp() {
         project = projects.create(tag, null);
         other = projects.create(tag + "-other", null);
+        proposed = projectRows.insert(tag + "-proposed", Project.PROPOSED, null);
+        proposedKey = "me/" + tag + "-proposed";
+        repos.insertIfAbsent(proposed.id(), RepoKey.of(proposedKey), "main");
         chat = chats.create(tag, Chat.USER, null, null, project.id());
     }
 
@@ -85,7 +91,7 @@ class SteeringAuditIT {
     void clean() {
         dsl.deleteFrom(STEERING_AUDIT).where(STEERING_AUDIT.CHAT_ID.eq(chat.id())).execute();
         dsl.deleteFrom(CHATS).where(CHATS.TITLE.eq(tag)).execute();
-        for (Project p : List.of(project, other)) {
+        for (Project p : List.of(project, other, proposed)) {
             dsl.deleteFrom(PROJECT_REPOS).where(PROJECT_REPOS.PROJECT_ID.eq(p.id())).execute();
             dsl.deleteFrom(REPOS).where(REPOS.PROJECT_ID.eq(p.id())).execute();
             dsl.deleteFrom(SPACE_ITEMS).where(SPACE_ITEMS.PROJECT_ID.eq(p.id())).execute();
@@ -278,6 +284,59 @@ class SteeringAuditIT {
         assertThat(entry.undoable()).isFalse();
     }
 
+    // ── tracking a repo (the user's decision of 2026-12-13) ──
+
+    @Test
+    void typedTrackActsAtOnceAndUndoArchives() throws Exception {
+        JsonNode answer = call(reply("track " + proposedKey), "orange_track", trackArgs(proposedKey));
+
+        assertThat(answer.path("outcome").asText()).as(answer.toString()).isEqualTo("activated");
+        assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
+        assertThat(dsl.fetchCount(CHAT_ACTIONS, CHAT_ACTIONS.CHAT_ID.eq(chat.id()))).as("no card").isZero();
+        AuditEntry entry = single();
+        assertThat(entry.provenance()).isEqualTo(AuditEntry.TYPED);
+        assertThat(entry.summary()).contains("track the repo").contains(proposedKey);
+        assertThat(entry.undoable()).isTrue();
+
+        assertThat(audit.undo(entry.id(), "user:web").done()).isTrue();
+        assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).isEqualTo(Project.ARCHIVED);
+    }
+
+    @Test
+    void typedTrackByGithubUrlMatchesOwnerName() throws Exception {
+        JsonNode answer = call(reply("track https://github.com/" + proposedKey + ".git"), "orange_track",
+                trackArgs(proposedKey));
+
+        assertThat(answer.path("outcome").asText()).as(answer.toString()).isEqualTo("activated");
+        assertThat(single().provenance()).isEqualTo(AuditEntry.TYPED);
+    }
+
+    @Test
+    void untypedTrackWaitsForConfirm() throws Exception {
+        JsonNode answer = call(reply("what about that repo I was working in?"), "orange_track", trackArgs(proposedKey));
+
+        assertThat(answer.path("status").asText()).as(answer.toString()).isEqualTo("needs_confirmation");
+        assertThat(answer.path("summary").asText()).contains("track the repo").contains(proposedKey);
+        assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).isEqualTo(Project.PROPOSED);
+        assertThat(auditLog.ofChat(chat.id())).isEmpty();
+
+        assertThat(actions.confirm(UUID.fromString(answer.path("action_id").asText())).done()).isTrue();
+
+        assertThat(projectRows.findById(proposed.id()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
+        assertThat(single().provenance()).isEqualTo(AuditEntry.CONFIRMED);
+    }
+
+    @Test
+    void trackingAnActiveProjectHasNothingToUndo() throws Exception {
+        String key = "me/" + tag;
+        projects.addGithubRepo(project.id(), RepoKey.of(key));
+
+        JsonNode answer = call(reply("track " + key), "orange_track", trackArgs(key));
+
+        assertThat(answer.path("outcome").asText()).isEqualTo("already_active");
+        assertThat(single().undoable()).isFalse();
+    }
+
     // ── the review's guards ──
 
     @Test
@@ -337,6 +396,10 @@ class SteeringAuditIT {
         ObjectNode args = Json.mapper().createObjectNode().put("project", tag).put("key", key);
         args.set("value", Json.mapper().readTree(valueJson));
         return args;
+    }
+
+    private static ObjectNode trackArgs(String repo) {
+        return Json.mapper().createObjectNode().put("repo", repo);
     }
 
     private ObjectNode repoArgs(String key) {

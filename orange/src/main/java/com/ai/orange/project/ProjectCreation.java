@@ -4,6 +4,7 @@ import com.ai.orange.evidence.EvidenceCommands;
 import com.ai.orange.evidence.EvidenceProperties;
 import com.ai.orange.repo.GithubRepos;
 import com.ai.orange.repo.Mirrors;
+import com.ai.orange.repo.Repo;
 import com.ai.orange.repo.RepoKey;
 import com.ai.orange.repo.RepoProperties;
 import com.ai.orange.repo.RepoRepository;
@@ -11,6 +12,8 @@ import com.ai.orange.worktree.GitException;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -22,6 +25,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * §7.1): active at once, with no proposal item, on an existing GitHub repo or on one orange creates.
  * The repo is cloned (its mirror) before anything is recorded, so a repo orange cannot read creates
  * nothing. Evidence commands given here are the user's own word and are put in force.
+ *
+ * <p>Also where a repo is tracked ({@link #track}): orange never makes a repo the user works in a
+ * project of its own accord (the user's decision of 2026-12-13); the user says so with
+ * {@code orange_track} or the plugin's {@code /orange:track}.
  */
 @Service
 public class ProjectCreation {
@@ -37,11 +44,14 @@ public class ProjectCreation {
     private final GithubRepos github;
     private final Mirrors mirrors;
     private final SpaceService space;
+    private final ProjectRepository projectRepos;
     private final TransactionTemplate tx;
 
     public ProjectCreation(ProjectService projects, RepoRepository repos, RepoProperties repoProps, GithubRepos github,
-                           Mirrors mirrors, SpaceService space, PlatformTransactionManager txManager) {
+                           Mirrors mirrors, SpaceService space, ProjectRepository projectRepos,
+                           PlatformTransactionManager txManager) {
         this.projects = projects;
+        this.projectRepos = projectRepos;
         this.repos = repos;
         this.repoProps = repoProps;
         this.github = github;
@@ -116,6 +126,88 @@ public class ProjectCreation {
             String why = e instanceof IllegalArgumentException ? e.getMessage() : "orange could not record the project";
             throw new IllegalArgumentException(why + ". " + key + " now exists on GitHub: retry without create, "
                     + "with repo " + key + ".");
+        }
+    }
+
+    /** What {@link #track} did: the project, and whether it was created, activated or active already. */
+    public record Tracked(Project project, String outcome, String previousStatus) {
+        public static final String CREATED = "created";
+        public static final String ACTIVATED = "activated";
+        public static final String ALREADY_ACTIVE = "already_active";
+
+        public boolean changed() {
+            return !ALREADY_ACTIVE.equals(outcome);
+        }
+    }
+
+    /**
+     * Tracks a repo: its project becomes active, through the usual activation path, so
+     * {@code ProjectActivated} follows (and with it the evidence trial). The repo the user names is
+     * {@code owner/name}, a GitHub URL, or the path of a checkout orange knows (from a session there).
+     * The proposed project orange made for it is activated (a paused or archived one too); a repo orange
+     * has no project for becomes one, named after the repo, once orange can read it; an active one is
+     * left as it is.
+     *
+     * @param by who tracks it: the user, or the user through a chat
+     * @throws IllegalArgumentException saying what to correct; nothing changes then
+     */
+    public Tracked track(String repoRef, String by) {
+        String ref = repoRef == null ? "" : repoRef.strip();
+        if (ref.isEmpty()) {
+            throw new IllegalArgumentException("give repo: owner/name, its GitHub URL, or the path of a checkout "
+                    + "orange knows");
+        }
+        if (ref.startsWith("/")) return activate(projectOfCheckout(ref), by);
+        RepoKey key = trackKey(ref);
+        Optional<Repo> known = repos.findByKey(key).filter(r -> r.projectId() != null);
+        if (known.isPresent()) {
+            return activate(projects.find(known.get().projectId().toString())
+                    .orElseThrow(() -> new IllegalArgumentException("the project of " + key + " is gone")), by);
+        }
+        clone(key, 1);
+        Project created = tx.execute(s -> {
+            Project p = projects.create(projects.freeName(key.name()), null);
+            projects.addGithubRepo(p.id(), key);
+            return p;
+        });
+        log.info("{} tracked {}: new project {}", by, key, created.name());
+        return new Tracked(created, Tracked.CREATED, null);
+    }
+
+    private Tracked activate(Project p, String by) {
+        if (Project.ACTIVE.equals(p.status())) return new Tracked(p, Tracked.ALREADY_ACTIVE, Project.ACTIVE);
+        Project after = projects.update(p.id(), null, Project.ACTIVE, null, by);
+        log.info("{} tracked project {} (was {})", by, p.name(), p.status());
+        return new Tracked(after, Tracked.ACTIVATED, p.status());
+    }
+
+    /** The one project of the checkouts at {@code path}, on any node. */
+    private Project projectOfCheckout(String path) {
+        String root = path.length() > 1 && path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+        List<UUID> ids = projectRepos.findReposByRoot(root).stream().map(ProjectRepo::projectId).distinct().toList();
+        if (ids.isEmpty()) {
+            throw new IllegalArgumentException("orange knows no checkout at " + root + ": give the repo's owner/name "
+                    + "or its GitHub URL (or start a Claude Code session there first)");
+        }
+        if (ids.size() > 1) {
+            throw new IllegalArgumentException("checkouts at " + root + " on several machines are in different "
+                    + "projects: give the repo's owner/name");
+        }
+        return projects.find(ids.getFirst().toString())
+                .orElseThrow(() -> new IllegalArgumentException("the project of " + root + " is gone"));
+    }
+
+    /** {@code owner/name} or a GitHub URL as the repo's key. */
+    private RepoKey trackKey(String ref) {
+        String why = "\"" + ref + "\" is not a GitHub repo: give owner/name, a GitHub URL, or the absolute path of "
+                + "a checkout orange knows";
+        if (ref.contains("://") || ref.startsWith("git@")) {
+            return RepoKey.parse(ref, repoProps.githubUrl()).orElseThrow(() -> new IllegalArgumentException(why));
+        }
+        try {
+            return RepoKey.of(ref);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(why);
         }
     }
 

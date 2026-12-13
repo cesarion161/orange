@@ -3,10 +3,11 @@
 One-install front-end for the [orange-ai](../) orchestrator: one Claude Code tab steers orange, which plans, runs, checks and merges the work on its own machine. Ships:
 
 - the `orange-steering` MCP server (served by the coordinator at `/mcp/steering`):
-  - projects and their space: `orange_projects`, `orange_project`, `orange_project_create`, `orange_project_update`, `orange_add`, `orange_set`, `orange_accept`, `orange_drop`, `orange_done`;
+  - projects and their space: `orange_projects`, `orange_project`, `orange_project_create`, `orange_project_update`, `orange_track`, `orange_add`, `orange_set`, `orange_accept`, `orange_drop`, `orange_done`;
   - work: `orange_plan`, `orange_status`, `orange_task`, `orange_tail`, `orange_cancel`, `orange_pause`, `orange_resume`;
   - what needs you: `orange_attention`, `orange_resolve`, `orange_sessions`, `orange_focus`;
 - the `orange` skill: the tab's flow, status → hand over work → follow → answer, and which tool does each;
+- the `/orange:track [owner/name | GitHub URL]` command: type it in any session inside a checkout and orange tracks that repo (with no argument it reads the checkout's `origin`);
 - the **session reporter** (`hooks/`): tells orange when any of your Claude Code sessions starts, gets a prompt, stops, waits for you or ends, so orange can answer routine stops and file what needs you, and gives the steering tab orange's status when it starts.
 
 ## Install
@@ -72,7 +73,7 @@ Set these in the shell your sessions start from:
 
 orange's own agent runs use a private `CLAUDE_CONFIG_DIR`, so the reporter never fires inside them.
 
-The first session in a repo orange has not seen proposes a project for it: answer the attention item with `confirm` or `ignore` (`orange_resolve`), or attach the repo to an existing project with `orange_project_update`.
+The first session in a repo orange has not seen makes a quiet `proposed` project for it: no attention item, and orange does no work there. To have orange track the repo, type `/orange:track` in a session inside it (or say "track owner/name" in the steering tab: `orange_track`); to attach it to an existing project instead, use `orange_project_update add_repo`.
 
 ## The focus brief
 

@@ -119,6 +119,8 @@ public final class CriticalActions {
                 case "orange_drop", "orange_done" -> activeGuard(tool, args, lookups);
                 case "orange_set" -> set(args);
                 case "orange_resolve" -> resolve(args, lookups);
+                case "orange_track" -> Verdict.typable("track the repo " + quote(text(args, "repo"))
+                        + ": orange makes it an active project (creating one when it has none) and tries its tests");
                 default -> Verdict.NONE;
             };
         } catch (TooLong e) {

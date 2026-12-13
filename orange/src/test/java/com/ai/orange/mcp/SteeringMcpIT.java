@@ -15,6 +15,7 @@ import com.ai.orange.planner.Plan;
 import com.ai.orange.planner.PlanRepository;
 import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
+import com.ai.orange.project.ProjectActivated;
 import com.ai.orange.project.ProjectService;
 import com.ai.orange.project.TaskPlacement;
 import com.ai.orange.repo.FakeGithub;
@@ -60,6 +61,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 
 /**
  * The steering tools over real MCP: the space, the inbox, the sessions, plans, tasks and the scheduler, as a
@@ -68,6 +71,7 @@ import org.springframework.test.context.DynamicPropertySource;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(TestcontainersConfiguration.class)
+@RecordApplicationEvents
 class SteeringMcpIT {
 
     static final FakeGithub GITHUB = new FakeGithub(RunTestSupport.tempDir("steering-gh-"));
@@ -134,6 +138,7 @@ class SteeringMcpIT {
     @Autowired Mirrors mirrors;
     @Autowired Conventions conventions;
     @Autowired TaskEventRepository taskEvents;
+    @Autowired ApplicationEvents appEvents;
 
     McpTestClient mcp;
     String name;
@@ -175,13 +180,105 @@ class SteeringMcpIT {
         return sessions.apply(NeutralEvent.parse(e));
     }
 
+    /** A session that started in a checkout of {@code remoteUrl}, as the reporter tells orange. */
+    Session sessionInCheckoutOf(String repoRoot, String remoteUrl) throws Exception {
+        ObjectNode e = args().put("event_id", UUID.randomUUID().toString()).put("harness", "claude-code")
+                .put("session_id", "steer-" + UUID.randomUUID()).put("type", "session_started").put("cwd", repoRoot)
+                .put("repo_root", repoRoot).put("branch", "main").put("default_branch", "main")
+                .put("remote_url", remoteUrl);
+        e.putObject("payload");
+        return sessions.apply(NeutralEvent.parse(e));
+    }
+
+    // ── orange_track (the user's decision of 2026-12-13: orange tracks a repo only when told to) ──
+
+    @Test
+    void trackActivatesTheProposedProjectOfARepo() throws Exception {
+        Session s = sessionInCheckoutOf("/tmp/" + name, "https://github.com/me/" + name + ".git");
+        Project proposed = projects.find(s.projectId().toString()).orElseThrow();
+        assertThat(proposed.status()).isEqualTo(Project.PROPOSED);
+        assertThat(attention.findByKey("project:" + proposed.id() + ":proposed")).as("no nagging item").isEmpty();
+
+        JsonNode tracked = call("orange_track", args().put("repo", "git@github.com:me/" + name + ".git"));
+
+        assertThat(tracked.path("outcome").asText()).isEqualTo("activated");
+        assertThat(tracked.path("id").asText()).isEqualTo(proposed.id().toString());
+        assertThat(tracked.path("name").asText()).isEqualTo(name);
+        assertThat(tracked.path("status").asText()).isEqualTo("active");
+        assertThat(tracked.path("next").asText()).contains("tracks " + name).contains("tests").contains("orange_plan");
+        assertThat(projects.find(name).orElseThrow().status()).isEqualTo(Project.ACTIVE);
+    }
+
+    @Test
+    void trackPublishesActivationSoTheTrialFollows() {
+        Project proposed = projects.resolve("laptop", "/tmp/" + name, "https://github.com/me/" + name, "main");
+
+        // In the test's own thread, so the recorded events see it: the same handler the tool runs.
+        var outcome = steeringTools.runConfirmed("orange_track",
+                args().put("repo", "me/" + name), com.ai.orange.mcp.SteeringCaller.USER);
+
+        assertThat(outcome.ok()).as(outcome.text()).isTrue();
+        assertThat(appEvents.stream(ProjectActivated.class)).extracting(ProjectActivated::projectId)
+                .containsOnlyOnce(proposed.id());
+    }
+
+    @Test
+    void trackOfAnUnknownRepoCreatesAnActiveProject() throws Exception {
+        RepoKey key = GITHUB.create("me/" + name);
+
+        JsonNode tracked = call("orange_track", args().put("repo", "https://github.com/me/" + name));
+
+        assertThat(tracked.path("outcome").asText()).isEqualTo("created");
+        assertThat(tracked.path("name").asText()).as("named after the repo").isEqualTo(name);
+        assertThat(tracked.path("status").asText()).isEqualTo("active");
+        assertThat(tracked.path("github_repos").get(0).path("key").asText()).isEqualTo(key.toString());
+        assertThat(Files.isDirectory(mirrors.path(key))).as("cloned").isTrue();
+        assertThat(attention.findByKey("project:" + tracked.path("id").asText() + ":proposed")).isEmpty();
+    }
+
+    @Test
+    void trackingAnActiveProjectChangesNothing() throws Exception {
+        GITHUB.create("me/" + name);
+        call("orange_track", args().put("repo", "me/" + name));
+
+        JsonNode again = call("orange_track", args().put("repo", "ME/" + name));
+
+        assertThat(again.path("outcome").asText()).isEqualTo("already_active");
+        assertThat(again.path("next").asText()).contains("already tracks " + name).contains("nothing changed");
+        assertThat(dsl.fetchCount(PROJECTS, PROJECTS.NAME.startsWith(name))).isEqualTo(1);
+    }
+
+    @Test
+    void trackByACheckoutPathOrangeKnows() throws Exception {
+        Session s = stoppedSessionIn("/tmp/" + name);
+
+        JsonNode tracked = call("orange_track", args().put("repo", "/tmp/" + name + "/"));
+
+        assertThat(tracked.path("outcome").asText()).isEqualTo("activated");
+        assertThat(tracked.path("id").asText()).isEqualTo(s.projectId().toString());
+        assertThat(tracked.path("next").asText()).contains("no GitHub repo").contains("add_repo");
+    }
+
+    @Test
+    void trackRefusesWhatItCannotTrack() throws Exception {
+        int before = dsl.fetchCount(PROJECTS);
+        assertThat(refused("orange_track", args())).contains("repo");
+        assertThat(refused("orange_track", args().put("repo", " "))).contains("give repo");
+        assertThat(refused("orange_track", args().put("repo", "noslash"))).contains("not a GitHub repo");
+        assertThat(refused("orange_track", args().put("repo", "https://gitlab.com/o/" + name))).contains("not a GitHub repo");
+        assertThat(refused("orange_track", args().put("repo", "/no/such/" + name))).contains("knows no checkout");
+        String why = refused("orange_track", args().put("repo", "me/missing-" + name));
+        assertThat(why).contains("cannot read").doesNotContain(TOKEN);
+        assertThat(dsl.fetchCount(PROJECTS)).as("nothing was created").isEqualTo(before);
+    }
+
     @Test
     void theToolsAreListed() throws Exception {
         assertThat(mcp.listTools()).containsExactlyInAnyOrder("orange_projects", "orange_project",
                 "orange_project_update", "orange_add", "orange_set", "orange_accept", "orange_drop", "orange_done",
                 "orange_attention", "orange_resolve", "orange_sessions", "orange_focus", "orange_plan", "orange_status",
                 "orange_task", "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create",
-                "chat_title");
+                "orange_track", "chat_title");
     }
 
     @Test

@@ -196,6 +196,14 @@ class CriticalActionsTest {
     }
 
     @Test
+    void trackIsCriticalAndTypable() {
+        CriticalActions.Verdict v = check("orange_track", "{\"repo\":\"me/web\"}");
+        assertThat(v.critical()).isTrue();
+        assertThat(v.typable()).isTrue();
+        assertThat(v.summary()).contains("track the repo \"me/web\"");
+    }
+
+    @Test
     void theRestOfTheListIsNeverTypable() {
         assertThat(check("orange_set", "{\"project\":\"x\",\"key\":\"evidence\",\"value\":[\"true\"]}").typable())
                 .isFalse();

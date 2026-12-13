@@ -204,4 +204,39 @@ class TypedCommandsTest {
                 json("{\"project\":\"web\",\"add_repo\":\"/src/site\"}"),
                 new TypedCommands.Turn(List.of("attach /src/site"), PROJECT, "web"), Set.of())).isTrue();
     }
+
+    // ── orange_track (the user's decision of 2026-12-13) ──
+
+    static boolean trackTyped(String repoArg, String... messages) {
+        // No known repos and a chat of another project: a track names its repo, never a project.
+        return TypedCommands.typed("orange_track", json("{\"repo\":\"" + repoArg + "\"}"),
+                new TypedCommands.Turn(List.of(messages), UUID.randomUUID(), "other"), Set.of());
+    }
+
+    @Test
+    void trackTyped() {
+        assertThat(trackTyped("me/site", "track me/site")).isTrue();
+        assertThat(trackTyped("me/site", "Track the repo `me/site`.")).isTrue();
+        assertThat(trackTyped("me/site", "please track Me/Site")).as("owner/name ignores case").isTrue();
+        assertThat(trackTyped("me/site", "track https://github.com/me/site.git")).as("a URL is its owner/name").isTrue();
+        assertThat(trackTyped("https://github.com/me/site", "track me/site")).as("and the other way").isTrue();
+        assertThat(trackTyped("/src/site", "track /src/site")).as("a checkout's path").isTrue();
+    }
+
+    @Test
+    void trackNotTyped() {
+        assertThat(trackTyped("me/site")).as("no message").isFalse();
+        assertThat(trackTyped("me/site", "track me/other")).as("another repo").isFalse();
+        assertThat(trackTyped("me/site", "should we track me/site?")).as("a question").isFalse();
+        assertThat(trackTyped("me/site", "don't track me/site")).as("a negation").isFalse();
+        assertThat(trackTyped("me/site", "track this repo")).as("no repo named").isFalse();
+        assertThat(trackTyped("me/site", "track everything")).isFalse();
+        assertThat(trackTyped("/src/site", "track /src/Site")).as("paths are exact").isFalse();
+        assertThat(TypedCommands.typed("orange_track", json("{\"repo\":\"me/site\",\"name\":\"x\"}"),
+                new TypedCommands.Turn(List.of("track me/site"), PROJECT, "web"), Set.of()))
+                .as("an argument the command does not say").isFalse();
+        assertThat(TypedCommands.typed("orange_project_update", json("{\"project\":\"web\",\"add_repo\":\"me/site\"}"),
+                new TypedCommands.Turn(List.of("track me/site"), PROJECT, "web"), Set.of()))
+                .as("a track is not an attach").isFalse();
+    }
 }

@@ -46,9 +46,8 @@ class ProjectReposIT {
         Project second = projects.resolve("vps", "/srv/" + name, "https://github.com/me/" + name, null);
 
         assertThat(second.id()).isEqualTo(first.id());
-        assertThat(first.status()).isEqualTo(Project.ACTIVE);
-        assertThat(attention.findByKey(ProjectService.proposedKey(first.id()))).as("one decision for both checkouts")
-                .hasValueSatisfying(i -> assertThat(i.status()).isEqualTo(AttentionItem.RESOLVED));
+        assertThat(first.status()).isEqualTo(Project.PROPOSED);
+        assertThat(attention.findByKey(ProjectService.proposedKey(first.id()))).isEmpty();
         Repo repo = repos.findByKey(RepoKey.of("me/" + name)).orElseThrow();
         assertThat(repo.projectId()).isEqualTo(first.id());
         assertThat(repo.defaultBranch()).isEqualTo("main");
@@ -57,25 +56,16 @@ class ProjectReposIT {
     }
 
     @Test
-    void aGithubRepoBecomesAnActiveProject() {
-        String name = "tracked-" + unique();
+    void aGithubRepoIsProposedQuietlyAndNotTracked() {
+        String name = "untracked-" + unique();
         Project p = projects.resolve("n", "/e/" + name, "git@github.com:Me/" + name + ".git", "main");
 
-        assertThat(p.status()).isEqualTo(Project.ACTIVE);
-        // Visible as a decision orange made (inbox spec §5.4): filed and resolved by orange at once.
-        AttentionItem decided = attention.findByKey(ProjectService.proposedKey(p.id())).orElseThrow();
-        assertThat(decided.kind()).isEqualTo(AttentionItem.PROJECT_PROPOSED);
-        assertThat(decided.status()).isEqualTo(AttentionItem.RESOLVED);
-        assertThat(decided.resolvedBy()).isEqualTo("orange");
-        assertThat(decided.resolution()).isEqualTo("confirm");
-        assertThat(decided.rationale()).contains("me/" + name);
-        assertThat(decided.body()).contains("/e/" + name).contains("archive it to stop");
-        var notes = spaceRepository.find(p.id(), java.util.Set.of(SpaceItem.ACTIVE)).stream()
-                .filter(i -> SpaceItem.NOTE.equals(i.kind())).toList();
-        assertThat(notes).hasSize(1);
-        assertThat(notes.getFirst().authorKind()).isEqualTo(SpaceItem.ORANGE);
-        assertThat(notes.getFirst().body().data()).contains("orange is tracking " + name + " (me/" + name + ") since ")
-                .endsWith("; archive it from a chat to stop\"}");
+        // The user's decision of 2026-12-13: orange tracks a repo only when the user says so.
+        assertThat(p.status()).isEqualTo(Project.PROPOSED);
+        assertThat(attention.findByKey(ProjectService.proposedKey(p.id()))).as("no item: orange does not nag").isEmpty();
+        assertThat(repos.findByKey(RepoKey.of("me/" + name))).map(Repo::projectId).contains(p.id());
+        assertThat(spaceRepository.find(p.id(), java.util.Set.of(SpaceItem.ACTIVE))).isEmpty();
+        assertThat(events.stream(ProjectActivated.class)).extracting(ProjectActivated::projectId).doesNotContain(p.id());
     }
 
     @Test
@@ -86,10 +76,16 @@ class ProjectReposIT {
     }
 
     @Test
-    void activationIsPublished() {
-        String name = "pub-" + unique();
-        Project p = projects.resolve("n", "/g/" + name, "https://github.com/me/" + name, null);
-        assertThat(events.stream(ProjectActivated.class)).extracting(ProjectActivated::projectId).contains(p.id());
+    void aNewCheckoutOfAnActiveProjectsRepoJoinsIt() {
+        String name = "joined-" + unique();
+        Project active = projects.create(name, null);
+        projects.addGithubRepo(active.id(), RepoKey.of("me/" + name));
+
+        Project p = projects.resolve("laptop", "/h/" + name, "https://github.com/me/" + name + ".git", null);
+
+        assertThat(p.id()).isEqualTo(active.id());
+        assertThat(p.status()).isEqualTo(Project.ACTIVE);
+        assertThat(attention.findByKey(ProjectService.proposedKey(p.id()))).isEmpty();
     }
 
     @Test

@@ -96,7 +96,8 @@ public class SteeringTools {
     public static final List<String> NAMES = List.of("orange_projects", "orange_project", "orange_project_update",
             "orange_add", "orange_set", "orange_accept", "orange_drop", "orange_done", "orange_attention",
             "orange_resolve", "orange_sessions", "orange_focus", "orange_plan", "orange_status", "orange_task",
-            "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create", "chat_title");
+            "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create", "orange_track",
+            "chat_title");
 
     /** The longest title {@code chat_title} sets. */
     public static final int TITLE_MAX = 60;
@@ -166,7 +167,8 @@ public class SteeringTools {
     private List<SyncToolSpecification> build() {
         return List.of(
                 spec("orange_projects", "List every project orange knows, with its status and how many sessions "
-                        + "and open attention items it has.", "{\"type\":\"object\",\"properties\":{}}", this::projects),
+                        + "and open attention items it has. A proposed project is a repo the user worked in that "
+                        + "orange does not track (orange_track tracks it).", "{\"type\":\"object\",\"properties\":{}}", this::projects),
                 spec("orange_project", "Show one project's space: its repos, goals, milestones, conventions, "
                         + "decisions, notes, open questions and proposals, and its recent sessions.",
                         "{\"type\":\"object\",\"properties\":{" + PROJECT_ARG + "},\"required\":[\"project\"]}",
@@ -206,8 +208,8 @@ public class SteeringTools {
                 spec("orange_attention", "List what wants the user, most urgent first: open items by default.",
                         "{\"type\":\"object\",\"properties\":{\"status\":{\"type\":\"string\",\"enum\":[\"open\",\"acked\",\"resolved\",\"all\"]}}}",
                         this::attention),
-                spec("orange_resolve", "Resolve an attention item with the user's answer. For a proposed project "
-                        + "the answer must be confirm or ignore. For a plan that asks first: approve (dispatch it), "
+                spec("orange_resolve", "Resolve an attention item with the user's answer. For an old proposed-project "
+                        + "item the answer must be confirm or ignore. For a plan that asks first: approve (dispatch it), "
                         + "drop, or a note that orange plans it again with. For a stuck task: the answer reopens the "
                         + "task with the answer as its note.",
                         "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"answer\":{\"type\":\"string\"}},"
@@ -277,6 +279,15 @@ public class SteeringTools {
                                 + "\"summary\":{\"type\":\"string\",\"description\":\"One line on what the "
                                 + "project is.\"}},"
                                 + "\"required\":[\"name\"]}", this::projectCreate),
+                spec("orange_track", "Track a repo when the user asks (\"track this repo\", \"track owner/name\", "
+                        + "/orange:track): orange works only on repos the user tracks, and never tracks one by "
+                        + "itself. The repo's project becomes active (orange creates one, named after the repo, "
+                        + "when it has none); then orange looks for the project's tests and tries them. Tracking an "
+                        + "active project changes nothing. To stop, archive the project with orange_project_update.",
+                        "{\"type\":\"object\",\"properties\":{\"repo\":{\"type\":\"string\",\"description\":"
+                                + "\"GitHub owner/name, the repo's GitHub URL (such as git remote get-url origin "
+                                + "prints), or the absolute path of a checkout orange knows.\"}},"
+                                + "\"required\":[\"repo\"]}", this::track),
                 spec("chat_title", "Give this chat a short title (a few words, at most " + TITLE_MAX + " characters) "
                         + "for what it is about. Once per chat; only a chat's reply can call it.",
                         "{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}},"
@@ -573,6 +584,40 @@ public class SteeringTools {
                     + "orange_set key=evidence, or approve a plan that proposes them.");
         }
         if (!hints.isEmpty()) out.put("hint", String.join(" ", hints));
+        return ok(out);
+    }
+
+    /**
+     * Tracks a repo ({@link ProjectCreation#track}); from a chat, through the audit log, so it can be undone.
+     * Says what changed and what orange does next.
+     */
+    private CallToolResult track(SteeringCaller caller, CallToolRequest req) {
+        String repo = string(req, "repo");
+        ProjectCreation.Tracked t = caller.isChat()
+                ? audit.track(caller, "orange_track", args(req), summary("orange_track", req), repo)
+                : tasks.creation().track(repo, caller.by());
+        Project p = t.project();
+        Map<String, Object> out = SpaceViews.of(p);
+        out.put("outcome", t.outcome());
+        out.put("github_repos", projectService.githubRepos(p.id()).stream().map(SpaceViews::of).toList());
+        List<String> next = new ArrayList<>();
+        next.add(switch (t.outcome()) {
+            case ProjectCreation.Tracked.CREATED -> "orange now tracks " + p.name() + ", a new active project.";
+            case ProjectCreation.Tracked.ACTIVATED -> "orange now tracks " + p.name() + " (it was " + t.previousStatus()
+                    + ").";
+            default -> "orange already tracks " + p.name() + "; nothing changed.";
+        });
+        if (projectService.githubRepos(p.id()).isEmpty()) {
+            next.add("It has no GitHub repo, so orange cannot work on it yet: attach one with orange_project_update "
+                    + "add_repo owner/name.");
+        } else if (tasks.planService().evidenceInForce(p.id())) {
+            next.add("Its evidence commands are in force: hand it work with orange_plan.");
+        } else {
+            next.add("No evidence commands are in force yet: orange looks for the project's tests and tries them on "
+                    + "its base branch (with containers on), and puts them in force when they pass. Until then it can "
+                    + "implement there but not integrate. Hand it work with orange_plan.");
+        }
+        out.put("next", String.join(" ", next));
         return ok(out);
     }
 

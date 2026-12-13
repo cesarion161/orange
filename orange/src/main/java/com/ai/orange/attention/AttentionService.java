@@ -151,6 +151,17 @@ public class AttentionService {
         return closed(items.resolveByKey(dedupeKey, by, resolution));
     }
 
+    /**
+     * Marks an item resolved by {@code by} without acting on it: no answer is read and no resolver runs
+     * (an old {@code project_proposed} item leaves its project proposed). False when it was resolved already.
+     */
+    @Transactional
+    public boolean dismiss(UUID id, String by, String resolution, String rationale) {
+        if (!items.resolve(id, by, resolution, rationale)) return false;
+        items.findById(id).ifPresent(this::closed);
+        return true;
+    }
+
     /** Raises a session's open {@code normal} items of these kinds to {@code urgency}; the number raised. */
     @Transactional
     public int escalateForSession(UUID sessionId, Collection<String> kinds, String urgency) {
