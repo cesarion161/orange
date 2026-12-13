@@ -147,14 +147,18 @@ public class ProjectImages implements RunImages {
                     continue;
                 }
                 String tag = inputs.tag(projectId, v);
+                Optional<UUID> before = images.wanted(projectId, v).map(WorkerImage::id);
                 WorkerImage row = images.ensure(projectId, null, inputs.hash(), v, tag, ImageBuilder.source(d),
                         ImageBuilder.baseRef(d), head.get().sha(), d.notes());
                 // A failed image is never built again; a retrying one waits for its time (the sweep).
                 if (WorkerImage.BUILDING.equals(row.status())) {
                     builder.queue(projectId, null, head.get().sha(), row);
-                } else if (WorkerImage.READY.equals(row.status()) && ask.open(projectId) && isCurrent(row)) {
+                } else if (WorkerImage.READY.equals(row.status()) && ask.open(projectId) && isWanted(row)) {
                     // The base went back to inputs that are built: that image is current again.
                     ask.built(projectId, row.tag());
+                } else if (WorkerImage.FAILED.equals(row.status()) && !before.equals(Optional.of(row.id()))) {
+                    // The base went back to inputs known not to build: said again, once.
+                    ask.failed(p, row, ImageAsk.meanwhile(images.current(projectId, v)));
                 }
             }
         } finally {
@@ -183,9 +187,14 @@ public class ProjectImages implements RunImages {
         String hash = refusedHash(d, v, why);
         String id = p.id().toString().replace("-", "");
         String tag = "orange-project-" + id.substring(id.length() - 8) + ":" + v.dbValue() + "-" + hash.substring(0, 16);
-        images.refused(p.id(), hash, v, tag, ImageBuilder.source(d), ImageBuilder.baseRef(d), head.sha(), d.notes(),
-                        "orange: the inputs are refused: " + why)
-                .ifPresent(row -> ask.failed(p, row, ImageAsk.meanwhile(images.current(p.id(), v))));
+        Optional<UUID> before = images.wanted(p.id(), v).map(WorkerImage::id);
+        Optional<WorkerImage> fresh = images.refused(p.id(), hash, v, tag, ImageBuilder.source(d),
+                ImageBuilder.baseRef(d), head.sha(), d.notes(), "orange: the inputs are refused: " + why);
+        WorkerImage row = fresh.or(() -> images.want(p.id(), hash, v)).orElse(null);
+        // Said when new, and again (once) when the base goes back to these inputs.
+        if (row != null && (fresh.isPresent() || !before.equals(Optional.of(row.id())))) {
+            ask.failed(p, row, ImageAsk.meanwhile(images.current(p.id(), v)));
+        }
     }
 
     /** What keys refused inputs: what was detected and why it was refused. */
@@ -200,9 +209,12 @@ public class ProjectImages implements RunImages {
         }
     }
 
-    /** Whether {@code row} is the image the project's runs of its variant start from. */
-    private boolean isCurrent(WorkerImage row) {
-        return images.current(row.projectId(), row.variant()).map(c -> c.id().equals(row.id())).orElse(false);
+    /**
+     * Whether {@code row} holds the inputs the base asks for now (whatever the other rows' status). Only such a
+     * row's success answers the item: a late build of older inputs may serve meanwhile, but resolves nothing.
+     */
+    private boolean isWanted(WorkerImage row) {
+        return images.wanted(row.projectId(), row.variant()).map(w -> w.id().equals(row.id())).orElse(false);
     }
 
     /**
@@ -274,8 +286,9 @@ public class ProjectImages implements RunImages {
         if (p == null) return;
         if (WorkerImage.READY.equals(row.status())) {
             // Only the image the base asks for: an older inputs' retry that passed late resolves nothing.
-            if (isCurrent(row)) ask.built(p.id(), row.tag());
-        } else if (WorkerImage.FAILED.equals(row.status())) {
+            if (isWanted(row)) ask.built(p.id(), row.tag());
+        } else if (WorkerImage.FAILED.equals(row.status()) && isWanted(row)) {
+            // Older inputs failing late say nothing about what the base asks for now.
             ask.failed(p, row, ImageAsk.meanwhile(images.current(p.id(), row.variant())));
         }
     }

@@ -212,10 +212,20 @@ class ProjectImagesIT {
 
     /** Runs the project's queued build; the image as it ended. */
     WorkerImage build(Fixture f) {
-        WorkerImage image = queued(f);
+        return build(queued(f));
+    }
+
+    /** Runs the queued build of {@code image}; the image as it ended. */
+    WorkerImage build(WorkerImage image) {
         builder.execute(claim(image.runId()));
         return images.findById(image.id()).orElseThrow();
     }
+
+    /** The project's base row the base asks for now. */
+    WorkerImage wanted(Fixture f) {
+        return images.wanted(f.id(), Variant.PLAIN).orElseThrow();
+    }
+
 
     List<AttentionItem> unresolved(Fixture f) {
         return attention.findUnresolved(Set.of(AttentionItem.WORKER_IMAGE_FAILED)).stream()
@@ -467,5 +477,47 @@ class ProjectImagesIT {
         assertThat(attention.findById(open.id()).orElseThrow().resolution()).isEqualTo("built " + first.tag());
         assertThat(images.findAll().stream().filter(i -> i.projectId().equals(f.id()))
                 .filter(i -> WorkerImage.BUILDING.equals(i.status()))).as("nothing is built again").isEmpty();
+    }
+
+    @Test
+    void aLateBuildOfOlderInputsResolvesNothing() {
+        Fixture f = project("RUN true");
+        projectImages.ensure(f.id());
+        assertThat(build(f).status()).isEqualTo(WorkerImage.READY);
+        // The base moves on twice; the second inputs' build lands only after the third's failed.
+        fragment(f, "RUN echo two");
+        projectImages.ensure(f.id());
+        WorkerImage late = wanted(f);
+        fragment(f, "RUN exit 3");
+        projectImages.ensure(f.id());
+        assertThat(build(wanted(f)).status()).isEqualTo(WorkerImage.FAILED);
+        assertThat(unresolved(f)).hasSize(1);
+
+        WorkerImage two = build(late);
+
+        assertThat(two.status()).as(two.logTail()).isEqualTo(WorkerImage.READY);
+        assertThat(unresolved(f)).as("the base's own inputs still do not build").hasSize(1);
+        assertThat(projectImages.imageFor(f.id(), Variant.PLAIN)).as("meanwhile").contains(two.tag());
+    }
+
+    @Test
+    void goingBackToInputsThatFailSaysSoAgainOnce() {
+        Fixture f = project("RUN exit 3");
+        projectImages.ensure(f.id());
+        assertThat(build(f).status()).isEqualTo(WorkerImage.FAILED);
+        AttentionItem first = unresolved(f).getFirst();
+        fragment(f, "RUN true");
+        projectImages.ensure(f.id());
+        assertThat(build(f).status()).isEqualTo(WorkerImage.READY);
+        assertThat(unresolved(f)).isEmpty();
+
+        fragment(f, "RUN exit 3");
+        projectImages.ensure(f.id());
+
+        assertThat(unresolved(f)).singleElement().satisfies(item -> assertThat(item.id()).isNotEqualTo(first.id()));
+        projectImages.ensure(f.id());
+        assertThat(attention.findUnresolved(Set.of(AttentionItem.WORKER_IMAGE_FAILED)).stream()
+                .filter(i -> f.id().equals(i.projectId()))).hasSize(1);
+        assertThat(attention.findById(first.id()).orElseThrow().status()).isEqualTo(AttentionItem.RESOLVED);
     }
 }

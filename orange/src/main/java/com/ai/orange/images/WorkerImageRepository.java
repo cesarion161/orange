@@ -52,6 +52,8 @@ public class WorkerImageRepository {
                 .set(WORKER_IMAGES.HEAD_SHA, headSha)
                 .set(WORKER_IMAGES.NOTES, notesJson)
                 .set(WORKER_IMAGES.STATUS, WorkerImage.BUILDING)
+                .set(WORKER_IMAGES.CURRENT_AT, taskIdOrNull == null ? DSL.currentOffsetDateTime()
+                        : DSL.inline((OffsetDateTime) null))
                 .onConflict(WORKER_IMAGES.PROJECT_ID, WORKER_IMAGES.INPUTS_HASH, WORKER_IMAGES.VARIANT)
                 .doUpdate()
                 .set(WORKER_IMAGES.STATUS, DSL.when(removed, WorkerImage.BUILDING).otherwise(WORKER_IMAGES.STATUS))
@@ -119,6 +121,27 @@ public class WorkerImageRepository {
                 .orderBy(WORKER_IMAGES.CURRENT_AT.desc().nullsLast(), WORKER_IMAGES.CREATED_AT.desc(),
                         WORKER_IMAGES.ID.desc())
                 .limit(1).fetchOptional().map(WorkerImageRepository::toDomain);
+    }
+
+    /**
+     * The base's row of the project and variant that the base's inputs asked for last (greatest {@code current_at}),
+     * whatever its status; {@code removed} rows aside.
+     */
+    public Optional<WorkerImage> wanted(UUID projectId, Variant v) {
+        return dsl.selectFrom(WORKER_IMAGES)
+                .where(WORKER_IMAGES.PROJECT_ID.eq(projectId).and(WORKER_IMAGES.VARIANT.eq(v.dbValue()))
+                        .and(WORKER_IMAGES.TASK_ID.isNull()).and(WORKER_IMAGES.STATUS.ne(WorkerImage.REMOVED)))
+                .orderBy(WORKER_IMAGES.CURRENT_AT.desc().nullsLast(), WORKER_IMAGES.CREATED_AT.desc(),
+                        WORKER_IMAGES.ID.desc())
+                .limit(1).fetchOptional().map(WorkerImageRepository::toDomain);
+    }
+
+    /** The base asks for these inputs now: the base row's {@code current_at} is now. Empty when there is none. */
+    public Optional<WorkerImage> want(UUID projectId, String hash, Variant v) {
+        return dsl.update(WORKER_IMAGES).set(WORKER_IMAGES.CURRENT_AT, DSL.currentOffsetDateTime())
+                .where(WORKER_IMAGES.PROJECT_ID.eq(projectId).and(WORKER_IMAGES.INPUTS_HASH.eq(hash))
+                        .and(WORKER_IMAGES.VARIANT.eq(v.dbValue())).and(WORKER_IMAGES.TASK_ID.isNull()))
+                .returning().fetchOptional().map(WorkerImageRepository::toDomain);
     }
 
     /** Whether the base has images, none of them {@code ready} and not all gone: work waits for one. */
