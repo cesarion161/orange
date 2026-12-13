@@ -5,9 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.ai.orange.TestcontainersConfiguration;
 import com.ai.orange.images.WorkerImage.Variant;
 import com.ai.orange.project.Project;
+import com.ai.orange.run.Run;
+import com.ai.orange.run.RunKind;
+import com.ai.orange.run.RunRepository;
+import com.ai.orange.run.RunStatus;
 import com.ai.orange.project.ProjectService;
 import com.ai.orange.task.TaskDef;
 import com.ai.orange.task.TaskService;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.OffsetDateTime;
@@ -29,6 +34,7 @@ class WorkerImageRepositoryIT {
     @Autowired ProjectService projects;
     @Autowired TaskService tasks;
     @Autowired DataSource dataSource;
+    @Autowired RunRepository runs;
 
     private UUID project() {
         Project p = projects.create("img-" + UUID.randomUUID().toString().substring(0, 8), null);
@@ -138,6 +144,53 @@ class WorkerImageRepositoryIT {
         images.ready(a.id(), "sha256:y");
         assertThat(images.startBuild(a.id(), null)).isFalse();
         assertThat(images.findById(a.id()).orElseThrow().attempts()).isEqualTo(2);
+    }
+
+    private Run runningRun() {
+        return runs.insertRunning(RunKind.IMAGE_BUILD, "image_build", null, "w", java.time.Duration.ofMinutes(5), null);
+    }
+
+    @Test
+    void aRunningRetryIsNotDueAndCannotStartTwice() {
+        UUID p = project();
+        WorkerImage a = ensure(p, null, "h", Variant.PLAIN);
+        images.retrying(a.id(), OffsetDateTime.now().minusSeconds(1), "t");
+        assertThat(images.dueRetries(OffsetDateTime.now()).stream().map(WorkerImage::id)).contains(a.id());
+        Run run = runningRun();
+        assertThat(images.startBuild(a.id(), run.id())).isTrue();
+        WorkerImage started = images.findById(a.id()).orElseThrow();
+        assertThat(started.status()).isEqualTo(WorkerImage.BUILDING);
+        assertThat(started.nextAttemptAt()).isNull();
+        assertThat(images.dueRetries(OffsetDateTime.now()).stream().map(WorkerImage::id)).doesNotContain(a.id());
+        assertThat(images.startBuild(a.id(), runningRun().id())).isFalse();
+        assertThat(images.findById(a.id()).orElseThrow().attempts()).isEqualTo(1);
+        runs.finish(run.id(), RunStatus.FAILED, "x", BigDecimal.ZERO, 0, 0, 0, null);
+        assertThat(images.startBuild(a.id(), runningRun().id())).isTrue();
+    }
+
+    @Test
+    void buildingWithEndedRunIsFound() {
+        UUID p = project();
+        WorkerImage ended = ensure(p, null, "h1", Variant.PLAIN);
+        WorkerImage live = ensure(p, null, "h2", Variant.PLAIN);
+        Run endedRun = runningRun();
+        images.startBuild(ended.id(), endedRun.id());
+        images.startBuild(live.id(), runningRun().id());
+        assertThat(images.buildingWithEndedRun().stream().map(WorkerImage::id)).doesNotContain(ended.id(), live.id());
+        runs.finish(endedRun.id(), RunStatus.FAILED, "x", BigDecimal.ZERO, 0, 0, 0, null);
+        assertThat(images.buildingWithEndedRun().stream().map(WorkerImage::id))
+                .contains(ended.id()).doesNotContain(live.id());
+    }
+
+    @Test
+    void readyClearsTheLastFailure() {
+        UUID p = project();
+        WorkerImage a = ensure(p, null, "h", Variant.PLAIN);
+        images.retrying(a.id(), OffsetDateTime.now(), "old tail");
+        images.ready(a.id(), "sha256:q");
+        WorkerImage r = images.findById(a.id()).orElseThrow();
+        assertThat(r.logTail()).isNull();
+        assertThat(r.failureKind()).isNull();
     }
 
     @Test

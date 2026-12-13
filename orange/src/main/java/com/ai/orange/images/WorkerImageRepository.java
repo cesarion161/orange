@@ -94,13 +94,20 @@ public class WorkerImageRepository {
                 .fetchOptional().map(WorkerImageRepository::toDomain);
     }
 
-    /** Starts a build under {@code runId}; false unless the row is {@code building} or {@code retrying}. */
+    /**
+     * Starts a build under {@code runId}: the row is {@code building} and no longer due. False unless it
+     * was {@code building} or {@code retrying} and no queued or running run still holds it.
+     */
     public boolean startBuild(UUID id, UUID runId) {
         return dsl.update(WORKER_IMAGES)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.BUILDING)
                 .set(WORKER_IMAGES.ATTEMPTS, WORKER_IMAGES.ATTEMPTS.plus(1))
                 .set(WORKER_IMAGES.RUN_ID, runId)
+                .setNull(WORKER_IMAGES.NEXT_ATTEMPT_AT)
                 .where(WORKER_IMAGES.ID.eq(id)
-                        .and(WORKER_IMAGES.STATUS.in(WorkerImage.BUILDING, WorkerImage.RETRYING)))
+                        .and(WORKER_IMAGES.STATUS.in(WorkerImage.BUILDING, WorkerImage.RETRYING))
+                        .and(DSL.notExists(dsl.selectOne().from(RUNS).where(RUNS.ID.eq(WORKER_IMAGES.RUN_ID)
+                                .and(RUNS.STATUS.in("queued", "running"))))))
                 .execute() > 0;
     }
 
@@ -110,6 +117,7 @@ public class WorkerImageRepository {
                 .set(WORKER_IMAGES.BASE_DIGEST, baseDigest)
                 .setNull(WORKER_IMAGES.NEXT_ATTEMPT_AT)
                 .setNull(WORKER_IMAGES.FAILURE_KIND)
+                .setNull(WORKER_IMAGES.LOG_TAIL)
                 .where(WORKER_IMAGES.ID.eq(id)).execute();
     }
 
