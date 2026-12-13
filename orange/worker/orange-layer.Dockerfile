@@ -1,6 +1,7 @@
 # orange's layer: what every contained run needs on top of a base image that has the repo's
 # toolchain. build.sh writes "FROM <base>" in front of this file and replaces the @ENTRY@ line
-# with orange/worker/entry; nothing else is assembled.
+# with orange/worker/entry; nothing else is assembled. The @VARIANT@ line is where the docker
+# variant of a project image puts Docker's binaries (the plain build leaves it a comment).
 ARG CLAUDE_CODE_VERSION=2.1.322
 ARG AGENT_UID=1000
 ARG AGENT_GID=1000
@@ -16,6 +17,7 @@ RUN mkdir -p /opt/orange/bin \
  && /opt/orange/bin/claude --version | grep -F "${CLAUDE_CODE_VERSION}"
 RUN groupadd --non-unique --gid "${AGENT_GID}" agent \
  && useradd --non-unique --uid "${AGENT_UID}" --gid "${AGENT_GID}" --create-home --home-dir /home/agent --shell /bin/bash agent
+# @VARIANT@
 # @ENTRY@
 ENV PATH=/opt/orange/bin:$PATH HOME=/home/agent LANG=C.UTF-8 DISABLE_AUTOUPDATER=1
 USER ${AGENT_UID}:${AGENT_GID}

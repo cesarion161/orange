@@ -298,6 +298,19 @@ orange:
       # Extra mounts for agent and evidence containers, "source:target[:ro]", e.g. a named volume
       # for a dependency cache. Whatever is mounted here is shared by every run.
       volumes: []
+  images:
+    # Where project images are built: sysbox (a builder container) or host.
+    builder: sysbox
+    # orange's layer on the classpath, and the Claude Code version it installs.
+    layer: worker/orange-layer.Dockerfile
+    claude-version: 2.1.322
+    max-disk: 30GB
+    mirror-max: 15GB
+    # The registry mirror's data directory and container; blank = no mirror (the deploy sets them).
+    mirror-dir: ${ORANGE_IMAGES_MIRROR_DIR:}
+    mirror-container: ${ORANGE_IMAGES_MIRROR_CONTAINER:}
+    # An image nothing used for this long may be removed.
+    unused-after: 7d
   gateway:
     # LiteLLM proxy for tiers with auth: gateway (start with: docker compose --profile gateway up -d litellm).
     base-url: ${LITELLM_BASE_URL:http://localhost:4000}

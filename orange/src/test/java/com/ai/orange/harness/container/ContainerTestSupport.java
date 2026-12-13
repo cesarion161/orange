@@ -26,7 +26,6 @@ public final class ContainerTestSupport {
 
     public static final String IMAGE = "orange-worker-test:local";
     private static final String BASE = "eclipse-temurin:21-jdk-alpine";
-    private static final String ENTRY_MARKER = "# @ENTRY@";
     /** How the image starts the fake: the pinned Claude Code's own path, which is a shim. */
     public static final List<String> FAKE_CLAUDE = List.of(DockerCommand.CLAUDE);
 
@@ -60,10 +59,7 @@ public final class ContainerTestSupport {
     static String assembled() throws IOException {
         String layer = resource("/worker-test/orange-layer.Dockerfile");
         String entry = resource("/worker/entry");
-        String copy = "COPY --chmod=0755 <<'ORANGE_ENTRY_EOF' " + DockerCommand.ENTRY + "\n" + entry
-                + (entry.endsWith("\n") ? "" : "\n") + "ORANGE_ENTRY_EOF";
-        if (!layer.contains(ENTRY_MARKER)) throw new IllegalStateException("the test layer has no " + ENTRY_MARKER);
-        return "FROM " + BASE + "\n" + layer.replace(ENTRY_MARKER, copy);
+        return "FROM " + BASE + "\n" + com.ai.orange.images.Layer.resolveEntry(layer, entry);
     }
 
     private static String resource(String name) throws IOException {
