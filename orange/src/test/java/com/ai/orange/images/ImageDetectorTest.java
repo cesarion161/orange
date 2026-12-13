@@ -266,17 +266,51 @@ class ImageDetectorTest {
 
     @Test
     void fallbackOrder() throws IOException {
-        // no detected command for either: a package.json with no test script, a bare requirements.txt
-        write("package.json", "{}");
-        write("requirements.txt", "flask\n");
+        // Node without a test script and Python without pytest have no detected command: the fixed order decides
+        write("app/package.json", "{}");
+        write("app/requirements.txt", "flask\n");
         assertThat(detect().baseRef()).isEqualTo("node:lts-bookworm");
-        Files.delete(root.resolve("package.json"));
-        write("go.mod", "module x\n\ngo 1.22\n");
-        write("Cargo.toml", "[package]\n");
-        // go test is detected first (cargo test is first, in fact): check python vs go only
-        Files.delete(root.resolve("Cargo.toml"));
-        Files.delete(root.resolve("go.mod"));
+        // Java has a command of its own and comes first in the order as well
+        write("app/build.gradle", "plugins {}");
+        assertThat(detect().baseRef()).isEqualTo("eclipse-temurin:21-jdk");
+        // with Java and Node gone, Python is what is left
+        Files.delete(root.resolve("app/build.gradle"));
+        Files.delete(root.resolve("app/package.json"));
         assertThat(detect().baseRef()).isEqualTo("python:3-bookworm");
+    }
+
+    @Test
+    void devcontainerImageWithVariableRefused() throws IOException {
+        write(".devcontainer.json", "{\"image\": \"x:${localEnv:TAG}\"}");
+        Detection d = detect();
+        assertThat(d.source()).isEqualTo(Detection.Source.DEVCONTAINER);
+        assertThat(d.baseRef()).isNull();
+        assertThat(d.refusal()).hasValueSatisfying(r -> assertThat(r).contains("set worker-image"));
+    }
+
+    @Test
+    void buildOutsideRepoRefused() throws IOException {
+        write(".devcontainer/devcontainer.json", "{\"build\": {\"dockerfile\": \"../../../etc/Dockerfile\"}}");
+        Detection d = detect();
+        assertThat(d.source()).isEqualTo(Detection.Source.DEVCONTAINER);
+        assertThat(d.refusal()).hasValueSatisfying(r -> assertThat(r).contains("outside the repository"));
+    }
+
+    @Test
+    void unreadableJsonIsANote() throws IOException {
+        write(".devcontainer.json", "{ not json");
+        write("go.mod", "module x\n\ngo 1.22\n");
+        Detection d = detect();
+        assertThat(d.source()).isEqualTo(Detection.Source.BUILD_FILES);
+        assertThat(noteText(d)).contains("could not be read as JSON");
+    }
+
+    @Test
+    void oversizeDevcontainerIsAbsentWithNote() throws IOException {
+        write(".devcontainer.json", "{\"image\": \"x:1\", \"pad\": \"" + "a".repeat(1_100_000) + "\"}");
+        Detection d = detect();
+        assertThat(d.source()).isEqualTo(Detection.Source.DEFAULT);
+        assertThat(noteText(d)).contains("too large");
     }
 
     @Test

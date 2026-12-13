@@ -100,6 +100,10 @@ public final class ImageDetector {
             if (!regular(root, file)) continue;
             JsonNode json;
             try {
+                if (Files.size(file) > MAX_READ) {
+                    notes.add(root.relativize(file) + " is too large to read");
+                    continue;
+                }
                 json = JSONC.readTree(Files.readString(file));
             } catch (IOException | RuntimeException e) {
                 notes.add(root.relativize(file) + " could not be read as JSON");
@@ -127,7 +131,9 @@ public final class ImageDetector {
         if (image != null && image.isTextual() && !image.asText().isBlank()) {
             String ref = image.asText();
             Optional<String> bad = validConvention(ref);
-            if (bad.isPresent()) {
+            if (ref.contains("${")) {
+                result = refused(dir, notes, where + " image uses a variable (${…}): set worker-image or use .orange/worker.Dockerfile");
+            } else if (bad.isPresent()) {
                 result = refused(dir, notes, where + " image: " + bad.get());
             } else {
                 result = new Detection(Detection.Source.DEVCONTAINER, ref, dir, null, Map.of(), null, notes, Optional.empty());
