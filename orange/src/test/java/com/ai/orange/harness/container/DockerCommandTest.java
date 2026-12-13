@@ -284,7 +284,12 @@ class DockerCommandTest {
 
     @Test
     void dockerFailedIsDockersOwnExitCodes() {
-        assertThat(List.of(125, 126, 127)).allMatch(DockerCommand::dockerFailed);
-        assertThat(List.of(0, 1, 2, 124, 128, 137, 143, -1)).noneMatch(DockerCommand::dockerFailed);
+        assertThat(List.of(125, 126, 127)).allMatch(c -> DockerCommand.dockerFailed(c, false));
+        assertThat(List.of(0, 1, 2, 124, 128, 137, 143, -1)).noneMatch(c -> DockerCommand.dockerFailed(c, false));
+    }
+
+    @Test
+    void afterTheNonceEveryExitCodeIsTheCommands() {
+        assertThat(List.of(125, 126, 127)).noneMatch(c -> DockerCommand.dockerFailed(c, true));
     }
 }

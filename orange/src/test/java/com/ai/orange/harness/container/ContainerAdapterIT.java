@@ -225,7 +225,7 @@ class ContainerAdapterIT {
         // orange never pulls: the run ends at once, and stderr says what is missing.
         assertThat(exit.exitCode()).isEqualTo(125);
         assertThat(exit.result()).isNull();
-        assertThat(DockerCommand.dockerFailed(exit.exitCode())).isTrue();
+        assertThat(DockerCommand.dockerFailed(exit.exitCode(), false)).isTrue();
         assertThat(stderr()).contains("No such image: orange-no-such-image:local");
     }
 

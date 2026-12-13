@@ -71,7 +71,9 @@ class ContainerRuntimeIT {
 
         assertThat(r.exitCode()).as(r.output()).isZero();
         // stdout and stderr arrive in one stream, in the order they were written.
-        assertThat(r.output().lines().toList()).containsExactly("orange-entry n1", "out");
+        // The runtime read the nonce line and took it out of the output.
+        assertThat(r.nonceSeen()).isTrue();
+        assertThat(r.output().lines().toList()).containsExactly("out");
     }
 
     @Test
@@ -85,7 +87,8 @@ class ContainerRuntimeIT {
                     Duration.ofSeconds(60));
 
             assertThat(r.exitCode()).as(r.output()).isEqualTo(3);
-            assertThat(r.output()).startsWith("orange-entry n2");
+            assertThat(r.nonceSeen()).as(r.output()).isTrue();
+            assertThat(r.output()).doesNotContain("orange-entry");
         } finally {
             ContainerTestSupport.docker("rmi", "-f", image);
         }
@@ -228,7 +231,7 @@ class ContainerRuntimeIT {
 
         // --pull never: orange does not go looking for an image it was not given.
         assertThat(r.exitCode()).isEqualTo(125);
-        assertThat(DockerCommand.dockerFailed(r.exitCode())).isTrue();
+        assertThat(DockerCommand.dockerFailed(r.exitCode(), r.nonceSeen())).isTrue();
         assertThat(r.output()).contains("No such image");
         noImage.onReady();
     }
@@ -238,7 +241,7 @@ class ContainerRuntimeIT {
         ContainerRuntime.Result r = runtime.run(spec(false, Map.of(), "no-such-command-in-the-image"), Duration.ofSeconds(60));
 
         assertThat(r.exitCode()).isEqualTo(127);
-        assertThat(DockerCommand.dockerFailed(r.exitCode())).isTrue();
+        assertThat(DockerCommand.dockerFailed(r.exitCode(), r.nonceSeen())).isTrue();
     }
 
     @Test

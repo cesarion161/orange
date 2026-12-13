@@ -11,6 +11,7 @@ import com.ai.orange.harness.container.ContainerRuntime;
 import com.ai.orange.harness.container.ContainerSpec;
 import com.ai.orange.harness.container.ContainerUrls;
 import com.ai.orange.harness.container.DockerCommand;
+import com.ai.orange.harness.container.Nonce;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -115,12 +116,13 @@ public class ClaudeCodeAdapter implements HarnessAdapter {
         mounts.add(new ContainerSpec.Mount(configDir, false));
         if (spec.mcpConfig() != null) mounts.add(new ContainerSpec.Mount(spec.mcpConfig(), true));
 
+        String nonce = Nonce.fresh();
         ContainerSpec container = new ContainerSpec(DockerCommand.runName(spec.runId()), spec.sandbox().labels(),
                 spec.cwd(), mounts, env, secretEnv, true,
                 ClaudeCodeCommand.argv(spec, containers.settings().claudeCommand()), spec.sandbox().image(),
-                containers.settings().limits(spec.sandbox().limitsKey()), null, false);
+                containers.settings().limits(spec.sandbox().limitsKey()), nonce, false);
         return ProcessRunHandle.start(containers.command(container), spec.prompt(), runDir, parser::parse, sink,
-                redactor(spec.credentials(), spec.redact()), () -> containers.remove(container.name()));
+                redactor(spec.credentials(), spec.redact()), () -> containers.remove(container.name()), nonce);
     }
 
     /** Replaces the run's own credential wherever it appears in the harness's output. */

@@ -40,6 +40,8 @@ public class ContainerRuntime {
     private static final Duration SHORT = Duration.ofSeconds(15);
     /** How much of a command's output (the end) is kept. */
     private static final int OUTPUT_TAIL = 64 * 1024;
+    /** How much of the start of an output is kept apart, to read the nonce line from. */
+    private static final int FIRST_LINE_MAX = 256;
 
     private final RunnerProperties props;
     private final Supplier<Map<String, String>> hostEnv;
@@ -105,22 +107,38 @@ public class ContainerRuntime {
         closeStdin(client);
         Tail out = new Tail(client.getInputStream(), OUTPUT_TAIL);
         Thread reader = Thread.ofVirtual().name("container-out-" + c.name()).start(out);
+        Nonce.Watch watch = new Nonce.Watch(c.nonce());
         try {
             if (!client.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 log.warn("container {} did not end within {}: removing it", c.name(), timeout);
                 kill(c.name(), client);
                 reader.join(1000);
-                return new Result(-1, out.text());
+                return result(-1, out, watch);
             }
             reader.join(TimeUnit.SECONDS.toMillis(10));
         } catch (InterruptedException e) {
             kill(c.name(), client);
             Thread.currentThread().interrupt();
-            return new Result(-1, out.text());
+            return result(-1, out, watch);
         }
         // The client's end is not always the container's (a client that was killed, or lost its daemon).
         remove(c.name());
-        return new Result(client.exitValue(), out.text());
+        return result(client.exitValue(), out, watch);
+    }
+
+    /** The output without the nonce line, which orange's entrypoint printed first and only orange reads. */
+    private static Result result(int exitCode, Tail out, Nonce.Watch watch) {
+        watch.accept(out.firstLine());
+        return new Result(exitCode, watch.strip(out.text()), watch.seen());
+    }
+
+    /** Whether the Docker daemon answers: {@code docker version} succeeds within 15 seconds. */
+    public boolean answers() {
+        try {
+            return exec(docker("version"), SHORT).exitCode() == 0;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /** {@code docker rm -f}: kills and removes the container, if there is one. Never throws. */
@@ -189,9 +207,14 @@ public class ContainerRuntime {
 
     /**
      * @param exitCode the command's, or docker's own (125, 126, 127: {@link DockerCommand#dockerFailed}); -1 at the timeout
-     * @param output   the last 64 KiB of stdout and stderr
+     * @param output   the last 64 KiB of stdout and stderr, without the nonce line
+     * @param nonceSeen whether orange's entrypoint printed the container's nonce first: then the exit code is the command's
      */
-    public record Result(int exitCode, String output) {}
+    public record Result(int exitCode, String output, boolean nonceSeen) {
+        public Result(int exitCode, String output) {
+            this(exitCode, output, false);
+        }
+    }
 
     /**
      * Looks at the run network before the web server takes its first request: a container that
@@ -360,6 +383,7 @@ public class ContainerRuntime {
     private static final class Tail implements Runnable {
         private final InputStream in;
         private final byte[] ring;
+        private final byte[] head = new byte[FIRST_LINE_MAX];
         private long total;
 
         Tail(InputStream in, int max) {
@@ -379,8 +403,16 @@ public class ContainerRuntime {
         }
 
         private synchronized void keep(byte[] buf, int n) {
+            if (total < head.length) System.arraycopy(buf, 0, head, (int) total, (int) Math.min(n, head.length - total));
             for (int i = 0; i < n; i++) ring[(int) ((total + i) % ring.length)] = buf[i];
             total += n;
+        }
+
+        /** The first line of what was read (cut at {@link #FIRST_LINE_MAX} bytes), even when the ring has moved on. */
+        synchronized String firstLine() {
+            String s = new String(head, 0, (int) Math.min(total, head.length), StandardCharsets.UTF_8);
+            int nl = s.indexOf('\n');
+            return nl < 0 ? s : s.substring(0, nl);
         }
 
         synchronized String text() {

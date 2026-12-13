@@ -18,15 +18,41 @@ class ContainerFailureTest {
     @Test
     void dockersOwnExitCodesWithoutAResultAreContainerUnavailable() {
         for (int code : new int[]{125, 126, 127}) {
-            assertThat(WorkerRunner.failureReason(new RunExit(code, null, null), null, true))
+            assertThat(WorkerRunner.failureReason(new RunExit(code, null, null), null, true, false, false, false))
                     .as("exit %d in a container", code).isEqualTo("container_unavailable");
         }
     }
 
     @Test
+    void exit125AfterTheNonceIsTheCommands() {
+        assertThat(WorkerRunner.failureReason(new RunExit(125, null, null), null, true, true, false, false))
+                .isEqualTo("exit_125");
+    }
+
+    @Test
+    void exit127WithoutNonceOnTheDefaultImagePauses() {
+        assertThat(WorkerRunner.failureReason(new RunExit(127, null, null), null, true, false, false, false))
+                .isEqualTo("container_unavailable");
+    }
+
+    @Test
+    void exit127WithoutNonceOnAProjectImageIsTheProjects() {
+        assertThat(WorkerRunner.failureReason(new RunExit(127, null, null), null, true, false, true, true))
+                .isEqualTo("image_unavailable");
+        assertThat(FailureReasons.pauseFor("image_unavailable", null, ZonedDateTime.now())).isEmpty();
+        assertThat(FailureReasons.isModelFailure("image_unavailable")).isFalse();
+    }
+
+    @Test
+    void aProjectImageWhileDockerIsDownIsDockers() {
+        assertThat(WorkerRunner.failureReason(new RunExit(125, null, null), null, true, false, true, false))
+                .isEqualTo("container_unavailable");
+    }
+
+    @Test
     void onTheHostTheSameExitCodesAreTheProcessesOwn() {
         for (int code : new int[]{125, 126, 127}) {
-            assertThat(WorkerRunner.failureReason(new RunExit(code, null, null), null, false))
+            assertThat(WorkerRunner.failureReason(new RunExit(code, null, null), null, false, false, false, false))
                     .as("exit %d on the host", code).isEqualTo("no_result");
         }
     }
@@ -34,19 +60,19 @@ class ContainerFailureTest {
     @Test
     void aResultMeansTheContainerRan() {
         // Claude Code started and said something: whatever its exit code, docker did its part.
-        assertThat(WorkerRunner.failureReason(new RunExit(127, null, result(true, "boom")), null, true))
+        assertThat(WorkerRunner.failureReason(new RunExit(127, null, result(true, "boom")), null, true, false, false, false))
                 .isEqualTo("error_result");
-        assertThat(WorkerRunner.failureReason(new RunExit(125, null, result(false, "Done.")), null, true))
+        assertThat(WorkerRunner.failureReason(new RunExit(125, null, result(false, "Done.")), null, true, false, false, false))
                 .isEqualTo("exit_125");
-        assertThat(WorkerRunner.failureReason(new RunExit(0, null, result(false, "Done.")), null, true)).isNull();
+        assertThat(WorkerRunner.failureReason(new RunExit(0, null, result(false, "Done.")), null, true, false, false, false)).isNull();
     }
 
     @Test
     void otherExitCodesAndKillsAreWhatTheyWere() {
-        assertThat(WorkerRunner.failureReason(new RunExit(1, null, null), null, true)).isEqualTo("no_result");
+        assertThat(WorkerRunner.failureReason(new RunExit(1, null, null), null, true, false, false, false)).isEqualTo("no_result");
         // A removed container ends its client with 137.
-        assertThat(WorkerRunner.failureReason(new RunExit(137, "timeout", null), null, true)).isEqualTo("timeout");
-        assertThat(WorkerRunner.failureReason(new RunExit(125, "cancelled", null), null, true)).isEqualTo("cancelled");
+        assertThat(WorkerRunner.failureReason(new RunExit(137, "timeout", null), null, true, false, false, false)).isEqualTo("timeout");
+        assertThat(WorkerRunner.failureReason(new RunExit(125, "cancelled", null), null, true, false, false, false)).isEqualTo("cancelled");
     }
 
     @Test

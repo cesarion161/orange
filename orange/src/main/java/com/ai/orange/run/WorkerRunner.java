@@ -452,9 +452,17 @@ public class WorkerRunner implements RunExecutor {
 
         RunEvent.Result result = exit.result();
         boolean contained = spec.sandbox() != null;
-        String reason = failureReason(exit, watch.lastAssistant, contained);
+        boolean nonceSeen = handle.nonceSeen();
+        boolean projectImage = contained && spec.sandbox().image() != null;
+        // Asked only when docker's own failure is suspected: it says whether the image or docker is to blame.
+        boolean dockerAnswers = projectImage && exit.killReason() == null && exit.result() == null
+                && DockerCommand.dockerFailed(exit.exitCode(), nonceSeen) && containers.answers();
+        String reason = failureReason(exit, watch.lastAssistant, contained, nonceSeen, projectImage, dockerAnswers);
         RunWorkspaces.Home home = null;
-        if ("container_unavailable".equals(reason)) {
+        if ("image_unavailable".equals(reason)) {
+            log.error("run {}: docker could not start the project's image {} (exit {}): {}", run.id(),
+                    spec.sandbox().image(), exit.exitCode(), trim(watch.lastStderr));
+        } else if ("container_unavailable".equals(reason)) {
             log.error("run {}: docker could not start its container (exit {}): {}. Is the image {} built "
                     + "(orange/worker/build.sh) and the Docker daemon running?", run.id(), exit.exitCode(),
                     trim(watch.lastStderr), containers.settings().image());
@@ -537,16 +545,25 @@ public class WorkerRunner implements RunExecutor {
      * PR 1's classification of how the harness ended; the MCP outcome is judged by the caller.
      *
      * @param contained whether the process was a docker client: its exit codes 125, 126 and 127
-     *                  without any result mean docker could not start the command (no image, no daemon)
+     *                  without any result mean docker could not start the command (no image, no daemon),
+     *                  unless the entrypoint's nonce was seen: then they are the command's own
+     * @param nonceSeen orange's entrypoint printed the container's nonce first
+     * @param projectImage the container started from a project's own image
+     * @param dockerAnswers docker still answers ({@code ContainerRuntime#answers}); only asked when docker's
+     *                  own failure is suspected. Then a project image is to blame, and nothing else is
      */
-    static String failureReason(RunExit exit, String lastAssistant, boolean contained) {
+    static String failureReason(RunExit exit, String lastAssistant, boolean contained, boolean nonceSeen,
+                                boolean projectImage, boolean dockerAnswers) {
         RunEvent.Result r = exit.result();
         if (exit.killReason() != null) return exit.killReason();
         if (exit.exitCode() == 0 && r != null && !r.isError()) return null;
-        if (contained && r == null && DockerCommand.dockerFailed(exit.exitCode())) return "container_unavailable";
+        if (contained && r == null && DockerCommand.dockerFailed(exit.exitCode(), nonceSeen)) {
+            return projectImage && dockerAnswers ? "image_unavailable" : "container_unavailable";
+        }
         if ((r != null && PlanLimit.matches(r.text())) || PlanLimit.matches(lastAssistant)) return "plan_limit";
         if (r != null && r.isError() && AuthFailure.matches(r.text())) return "auth_failed";
-        if (r == null) return "no_result";
+        if (r == null) return contained && nonceSeen && exit.exitCode() >= 125 && exit.exitCode() <= 127
+                ? "exit_" + exit.exitCode() : "no_result";
         if (r.isError()) return "error_result";
         return "exit_" + exit.exitCode();
     }

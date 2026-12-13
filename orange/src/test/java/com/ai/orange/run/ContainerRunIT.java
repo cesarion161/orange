@@ -791,6 +791,64 @@ class ContainerRunIT {
     }
 
     @Test
+    void anEvidenceCommandThatExits125IsAFailedCommand() {
+        Task task = taskWithHello();
+
+        RunResult result = evidenceRunner(containers, command("tests", "exit 125")).execute(verifyRun(task));
+
+        // The entrypoint printed the nonce first: 125 is the command's own, a failed check and no pause.
+        assertThat(result.status()).as(String.valueOf(result.reason())).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(evidence.findByTaskAndHead(task.id(), task.headSha())).singleElement().satisfies(e -> {
+            assertThat(e.exitCode()).isEqualTo(125);
+            assertThat(e.passed()).isFalse();
+        });
+        assertThat(pause.current()).isEmpty();
+        Task after = tasks.findById(task.id()).orElseThrow();
+        assertThat(after.status()).isEqualTo(TaskStatus.RUNNING);
+        assertThat(after.failures()).isEqualTo(1);
+    }
+
+    @Test
+    void nonceLineIsNotInTheEvidenceOutput() {
+        Task task = taskWithHello();
+
+        RunResult result = evidenceRunner(containers, command("tests", "echo hello-out; echo hello-err >&2; exit 2"))
+                .execute(verifyRun(task));
+
+        assertThat(result.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(evidence.findByTaskAndHead(task.id(), task.headSha())).singleElement().satisfies(e -> {
+            assertThat(e.outputTail()).contains("hello-out", "hello-err").doesNotContain("orange-entry");
+        });
+        assertThat(((RunOutcome.Verification) result.outcome()).gaps().getFirst().outputTail())
+                .doesNotContain("orange-entry");
+    }
+
+    @Test
+    void aBrokenShellIsNotAPause() throws Exception {
+        // An image whose /bin/sh is gone: orange's entrypoint cannot start, so no nonce, and docker says 127 or 126.
+        Path context = RunTestSupport.tempDir("no-shell-image-");
+        Files.writeString(context.resolve("Dockerfile"), "FROM " + ContainerTestSupport.image() + "\nUSER root\nRUN rm /bin/sh\n");
+        String tag = "orange-worker-test-noshell:local";
+        docker("build", "-q", "-t", tag, context.toString());
+        Task task = taskWithHello();
+        Run run = verifyRun(task);
+        EvidenceRunner runner = evidenceRunner(containers, command("tests", "true"));
+        // Task 8 wires a project's image through this field.
+        runner.verifyImage = tag;
+        try {
+            RunResult result = runner.execute(run);
+
+            assertThat(result.status()).isEqualTo(RunStatus.FAILED);
+            assertThat(result.reason()).isEqualTo("image_unavailable");
+            assertThat(evidence.findByTask(task.id())).isEmpty();
+            assertThat(pause.current()).isEmpty();
+            assertThat(tasks.findById(task.id()).orElseThrow().failures()).isZero();
+        } finally {
+            docker("rmi", "-f", tag);
+        }
+    }
+
+    @Test
     void aMissingImageIsNoEvidenceAndPausesTheScheduler() {
         RunnerProperties.Container d = containers.settings();
         // docker run answers 125: there is no such image, and orange never pulls one.

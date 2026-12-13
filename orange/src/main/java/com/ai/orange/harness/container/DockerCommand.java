@@ -191,10 +191,12 @@ public final class DockerCommand {
     /**
      * Whether {@code docker run} ended with one of its own exit codes: 125 (the daemon refused, e.g.
      * no such image), 126 (the command cannot be invoked) or 127 (the image has no such command).
-     * A shell inside the container returns 126 and 127 for its own commands too.
+     * A shell inside the container returns 126 and 127 for its own commands too, and a command may
+     * exit with 125: once orange's entrypoint has printed the container's nonce ({@code nonceSeen})
+     * the command was started, and every exit code is the command's.
      */
-    public static boolean dockerFailed(int exitCode) {
-        return exitCode == 125 || exitCode == 126 || exitCode == 127;
+    public static boolean dockerFailed(int exitCode, boolean nonceSeen) {
+        return !nonceSeen && (exitCode == 125 || exitCode == 126 || exitCode == 127);
     }
 
     private static String mount(ContainerSpec.Mount m) {

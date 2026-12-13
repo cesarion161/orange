@@ -11,6 +11,7 @@ import com.ai.orange.harness.claude.ClaudeCodeCommand;
 import com.ai.orange.harness.container.ContainerRuntime;
 import com.ai.orange.harness.container.ContainerSpec;
 import com.ai.orange.harness.container.DockerCommand;
+import com.ai.orange.harness.container.Nonce;
 import com.ai.orange.json.Json;
 import com.ai.orange.worktree.Git;
 import com.ai.orange.worktree.WorktreeService;
@@ -66,7 +67,6 @@ public class EvidenceRunner implements RunExecutor {
     /** How long a removed container's client gets to end before the container is removed once more. */
     private static final long CLIENT_EXIT_MILLIS = 5_000;
     /** docker's own exit code when it could not create or start a container. */
-    private static final int DOCKER_ERROR = 125;
 
     private final RunRepository runs;
     private final EvidenceRepository evidence;
@@ -84,6 +84,12 @@ public class EvidenceRunner implements RunExecutor {
     private final EvidenceTrials trials;
     private final Set<Started> live = ConcurrentHashMap.newKeySet();
     private volatile boolean stopping;
+    /**
+     * The image the verify's commands start from; null = {@code orange.runner.container.image}. A set
+     * image is a project's own: docker failing to start it, while docker answers, is {@code image_unavailable}.
+     * Package-private until a project's image is wired through it.
+     */
+    volatile String verifyImage;
 
     @Autowired
     public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
@@ -194,6 +200,11 @@ public class EvidenceRunner implements RunExecutor {
                     + "(orange/worker/build.sh) and the Docker daemon running?", run.id(), e.getMessage(),
                     containers.settings().image());
             return lifecycle.finish(run, RunResult.failed(run.id(), "container_unavailable"));
+        } catch (ImageUnavailable e) {
+            // The project's image, not docker: nothing is recorded, nothing counts, nothing pauses.
+            log.error("verify run {}: docker could not start the project's image {}: {}", run.id(), verifyImage,
+                    e.getMessage());
+            return lifecycle.finish(run, RunResult.failed(run.id(), "image_unavailable"));
         } catch (RepoUnavailableException e) {
             log.error("verify run {}: {}", run.id(), e.getMessage());
             return lifecycle.finish(run, RunResult.failed(run.id(), "repo_unavailable"));
@@ -353,7 +364,7 @@ public class EvidenceRunner implements RunExecutor {
         } catch (RuntimeException e) {
             log.warn("verify run {}: could not record the command's pid: {}", run.id(), e.getMessage());
         }
-        Tail tail = new Tail(props.outputTailChars());
+        Tail tail = new Tail(props.outputTailChars(), s.nonce());
         Thread reader = Thread.ofVirtual().start(() -> tail.readAll(p.getInputStream()));
         long deadline = System.nanoTime() + timeout.toNanos();
         long nextBeat = System.nanoTime() + runsProps.heartbeat().toNanos();
@@ -384,7 +395,12 @@ public class EvidenceRunner implements RunExecutor {
                     reader.join(DRAIN_MILLIS);
                     // docker's own exit code for "the container could not be created or started": the
                     // command never ran. 126 and 127 are also what sh says of the user's own command.
-                    if (container != null && p.exitValue() == DOCKER_ERROR) throw new NoContainer(dockersReason(tail.text()));
+                    if (container != null && DockerCommand.dockerFailed(p.exitValue(), tail.nonceSeen())) {
+                        // Docker's own failure; the image's, when docker still answers and the image is a project's.
+                        String why = dockersReason(tail.text());
+                        if (verifyImage != null && containers.answers()) throw new ImageUnavailable(why);
+                        throw new NoContainer(why);
+                    }
                     return new CommandResult(p.exitValue(), tail.text());
                 }
             }
@@ -407,7 +423,7 @@ public class EvidenceRunner implements RunExecutor {
     }
 
     /** A command that was started, and how to stop it with everything it started. */
-    private record Started(Process process, Runnable kill) {}
+    private record Started(Process process, Runnable kill, String nonce) {}
 
     private Started startOnHost(Path dir, String command) throws IOException {
         ProcessBuilder pb = new ProcessBuilder("sh", "-c", command).directory(dir.toFile()).redirectErrorStream(true);
@@ -415,7 +431,7 @@ public class EvidenceRunner implements RunExecutor {
         pb.environment().putAll(ClaudeCodeCommand.passThrough(hostEnv.get(), harnessProps.claudeCode().passEnv()));
         Process p = pb.start();
         p.getOutputStream().close();
-        return new Started(p, () -> kill(p));
+        return new Started(p, () -> kill(p), null);
     }
 
     /**
@@ -423,16 +439,17 @@ public class EvidenceRunner implements RunExecutor {
      * orange's environment, not even the allowlisted part. The process is the docker client.
      */
     private Started startInContainer(Run run, String name, Path dir, String command) throws IOException {
+        String nonce = Nonce.fresh();
         ContainerSpec spec = new ContainerSpec(name,
                 DockerCommand.labels(run.id(), run.kind().dbValue(), runsProps.workerId()), dir,
                 List.of(new ContainerSpec.Mount(dir, false)), Map.of("HOME", containers.settings().home()), Map.of(),
-                true, List.of("sh", "-c", command), null, containers.settings().limits("verify"), null, false);
+                true, List.of("sh", "-c", command), verifyImage, containers.settings().limits("verify"), nonce, false);
         Process p = containers.command(spec).redirectErrorStream(true).start();
         p.getOutputStream().close();
         return new Started(p, () -> {
             containers.remove(name);
             kill(p);
-        });
+        }, nonce);
     }
 
     private void removeAgain(Process client, String container) {
@@ -475,6 +492,13 @@ public class EvidenceRunner implements RunExecutor {
     }
 
     /** Docker could not run a command's container; the message is docker's reason. */
+    /** Docker could not start the project's image, while docker itself answers. */
+    private static final class ImageUnavailable extends RuntimeException {
+        ImageUnavailable(String why) {
+            super(why, null, false, false);
+        }
+    }
+
     private static final class NoContainer extends RuntimeException {
         NoContainer(String why) {
             super(why, null, false, false);
@@ -485,9 +509,24 @@ public class EvidenceRunner implements RunExecutor {
     private static final class Tail {
         private final int max;
         private final StringBuilder buf = new StringBuilder();
+        private final Nonce.Watch nonce;
+        private final StringBuilder first = new StringBuilder();
+        private boolean firstDone;
+        private static final int FIRST_LINE_MAX = 1024;
 
         Tail(int max) {
+            this(max, null);
+        }
+
+        /** @param nonce the container's, whose line is the first of the output; null = nothing to look for */
+        Tail(int max, String nonce) {
             this.max = max;
+            this.nonce = new Nonce.Watch(nonce);
+            this.firstDone = nonce == null; // on the host nothing is printed first
+        }
+
+        boolean nonceSeen() {
+            return nonce.seen();
         }
 
         void readAll(java.io.InputStream in) {
@@ -496,13 +535,40 @@ public class EvidenceRunner implements RunExecutor {
                 int n;
                 while ((n = r.read(chunk)) != -1) {
                     synchronized (buf) {
-                        buf.append(chunk, 0, n);
+                        int from = 0;
+                        if (!firstDone) {
+                            // The first line is the entrypoint's nonce, which is orange's, not the command's.
+                            int nl = indexOf(chunk, n, '\n');
+                            first.append(chunk, 0, nl < 0 ? n : nl);
+                            if (nl < 0 && first.length() <= FIRST_LINE_MAX) continue;
+                            firstDone = true;
+                            if (nl < 0) {
+                                buf.append(first); // no line break in sight: output of the command, not a nonce
+                                from = n;
+                            } else {
+                                if (!nonce.accept(first.toString())) buf.append(first).append('\n');
+                                from = nl + 1;
+                            }
+                        }
+                        buf.append(chunk, from, n - from);
                         if (buf.length() > 2 * max) buf.delete(0, buf.length() - max);
                     }
                 }
             } catch (IOException ignored) {
                 // the process went away; keep what was read
             }
+            synchronized (buf) {
+                // Output that ended inside its first line.
+                if (!firstDone) {
+                    firstDone = true;
+                    if (!nonce.accept(first.toString())) buf.append(first);
+                }
+            }
+        }
+
+        private static int indexOf(char[] chunk, int to, char c) {
+            for (int i = 0; i < to; i++) if (chunk[i] == c) return i;
+            return -1;
         }
 
         String text() {

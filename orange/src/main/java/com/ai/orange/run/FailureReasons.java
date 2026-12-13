@@ -31,10 +31,12 @@ public final class FailureReasons {
             "gateway_unavailable", "start_failed", "workspace_failed", "container_unavailable");
     /**
      * {@code integrate_failed} (git or remote trouble while integrating) sends the task to a person
-     * instead; {@code no_worktree_slot} waits for a slot.
+     * instead; {@code no_worktree_slot} waits for a slot; {@code image_unavailable} is a project's own
+     * image that docker could not start while docker itself answers: it is that project's trouble and
+     * never pauses the others.
      */
     public static final Set<String> NOT_COUNTED = Set.of("cancelled", "lease_expired", "lease_lost",
-            "coordinator_restart", "integrate_failed", "no_worktree_slot");
+            "coordinator_restart", "integrate_failed", "no_worktree_slot", "image_unavailable");
 
     /** How long a plan-limit pause lasts when the message names no reset time. */
     static final Duration PLAN_LIMIT_FALLBACK = Duration.ofHours(1);

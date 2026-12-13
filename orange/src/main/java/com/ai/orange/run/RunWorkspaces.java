@@ -4,6 +4,7 @@ import com.ai.orange.harness.container.ContainerRuntime;
 import com.ai.orange.harness.container.ContainerSpec;
 import com.ai.orange.harness.container.ContainerUnavailableException;
 import com.ai.orange.harness.container.DockerCommand;
+import com.ai.orange.harness.container.Nonce;
 import com.ai.orange.worktree.Git;
 import com.ai.orange.worktree.GitException;
 import com.ai.orange.worktree.TaskBase;
@@ -141,7 +142,7 @@ public class RunWorkspaces {
                     List.of(new ContainerSpec.Mount(workspace, true), new ContainerSpec.Mount(export, false)),
                     Map.of("HOME", containers.settings().home()), Map.of(), false,
                     List.of("sh", "-c", EXPORT_SCRIPT, "export", startSha, bundle.toString()),
-                    null, containers.settings().limits("export"), null, false), EXPORT_TIMEOUT);
+                    null, containers.settings().limits("export"), Nonce.fresh(), false), EXPORT_TIMEOUT);
         } catch (ContainerUnavailableException e) {
             log.error("run {}: its commits cannot be exported: {}", run.id(), e.getMessage());
             return Home.CONTAINER_UNAVAILABLE;
@@ -150,7 +151,7 @@ public class RunWorkspaces {
             return Home.UNREADABLE;
         }
         if (exported.exitCode() == EXIT_NOTHING_NEW) return Home.NOTHING_NEW;
-        if (DockerCommand.dockerFailed(exported.exitCode())) {
+        if (DockerCommand.dockerFailed(exported.exitCode(), exported.nonceSeen())) {
             log.error("run {}: docker could not run the export (exit {}): {}", run.id(), exported.exitCode(),
                     exported.output().strip());
             return Home.CONTAINER_UNAVAILABLE;
