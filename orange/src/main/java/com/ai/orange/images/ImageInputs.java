@@ -67,9 +67,11 @@ public final class ImageInputs {
         private final List<String> shippedPaths;
         private final Optional<String> refusal;
         private final SortedMap<String, Tar.Entry> files;
+        private final Path repo;
 
         private Inputs(String hash, String baseRef, List<String> shippedPaths, Optional<String> refusal,
-                       SortedMap<String, Tar.Entry> files) {
+                       SortedMap<String, Tar.Entry> files, Path repo) {
+            this.repo = repo;
             this.hash = hash;
             this.baseRef = baseRef;
             this.shippedPaths = shippedPaths;
@@ -92,24 +94,29 @@ public final class ImageInputs {
         /** The build context as a tar. */
         public void writeContext(OutputStream out) throws IOException {
             if (refusal.isPresent()) throw new IllegalStateException("refused inputs have no context");
+            for (Tar.Entry e : files.values()) {
+                if (e.file() != null && !linkFree(repo, e.file())) {
+                    throw new IOException(e.file().getFileName() + " is now behind a link");
+                }
+            }
             Tar.write(out, files);
         }
     }
 
     public static Inputs of(Path root, Detection d, Variant v, Layer layer) {
         Path repo = root.toAbsolutePath().normalize();
-        if (d.refusal().isPresent()) return refused(d.baseRef(), d.refusal().get());
+        if (d.refusal().isPresent()) return refused(d.baseRef(), d.refusal().get(), repo);
         try {
             return build(repo, d, v, layer);
         } catch (Refused r) {
-            return refused(d.baseRef(), r.getMessage());
+            return refused(d.baseRef(), r.getMessage(), repo);
         } catch (IOException e) {
-            return refused(d.baseRef(), "a file of the image's inputs could not be read: " + e.getMessage());
+            return refused(d.baseRef(), "a file of the image's inputs could not be read: " + e.getMessage(), repo);
         }
     }
 
-    private static Inputs refused(String baseRef, String why) {
-        return new Inputs("", baseRef, List.of(), Optional.of(why), new TreeMap<>());
+    private static Inputs refused(String baseRef, String why, Path repo) {
+        return new Inputs("", baseRef, List.of(), Optional.of(why), new TreeMap<>(), repo);
     }
 
     private static final class Refused extends Exception {
@@ -124,8 +131,13 @@ public final class ImageInputs {
             fromRef = BASE_STAGE_TAG;
             Path df = inside(repo, d.dockerfile(), "the devcontainer's Dockerfile");
             Path context = inside(repo, d.context() == null ? df.getParent() : d.context(), "the devcontainer's context");
+            if (!linkFree(repo, df) || !linkFree(repo, context)) {
+                throw new Refused("the devcontainer's Dockerfile or build context is behind a symbolic link: " + HINT);
+            }
             c.add("Dockerfile.base", df);
-            if (d.devcontainerDir() != null && context.startsWith(d.devcontainerDir().toAbsolutePath().normalize())) {
+            Path dcDir = d.devcontainerDir() == null ? null : d.devcontainerDir().toAbsolutePath().normalize();
+            // A devcontainer.json at the repo root has the repo for its folder: that is not a context to ship whole.
+            if (dcDir != null && !dcDir.equals(repo) && context.startsWith(dcDir)) {
                 try (Stream<Path> walk = Files.walk(context)) {
                     for (Path p : (Iterable<Path>) walk.sorted()::iterator) {
                         if (isRegular(p) && !inGit(repo, p)) c.add("base/" + rel(context, p), p);
@@ -140,8 +152,12 @@ public final class ImageInputs {
 
         String fragment = null;
         Path fragmentFile = repo.resolve(FRAGMENT);
-        if (isRegular(fragmentFile)) {
+        if (Files.isSymbolicLink(repo.resolve(".orange"))) {
+            throw new Refused(".orange is a symbolic link: " + HINT);
+        }
+        if (isRegular(fragmentFile) && linkFree(repo, fragmentFile)) {
             fragment = readString(fragmentFile, c);
+            c.count(fragment.length());
             Optional<String> bad = WorkerDockerfile.refusal(fragment);
             if (bad.isPresent()) throw new Refused(bad.get());
             c.shippedOnly(FRAGMENT);
@@ -155,7 +171,9 @@ public final class ImageInputs {
         }
 
         String dockerfile = WorkerDockerfile.render(d, fragment, v, layer, fromRef);
-        c.files.put("Dockerfile", Tar.Entry.of(dockerfile.getBytes(StandardCharsets.UTF_8)));
+        byte[] dockerfileBytes = dockerfile.getBytes(StandardCharsets.UTF_8);
+        c.count(dockerfileBytes.length);
+        c.files.put("Dockerfile", Tar.Entry.of(dockerfileBytes));
 
         MessageDigest md = sha256();
         field(md, layer.text());
@@ -168,17 +186,18 @@ public final class ImageInputs {
             field(md, a.getKey());
             field(md, a.getValue());
         }
-        for (var e : c.files.entrySet()) {
+        for (var e : new ArrayList<>(c.files.entrySet())) {
             field(md, e.getKey());
             field(md, e.getValue().executable() ? "x" : "-");
-            digestEntry(md, e.getValue());
+            Tar.Entry sealed = digestEntry(md, e.getValue());
+            c.files.put(e.getKey(), sealed);
         }
         field(md, fragment == null ? "" : fragment);
         field(md, v.dbValue());
         String hash = HexFormat.of().formatHex(md.digest());
         List<String> shipped = new ArrayList<>(c.shipped);
         Collections.sort(shipped);
-        return new Inputs(hash, d.baseRef(), Collections.unmodifiableList(shipped), Optional.empty(), c.files);
+        return new Inputs(hash, d.baseRef(), Collections.unmodifiableList(shipped), Optional.empty(), c.files, repo);
     }
 
     /** The files collected so far, with the size cap kept as they are added. */
@@ -192,13 +211,18 @@ public final class ImageInputs {
 
         void shippedOnly(String repoRelative) { shipped.add(repoRelative); }
 
-        void add(String name, Path p) throws Refused, IOException {
-            if (files.containsKey(name)) return;
-            long size = Files.size(p);
-            total += size;
+        void count(long n) throws Refused {
+            total += n;
             if (total > MAX_CONTEXT_BYTES) {
                 throw new Refused("the files the image is built from come to more than 200 MB: " + HINT);
             }
+        }
+
+        void add(String name, Path p) throws Refused, IOException {
+            if (files.containsKey(name)) return;
+            if (!isRegular(p) || !linkFree(repo, p)) return;
+            long size = Files.size(p);
+            count(size);
             files.put(name, Tar.Entry.ofFile(p, size, executable(p)));
             shipped.add(rel(repo, p));
         }
@@ -230,7 +254,7 @@ public final class ImageInputs {
                 if (t.toLowerCase(Locale.ROOT).startsWith("--from=")) {
                     String f = t.substring("--from=".length()).toLowerCase(Locale.ROOT);
                     boolean index = f.matches("\\d{1,4}") && Integer.parseInt(f) < stages.size() - 1;
-                    if (f.contains("$") || !(stages.contains(f) || index)) {
+                    if (f.isEmpty() || f.contains("$") || !(stages.contains(f) || index)) {
                         throw new Refused("a COPY --from of an image outside the Dockerfile: " + HINT);
                     }
                     fromStage = true;
@@ -250,6 +274,7 @@ public final class ImageInputs {
             if (!first.startsWith(context) || !first.startsWith(repo)) {
                 throw new Refused(i.name() + " source " + src + " is outside the build context: " + HINT);
             }
+            if (!linkFree(repo, context.resolve(rel))) continue;
             for (Path p : expand(context, rel)) {
                 if (!p.startsWith(context) || !p.startsWith(repo)) {
                     throw new Refused(i.name() + " source " + src + " is outside the build context: " + HINT);
@@ -325,6 +350,27 @@ public final class ImageInputs {
         return n;
     }
 
+    /**
+     * Whether no part of {@code p} below the repository root is a symbolic link. NOFOLLOW_LINKS covers only the last
+     * part of a path, so every directory above it is looked at too; a path that does not lie under the root fails.
+     */
+    static boolean linkFree(Path repo, Path p) {
+        Path abs = p.toAbsolutePath();
+        if (!abs.normalize().startsWith(repo)) return false;
+        Path rel;
+        try {
+            rel = repo.relativize(abs);
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        Path cur = repo;
+        for (Path part : rel) {
+            cur = cur.resolve(part);
+            if (Files.isSymbolicLink(cur)) return false;
+        }
+        return true;
+    }
+
     /** Whether a path is inside a {@code .git} directory, which is never shipped. */
     private static boolean inGit(Path repo, Path p) {
         for (Path part : repo.relativize(p)) if (part.toString().equals(".git")) return true;
@@ -348,7 +394,7 @@ public final class ImageInputs {
     }
 
     private static String readString(Path p, Collected c) throws Refused, IOException {
-        if (!isRegular(p)) throw new Refused(c.repo.relativize(p) + " is not a regular file: " + HINT);
+        if (!isRegular(p) || !linkFree(c.repo, p)) throw new Refused(c.repo.relativize(p) + " is not a regular file: " + HINT);
         long size = Files.size(p);
         if (size > MAX_CONTEXT_BYTES) throw new Refused("the files the image is built from come to more than 200 MB: " + HINT);
         try (InputStream in = Files.newInputStream(p, LinkOption.NOFOLLOW_LINKS, StandardOpenOption.READ)) {
@@ -371,21 +417,25 @@ public final class ImageInputs {
         md.update(b);
     }
 
-    private static void digestEntry(MessageDigest md, Tar.Entry e) throws IOException {
+    /** Adds the entry to the hash and returns it with the digest of the bytes just read, checked again at write time. */
+    private static Tar.Entry digestEntry(MessageDigest md, Tar.Entry e) throws IOException {
         md.update((e.size() + ":").getBytes(StandardCharsets.US_ASCII));
         if (e.bytes() != null) {
             md.update(e.bytes());
-            return;
+            return e;
         }
+        MessageDigest own = sha256();
         long n = 0;
         try (InputStream in = Files.newInputStream(e.file(), LinkOption.NOFOLLOW_LINKS, StandardOpenOption.READ)) {
             byte[] buf = new byte[64 * 1024];
             int r;
             while ((r = in.read(buf)) > 0) {
                 md.update(buf, 0, r);
+                own.update(buf, 0, r);
                 n += r;
             }
         }
         if (n != e.size()) throw new IOException(e.file().getFileName() + " changed while it was read");
+        return Tar.Entry.ofFile(e.file(), e.size(), e.executable(), own.digest());
     }
 }

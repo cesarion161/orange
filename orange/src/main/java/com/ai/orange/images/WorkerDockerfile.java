@@ -26,6 +26,7 @@ public final class WorkerDockerfile {
         return Optional.empty();
     }
 
+    /** {@code d} is kept for the signature of the plan: the Dockerfile is a function of the rest. */
     public static String render(Detection d, String fragmentOrNull, Variant v, Layer layer, String fromRef) {
         Optional<String> bad = refusal(fragmentOrNull);
         if (bad.isPresent()) throw new IllegalArgumentException(bad.get());
@@ -44,9 +45,9 @@ public final class WorkerDockerfile {
     private static String layerText(Variant v, Layer layer) {
         String[] uidGid = layer.uidGid().split(":", 2);
         String t = layer.text()
-                .replaceAll("(?m)^ARG CLAUDE_CODE_VERSION=.*$", "ARG CLAUDE_CODE_VERSION=" + layer.claudeVersion())
-                .replaceAll("(?m)^ARG AGENT_UID=.*$", "ARG AGENT_UID=" + uidGid[0])
-                .replaceAll("(?m)^ARG AGENT_GID=.*$", "ARG AGENT_GID=" + (uidGid.length > 1 ? uidGid[1] : uidGid[0]));
+                .replaceAll("(?m)^ARG CLAUDE_CODE_VERSION=.*$", "ARG CLAUDE_CODE_VERSION=" + java.util.regex.Matcher.quoteReplacement(layer.claudeVersion()))
+                .replaceAll("(?m)^ARG AGENT_UID=.*$", "ARG AGENT_UID=" + java.util.regex.Matcher.quoteReplacement(uidGid[0]))
+                .replaceAll("(?m)^ARG AGENT_GID=.*$", "ARG AGENT_GID=" + java.util.regex.Matcher.quoteReplacement(uidGid.length > 1 ? uidGid[1] : uidGid[0]));
         if (v == Variant.DOCKER) {
             if (!t.contains(VARIANT_MARKER)) throw new IllegalStateException("the layer has no " + VARIANT_MARKER);
             return t.replace(VARIANT_MARKER, dockerBlock(layer));
@@ -55,6 +56,7 @@ public final class WorkerDockerfile {
     }
 
     private static String dockerBlock(Layer l) {
+        // Docker publishes one archive per architecture; the hosts that build are x86_64.
         String url = "https://download.docker.com/linux/static/stable/x86_64/docker-" + l.dockerStaticVersion() + ".tgz";
         return "RUN apt-get update \\\n"
                 + " && apt-get install -y --no-install-recommends iptables \\\n"

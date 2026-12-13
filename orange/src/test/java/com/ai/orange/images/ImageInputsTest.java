@@ -209,6 +209,88 @@ class ImageInputsTest {
         assertThat(t).contains("FROM node:20").contains("RUN true").contains("fragment/a.txt");
     }
 
+    private Path outside() throws IOException {
+        Path out = Files.createTempDirectory(root.getParent(), "outside");
+        Files.createDirectories(out.resolve("orange"));
+        Files.writeString(out.resolve("orange/orange.env"), "SECRET=1");
+        return out;
+    }
+
+    @Test
+    void copyThroughALinkedDirectoryShipsNothing() throws IOException {
+        Path out = outside();
+        write(".devcontainer/Dockerfile", "FROM node:20\nCOPY .devcontainer/etc/orange/orange.env /x\nCOPY .devcontainer/etc/ /y/\n");
+        write("a.txt", "a");
+        Detection d = devcontainer("Dockerfile", "..");
+        String before = of(d).hash();
+        Files.createSymbolicLink(root.resolve(".devcontainer/etc"), out);
+        ImageInputs.Inputs in = of(d);
+        assertThat(in.shippedPaths()).noneMatch(p -> p.contains("orange.env") || p.contains("etc"));
+        assertThat(new String(tar(in))).doesNotContain("SECRET");
+        Files.delete(root.resolve(".devcontainer/etc"));
+        assertThat(in.hash()).isEqualTo(before);
+    }
+
+    @Test
+    void linkedBuildContextIsRefused() throws IOException {
+        Path out = outside();
+        write(".devcontainer/Dockerfile", "FROM node:20\n");
+        Files.createSymbolicLink(root.resolve(".devcontainer/etc"), out);
+        Detection d = devcontainer("Dockerfile", "etc/orange");
+        ImageInputs.Inputs in = of(d);
+        assertThat(in.refusal()).isPresent();
+        assertThat(in.refusal().get()).contains(HINT);
+    }
+
+    @Test
+    void linkedDockerfileDirectoryIsRefused() throws IOException {
+        Path out = outside();
+        write(".devcontainer/x", "x");
+        Files.createSymbolicLink(root.resolve(".devcontainer/etc"), out);
+        Detection d = devcontainer("etc/orange/orange.env", ".");
+        ImageInputs.Inputs in = of(d);
+        assertThat(in.refusal()).isPresent();
+        assertThat(in.shippedPaths()).isEmpty();
+    }
+
+    @Test
+    void linkedDotOrangeIsRefused() throws IOException {
+        Path out = outside();
+        Files.writeString(out.resolve("worker.Dockerfile"), "RUN echo SECRET\n");
+        Files.createSymbolicLink(root.resolve(".orange"), out);
+        ImageInputs.Inputs in = of(base("node:20"));
+        assertThat(in.refusal()).isPresent();
+        assertThat(in.refusal().get()).contains(HINT);
+    }
+
+    @Test
+    void rootDevcontainerJsonDoesNotShipTheRepo() throws IOException {
+        write("Dockerfile", "FROM node:20\nCOPY package.json /p\n");
+        write("package.json", "{}");
+        write("src/Main.java", "m");
+        Detection d = new Detection(Detection.Source.DEVCONTAINER, null, root, root.resolve("Dockerfile"), Map.of(),
+                root, List.of(), Optional.empty());
+        ImageInputs.Inputs in = of(d);
+        assertThat(in.refusal()).isEmpty();
+        assertThat(in.shippedPaths()).containsExactlyInAnyOrder("Dockerfile", "package.json");
+        write("Dockerfile", "FROM node:20\nCOPY ${X} /p\n");
+        assertThat(of(d).refusal()).isPresent();
+    }
+
+    @Test
+    void emptyFromRefused() throws IOException {
+        refused("FROM node:20\nCOPY --from= /etc/x /n\n");
+    }
+
+    @Test
+    void shippedBytesAreTheHashedBytes() throws IOException {
+        write(".devcontainer/Dockerfile", "FROM node:20\n");
+        write(".devcontainer/a.txt", "aaaa");
+        ImageInputs.Inputs in = of(devcontainer("Dockerfile", "."));
+        write(".devcontainer/a.txt", "bbbb");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> tar(in)).isInstanceOf(IOException.class);
+    }
+
     @Test
     void tagShape() {
         UUID id = UUID.fromString("0190a1b2-c3d4-7e5f-8a9b-0123456789ab");

@@ -8,6 +8,8 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.SortedMap;
 
@@ -23,14 +25,19 @@ public final class Tar {
     private Tar() {}
 
     /** One file: its bytes in memory, or a regular file on disk that is opened without following links. */
-    public record Entry(byte[] bytes, Path file, long size, boolean executable) {
+    public record Entry(byte[] bytes, Path file, long size, boolean executable, byte[] sha256) {
 
         public static Entry of(byte[] bytes) {
-            return new Entry(bytes, null, bytes.length, false);
+            return new Entry(bytes, null, bytes.length, false, null);
         }
 
         public static Entry ofFile(Path file, long size, boolean executable) {
-            return new Entry(null, file, size, executable);
+            return new Entry(null, file, size, executable, null);
+        }
+
+        /** A file whose bytes must still hash to {@code sha256} when they are written. */
+        public static Entry ofFile(Path file, long size, boolean executable, byte[] sha256) {
+            return new Entry(null, file, size, executable, sha256);
         }
     }
 
@@ -52,6 +59,7 @@ public final class Tar {
                 written = entry.bytes().length;
             } else {
                 written = 0;
+                MessageDigest md = entry.sha256() == null ? null : sha256();
                 try (InputStream in = Files.newInputStream(entry.file(), LinkOption.NOFOLLOW_LINKS, StandardOpenOption.READ)) {
                     byte[] buf = new byte[64 * 1024];
                     int n;
@@ -59,7 +67,11 @@ public final class Tar {
                         written += n;
                         if (written > entry.size()) break;
                         out.write(buf, 0, n);
+                        if (md != null) md.update(buf, 0, n);
                     }
+                }
+                if (md != null && written == entry.size() && !MessageDigest.isEqual(md.digest(), entry.sha256())) {
+                    throw new IOException(name + " changed after it was hashed");
                 }
             }
             if (written != entry.size()) throw new IOException(name + " changed while the context was written");
@@ -67,6 +79,14 @@ public final class Tar {
         }
         out.write(new byte[BLOCK * 2]);
         out.flush();
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String shortName(String name) {
