@@ -93,6 +93,29 @@ public class ContainerRuntime {
     }
 
     /**
+     * The docker client that runs the system container {@code c} ({@link DockerCommand#runSystem}, attached:
+     * {@code -i}), not started. It joins the run network, which is created when missing.
+     *
+     * @param entrypoint what the container starts with
+     */
+    public ProcessBuilder systemCommand(ContainerSpec c, String entrypoint) throws ContainerUnavailableException {
+        ensureNetwork();
+        ProcessBuilder pb = new ProcessBuilder(DockerCommand.runSystem(c, settings(), entrypoint, false));
+        clientEnvironment(pb);
+        pb.environment().putAll(c.secretEnv());
+        return pb;
+    }
+
+    /** A docker client command ({@code docker <args>}) with the client's cleared environment, not started. */
+    public ProcessBuilder client(List<String> args) {
+        List<String> argv = new ArrayList<>(settings().docker());
+        argv.addAll(args);
+        ProcessBuilder pb = new ProcessBuilder(argv);
+        clientEnvironment(pb);
+        return pb;
+    }
+
+    /**
      * Runs {@code c} to its end with nothing on stdin. At the timeout the container is removed and
      * the exit code is -1.
      */

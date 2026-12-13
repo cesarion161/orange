@@ -1,0 +1,16 @@
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 512B done
+#1 DONE 0.0s
+#4 [2/5] RUN ./scripts/install-toolchain.sh
+#4 0.311 installing the toolchain
+#4 0.420 error: unsupported platform 503
+#4 ERROR: process "/bin/sh -c ./scripts/install-toolchain.sh" did not complete successfully: exit code: 3
+------
+ > [2/5] RUN ./scripts/install-toolchain.sh:
+0.311 installing the toolchain
+------
+Dockerfile:3
+--------------------
+   3 | >>> RUN ./scripts/install-toolchain.sh
+--------------------
+ERROR: failed to solve: process "/bin/sh -c ./scripts/install-toolchain.sh" did not complete successfully: exit code: 3

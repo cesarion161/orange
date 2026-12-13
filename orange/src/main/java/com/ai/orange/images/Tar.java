@@ -81,6 +81,114 @@ public final class Tar {
         out.flush();
     }
 
+    /**
+     * Unpacks an archive {@link #write} wrote into {@code dir}: regular files and PAX path records only,
+     * every name relative and inside {@code dir}. Anything else is refused.
+     *
+     * @throws IOException when the stream breaks off, or holds what {@link #write} never writes
+     */
+    public static void extract(InputStream in, Path dir) throws IOException {
+        Path root = dir.toAbsolutePath().normalize();
+        Files.createDirectories(root);
+        String paxPath = null;
+        byte[] header = new byte[BLOCK];
+        while (true) {
+            readFully(in, header);
+            if (isZero(header)) return;
+            char type = (char) header[156];
+            long size = parseOctal(header, 124, 12);
+            if (type == 'x') {
+                byte[] pax = new byte[Math.toIntExact(size)];
+                readFully(in, pax);
+                skip(in, padding(size));
+                paxPath = paxPath(pax);
+                continue;
+            }
+            if (type != '0' && type != 0) throw new IOException("not a regular file in the context: type " + type);
+            String name = paxPath != null ? paxPath : cString(header, 0, 100);
+            paxPath = null;
+            Path target = root.resolve(name).normalize();
+            if (name.isEmpty() || name.startsWith("/") || !target.startsWith(root) || target.equals(root)) {
+                throw new IOException("a context path outside the context: " + name);
+            }
+            Files.createDirectories(target.getParent());
+            try (OutputStream out = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                byte[] buf = new byte[64 * 1024];
+                long left = size;
+                while (left > 0) {
+                    int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+                    if (n < 0) throw new IOException("the context ended inside " + name);
+                    out.write(buf, 0, n);
+                    left -= n;
+                }
+            }
+            if ((parseOctal(header, 100, 8) & 0100) != 0) target.toFile().setExecutable(true, false);
+            skip(in, padding(size));
+        }
+    }
+
+    private static void readFully(InputStream in, byte[] b) throws IOException {
+        int off = 0;
+        while (off < b.length) {
+            int n = in.read(b, off, b.length - off);
+            if (n < 0) throw new IOException("the context ended before its end");
+            off += n;
+        }
+    }
+
+    private static void skip(InputStream in, long n) throws IOException {
+        if (n > 0) readFully(in, new byte[(int) n]);
+    }
+
+    private static long padding(long size) {
+        int rest = (int) (size % BLOCK);
+        return rest == 0 ? 0 : BLOCK - rest;
+    }
+
+    private static boolean isZero(byte[] b) {
+        for (byte x : b) if (x != 0) return false;
+        return true;
+    }
+
+    private static long parseOctal(byte[] h, int off, int len) throws IOException {
+        String s = cString(h, off, len).strip();
+        if (s.isEmpty()) return 0;
+        try {
+            return Long.parseLong(s, 8);
+        } catch (NumberFormatException e) {
+            throw new IOException("a broken tar header: " + s);
+        }
+    }
+
+    private static String cString(byte[] h, int off, int len) {
+        int end = off;
+        while (end < off + len && h[end] != 0) end++;
+        return new String(h, off, end - off, StandardCharsets.UTF_8);
+    }
+
+    /** The {@code path} of PAX records ({@code <len> key=value\n}…, each length in bytes). */
+    private static String paxPath(byte[] records) throws IOException {
+        String path = null;
+        int i = 0;
+        while (i < records.length) {
+            int space = i;
+            while (space < records.length && records[space] != ' ') space++;
+            int len;
+            try {
+                len = Integer.parseInt(new String(records, i, space - i, StandardCharsets.US_ASCII));
+            } catch (NumberFormatException e) {
+                throw new IOException("a broken PAX record");
+            }
+            if (len <= space - i || i + len > records.length) throw new IOException("a broken PAX record");
+            String record = new String(records, space + 1, i + len - space - 2, StandardCharsets.UTF_8);
+            if (record.startsWith("path=")) path = record.substring("path=".length());
+            i += len;
+        }
+        if (path == null) throw new IOException("a PAX header without a path");
+        return path;
+    }
+
     private static MessageDigest sha256() {
         try {
             return MessageDigest.getInstance("SHA-256");

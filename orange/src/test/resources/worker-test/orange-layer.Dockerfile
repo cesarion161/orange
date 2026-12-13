@@ -1,14 +1,17 @@
 # The test counterpart of orange/worker/orange-layer.Dockerfile, on an Alpine JDK (FakeClaude.java is
 # a single-file program): orange's entrypoint, git and make (the evidence trial's test repo), an agent
-# user, and a /opt/orange/bin/claude that is the fake. ContainerTestSupport writes "FROM <base>" in
-# front of this file and replaces the @ENTRY@ line with orange/worker/entry, as build.sh does.
+# user, and a /opt/orange/bin/claude that runs the fake at /opt/fake-claude/FakeClaude.java.
+# ContainerTestSupport writes "FROM <base>" and the line that copies FakeClaude.java in front of this
+# file and replaces the @ENTRY@ line with orange/worker/entry, as build.sh does. The layer itself takes
+# nothing from its build context, so ImageBuilderIT builds it on top of orange-worker-test:local as the
+# layer of a project image (orange.images.layer), where git and make are there already.
 ARG AGENT_UID=1000
 ARG AGENT_GID=1000
 USER root
-RUN apk add --no-cache git make \
- && mkdir -p /opt/orange/bin /home/agent && chmod 1777 /home/agent \
+# Only on the bare JDK image (no make yet): a project image's fragment that removed git stays without it.
+RUN command -v make >/dev/null 2>&1 || apk add --no-cache git make
+RUN mkdir -p /opt/orange/bin /home/agent && chmod 1777 /home/agent \
  && (addgroup -g "${AGENT_GID}" agent || true) && (adduser -D -u "${AGENT_UID}" -G agent -h /home/agent agent || true)
-COPY FakeClaude.java /opt/fake-claude/FakeClaude.java
 COPY --chmod=0755 <<'CLAUDE_SHIM_EOF' /opt/orange/bin/claude
 #!/bin/sh
 # The pinned Claude Code of the real image: its version, and otherwise the fake.

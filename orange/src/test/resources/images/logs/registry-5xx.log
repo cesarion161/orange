@@ -1,0 +1,9 @@
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 412B done
+#1 DONE 0.0s
+#2 [internal] load metadata for mcr.microsoft.com/devcontainers/java:1-21-bookworm
+#2 ERROR: unexpected status from HEAD request to https://mcr.microsoft.com/v2/devcontainers/java/manifests/1-21-bookworm: 503 Service Unavailable
+------
+ > [internal] load metadata for mcr.microsoft.com/devcontainers/java:1-21-bookworm:
+------
+ERROR: failed to solve: mcr.microsoft.com/devcontainers/java:1-21-bookworm: failed to resolve source metadata for mcr.microsoft.com/devcontainers/java:1-21-bookworm: unexpected status from HEAD request to https://mcr.microsoft.com/v2/devcontainers/java/manifests/1-21-bookworm: 503 Service Unavailable

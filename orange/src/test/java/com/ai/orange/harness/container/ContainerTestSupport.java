@@ -55,11 +55,15 @@ public final class ContainerTestSupport {
         return IMAGE;
     }
 
-    /** {@code FROM <base>}, then the test layer with the real entrypoint script where it asks for it. */
+    /**
+     * {@code FROM <base>}, {@code FakeClaude.java} from the build context, then the test layer with the real
+     * entrypoint script where it asks for it.
+     */
     static String assembled() throws IOException {
         String layer = resource("/worker-test/orange-layer.Dockerfile");
         String entry = resource("/worker/entry");
-        return "FROM " + BASE + "\n" + com.ai.orange.images.Layer.resolveEntry(layer, entry);
+        return "FROM " + BASE + "\n" + "COPY FakeClaude.java /opt/fake-claude/FakeClaude.java\n"
+                + com.ai.orange.images.Layer.resolveEntry(layer, entry);
     }
 
     private static String resource(String name) throws IOException {

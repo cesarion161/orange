@@ -25,6 +25,8 @@ public class WorkConventions {
     public static final String BASE_BRANCH = "base-branch";
     public static final String REMOTE_PUSH = "remote-push";
     public static final String REVIEW = "review";
+    public static final String WORKER_IMAGE = "worker-image";
+    public static final String EVIDENCE_DOCKER = "evidence-docker";
 
     /** {@code done} entries orange can check. */
     public static final String COMMITTED = "committed";
@@ -79,5 +81,18 @@ public class WorkConventions {
      */
     public List<EvidenceProperties.Command> evidence(UUID projectId, UUID sessionId) {
         return conventions.resolve(EVIDENCE, projectId, sessionId).map(EvidenceCommands::parse).orElse(List.of());
+    }
+
+    /** The project's {@code worker-image}: an image reference or {@code default}; empty when unset. */
+    public Optional<String> workerImage(UUID projectId) {
+        return conventions.resolve(WORKER_IMAGE, projectId, null).filter(JsonNode::isTextual).map(JsonNode::asText)
+                .map(String::strip).filter(v -> !v.isEmpty());
+    }
+
+    /** Whether the project's evidence runs with Docker ({@code evidence-docker: true}); no unless set. */
+    public boolean evidenceDocker(UUID projectId) {
+        return conventions.resolve(EVIDENCE_DOCKER, projectId, null)
+                .map(v -> v.isBoolean() ? v.asBoolean() : "true".equalsIgnoreCase(v.asText("").strip()))
+                .orElse(false);
     }
 }

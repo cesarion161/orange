@@ -1,0 +1,9 @@
+#5 [2/6] RUN apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep  && rm -rf /var/lib/apt/lists/*
+#5 0.412 Get:1 http://deb.debian.org/debian bookworm InRelease [151 kB]
+#5 1.020 Get:2 http://deb.debian.org/debian bookworm/main amd64 Packages [8792 kB]
+#5 3.871 Err:3 http://deb.debian.org/debian bookworm/main amd64 git amd64 1:2.39.5-0+deb12u2
+#5 3.871   Could not connect to deb.debian.org:80 (151.101.2.132): read: Connection reset by peer [IP: 151.101.2.132 80]
+#5 3.902 E: Failed to fetch http://deb.debian.org/debian/pool/main/g/git/git_2.39.5-0%2bdeb12u2_amd64.deb  Connection reset by peer
+#5 ERROR: process "/bin/sh -c apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep  && rm -rf /var/lib/apt/lists/*" did not complete successfully: exit code: 100
+------
+ERROR: failed to solve: process "/bin/sh -c apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep  && rm -rf /var/lib/apt/lists/*" did not complete successfully: exit code: 100

@@ -130,6 +130,29 @@ public class WorkerImageRepository {
                 .where(WORKER_IMAGES.ID.eq(id)).execute();
     }
 
+    /**
+     * Waits for another try at {@code next}, remembering how this attempt failed ({@link WorkerImage#TRANSIENT}
+     * or {@link WorkerImage#UNKNOWN}): a second unknown failure is final.
+     */
+    public void retrying(UUID id, OffsetDateTime next, String failureKind, String logTail) {
+        dsl.update(WORKER_IMAGES)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.RETRYING)
+                .set(WORKER_IMAGES.NEXT_ATTEMPT_AT, next)
+                .set(WORKER_IMAGES.FAILURE_KIND, failureKind)
+                .set(WORKER_IMAGES.LOG_TAIL, logTail)
+                .where(WORKER_IMAGES.ID.eq(id)).execute();
+    }
+
+    /** Adds {@code note} to the image's notes, once. */
+    public void addNote(UUID id, String note) {
+        JSONB one = json(List.of(note));
+        dsl.update(WORKER_IMAGES)
+                .set(WORKER_IMAGES.NOTES, DSL.field("{0} || {1}", JSONB.class, WORKER_IMAGES.NOTES, DSL.val(one)))
+                .where(WORKER_IMAGES.ID.eq(id)
+                        .and(DSL.condition("not ({0} @> {1})", WORKER_IMAGES.NOTES, DSL.val(one))))
+                .execute();
+    }
+
     public void failed(UUID id, String kind, String logTail) {
         dsl.update(WORKER_IMAGES)
                 .set(WORKER_IMAGES.STATUS, WorkerImage.FAILED)

@@ -1,0 +1,10 @@
+#5 [2/6] RUN apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep  && rm -rf /var/lib/apt/lists/*
+#5 0.231 Err:1 http://deb.debian.org/debian bookworm InRelease
+#5 0.231   Temporary failure resolving 'deb.debian.org'
+#5 0.233 Reading package lists...
+#5 0.241 W: Failed to fetch http://deb.debian.org/debian/dists/bookworm/InRelease  Temporary failure resolving 'deb.debian.org'
+#5 0.241 W: Some index files failed to download. They have been ignored, or old ones used instead.
+#5 0.260 E: Unable to locate package ripgrep
+#5 ERROR: process "/bin/sh -c apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep  && rm -rf /var/lib/apt/lists/*" did not complete successfully: exit code: 100
+------
+ERROR: failed to solve: process "/bin/sh -c apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep  && rm -rf /var/lib/apt/lists/*" did not complete successfully: exit code: 100
