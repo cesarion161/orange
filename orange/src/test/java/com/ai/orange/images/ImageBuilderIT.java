@@ -73,6 +73,8 @@ class ImageBuilderIT {
         r.add("orange.repos.github-url", GITHUB::url);
         r.add("orange.images.builder", () -> "host");
         r.add("orange.images.layer", () -> "worker-test/orange-layer.Dockerfile");
+        // A lost lease is noticed within a second.
+        r.add("orange.runs.heartbeat", () -> "1s");
     }
 
     @Autowired ImageBuilder builder;
@@ -267,15 +269,7 @@ class ImageBuilderIT {
     @Test
     void aCancelLeavesNoContainer() throws Exception {
         Fixture f = queued("RUN sleep 60");
-        Run run = claim(f.runId());
-
-        CompletableFuture<RunResult> result = CompletableFuture.supplyAsync(() -> builder.execute(run));
-        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
-        while (buildLog(f.runId()).stream().noneMatch(e -> e.payload().data().contains("sleep 60"))) {
-            assertThat(System.nanoTime()).as("the build reached its sleep").isLessThan(deadline);
-            assertThat(result).isNotDone();
-            Thread.sleep(200);
-        }
+        CompletableFuture<RunResult> result = startAndWaitForSleep(f.runId());
         assertThat(builder.cancel(f.runId())).isTrue();
         RunResult ended = result.get(90, TimeUnit.SECONDS);
 
@@ -284,9 +278,70 @@ class ImageBuilderIT {
         assertThat(containersOf(f.runId())).isEmpty();
         WorkerImage retrying = record(f);
         assertThat(retrying.status()).isEqualTo(WorkerImage.RETRYING);
-        assertThat(retrying.failureKind()).isEqualTo(WorkerImage.TRANSIENT);
+        // A stop is no attempt of the image.
+        assertThat(retrying.attempts()).isZero();
+        assertThat(retrying.failureKind()).isNull();
         assertThat(docker("image", "ls", "-q", f.image().tag()).strip()).isEmpty();
         assertThat(builder.cancel(f.runId())).as("nothing left to cancel").isFalse();
+    }
+
+    /** Starts the queued build on a thread of its own and waits until it sleeps in its fragment. */
+    CompletableFuture<RunResult> startAndWaitForSleep(UUID runId) throws InterruptedException {
+        Run run = claim(runId);
+        CompletableFuture<RunResult> result = CompletableFuture.supplyAsync(() -> builder.execute(run));
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
+        while (buildLog(runId).stream().noneMatch(e -> e.payload().data().contains("sleep 60"))) {
+            assertThat(System.nanoTime()).as("the build reached its sleep").isLessThan(deadline);
+            assertThat(result).isNotDone();
+            Thread.sleep(200);
+        }
+        return result;
+    }
+
+    @Test
+    void cancelsNeverMakeTheImageFail() throws Exception {
+        Fixture f = queued("RUN sleep 60");
+        UUID runId = f.runId();
+        for (int i = 1; i <= 4; i++) {
+            CompletableFuture<RunResult> result = startAndWaitForSleep(runId);
+            assertThat(builder.cancel(runId)).isTrue();
+            assertThat(result.get(90, TimeUnit.SECONDS).status()).isEqualTo(RunStatus.CANCELLED);
+            WorkerImage after = record(f);
+            assertThat(after.status()).as("after cancel " + i).isEqualTo(WorkerImage.RETRYING);
+            assertThat(after.attempts()).as("after cancel " + i).isZero();
+            assertThat(after.nextAttemptAt()).isAfter(OffsetDateTime.now().plusMinutes(1));
+            if (i < 4) runId = builder.queue(f.project().id(), null, f.head(), after);
+        }
+        assertThat(dsl.fetchCount(ATTENTION_ITEMS, ATTENTION_ITEMS.KIND.eq("worker_image_failed"))).isZero();
+    }
+
+    @Test
+    void aLostLeaseGivesTheAttemptBackAndLeavesNoContainer() throws Exception {
+        Fixture f = queued("RUN sleep 60");
+        CompletableFuture<RunResult> result = startAndWaitForSleep(f.runId());
+        // The reaper's move: the row first.
+        runs.finish(f.runId(), RunStatus.FAILED, "lease_expired", java.math.BigDecimal.ZERO, 0, 0, 0, null);
+
+        RunResult ended = result.get(90, TimeUnit.SECONDS);
+
+        assertThat(ended.reason()).isEqualTo("lease_expired");
+        assertThat(containersOf(f.runId())).isEmpty();
+        WorkerImage after = record(f);
+        assertThat(after.status()).isEqualTo(WorkerImage.RETRYING);
+        assertThat(after.attempts()).isZero();
+    }
+
+    @Test
+    void aFailedSmokeCheckIsDeterministicWhateverTheBuildLogged() {
+        Fixture f = queued("RUN echo 'Connection reset by peer' && rm -f $(command -v git)");
+
+        build(f);
+
+        WorkerImage failed = record(f);
+        assertThat(failed.status()).as(failed.logTail()).isEqualTo(WorkerImage.FAILED);
+        assertThat(failed.failureKind()).isEqualTo(WorkerImage.DETERMINISTIC);
+        assertThat(failed.logTail()).contains("smoke: git").contains("Connection reset by peer");
+        assertThat(failed.logTail().lines().count()).isLessThanOrEqualTo(ImageBuilder.LOG_TAIL_LINES);
     }
 
     @Test

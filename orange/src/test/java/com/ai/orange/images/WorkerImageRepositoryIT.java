@@ -226,4 +226,63 @@ class WorkerImageRepositoryIT {
             assertThat(java.util.Arrays.stream(got).map(PGNotification::getParameter)).contains(p.toString());
         }
     }
+
+    @Test
+    void aLateEndDoesNotBringARemovedImageBack() {
+        UUID p = project();
+        WorkerImage a = ensure(p, null, "h", Variant.PLAIN);
+        Run run = runningRun();
+        images.startBuild(a.id(), run.id());
+        images.markRemoved(a.id());
+
+        assertThat(images.ready(a.id(), run.id(), "sha256:late")).isFalse();
+        assertThat(images.retrying(a.id(), run.id(), OffsetDateTime.now(), WorkerImage.TRANSIENT, "t")).isFalse();
+        assertThat(images.failed(a.id(), run.id(), WorkerImage.DETERMINISTIC, "t")).isFalse();
+        assertThat(images.giveBack(a.id(), run.id(), OffsetDateTime.now())).isFalse();
+        assertThat(images.findById(a.id()).orElseThrow().status()).isEqualTo(WorkerImage.REMOVED);
+    }
+
+    @Test
+    void aStaleRunDoesNotOverwriteANewerBuild() {
+        UUID p = project();
+        WorkerImage a = ensure(p, null, "h", Variant.PLAIN);
+        Run stale = runningRun();
+        images.startBuild(a.id(), stale.id());
+        runs.finish(stale.id(), RunStatus.FAILED, "lease_expired", BigDecimal.ZERO, 0, 0, 0, null);
+        Run current = runningRun();
+        assertThat(images.startBuild(a.id(), current.id())).isTrue();
+
+        assertThat(images.retrying(a.id(), stale.id(), OffsetDateTime.now(), WorkerImage.TRANSIENT, "old")).isFalse();
+        assertThat(images.giveBack(a.id(), stale.id(), OffsetDateTime.now())).isFalse();
+        WorkerImage still = images.findById(a.id()).orElseThrow();
+        assertThat(still.status()).isEqualTo(WorkerImage.BUILDING);
+        assertThat(still.runId()).isEqualTo(current.id());
+        assertThat(still.attempts()).isEqualTo(2);
+
+        assertThat(images.ready(a.id(), current.id(), "sha256:new")).isTrue();
+        assertThat(images.findById(a.id()).orElseThrow().status()).isEqualTo(WorkerImage.READY);
+    }
+
+    @Test
+    void giveBackReturnsTheAttemptAndKeepsTheLastFailure() {
+        UUID p = project();
+        WorkerImage a = ensure(p, null, "h", Variant.PLAIN);
+        Run first = runningRun();
+        images.startBuild(a.id(), first.id());
+        assertThat(images.retrying(a.id(), first.id(), OffsetDateTime.now(), WorkerImage.UNKNOWN, "odd")).isTrue();
+        runs.finish(first.id(), RunStatus.FAILED, "x", BigDecimal.ZERO, 0, 0, 0, null);
+        Run second = runningRun();
+        images.startBuild(a.id(), second.id());
+        OffsetDateTime next = OffsetDateTime.now().plusMinutes(2);
+
+        assertThat(images.giveBack(a.id(), second.id(), next)).isTrue();
+
+        WorkerImage back = images.findById(a.id()).orElseThrow();
+        assertThat(back.status()).isEqualTo(WorkerImage.RETRYING);
+        assertThat(back.attempts()).isEqualTo(1);
+        assertThat(back.failureKind()).isEqualTo(WorkerImage.UNKNOWN);
+        assertThat(back.logTail()).isEqualTo("odd");
+        assertThat(back.nextAttemptAt()).isCloseTo(next, org.assertj.core.api.Assertions.within(1,
+                java.time.temporal.ChronoUnit.SECONDS));
+    }
 }

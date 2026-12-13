@@ -278,8 +278,8 @@ public interface BuildBackend {
     final class HostBackend implements BuildBackend {
 
         private static final Logger log = LoggerFactory.getLogger(HostBackend.class);
-        /** The base stage has one tag on the host: one host build at a time. */
-        private static final Object LOCK = new Object();
+        /** The base stage has one tag on the host: one host build at a time. A stop does not wait for it. */
+        private static final java.util.concurrent.locks.ReentrantLock LOCK = new java.util.concurrent.locks.ReentrantLock();
         private static final long DRAIN_MILLIS = 5_000;
 
         private final ContainerRuntime containers;
@@ -309,7 +309,8 @@ public interface BuildBackend {
                     out.accept("orange: the build context could not be written: " + e.getMessage());
                     return new BuildResult(false, out.tail());
                 }
-                synchronized (LOCK) {
+                LOCK.lockInterruptibly();
+                try {
                     if (Files.isRegularFile(ctx.resolve("Dockerfile.base"), LinkOption.NOFOLLOW_LINKS)) {
                         List<String> base = new ArrayList<>(List.of("build", "--progress=plain", "--no-cache", "-f",
                                 ctx.resolve("Dockerfile.base").toString(), "-t", ImageInputs.BASE_STAGE_TAG));
@@ -322,6 +323,8 @@ public interface BuildBackend {
                     image.addAll(BuildArgs.flags(args.layer()));
                     image.add(ctx.resolve("fragment").toString());
                     return new BuildResult(docker(run, image, out) == 0, out.tail());
+                } finally {
+                    LOCK.unlock();
                 }
             } finally {
                 try {

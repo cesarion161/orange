@@ -22,6 +22,8 @@ public final class SmokeChecks {
     static final Duration TIMEOUT = Duration.ofMinutes(1);
     /** The note on an image whose docker check the host builder cannot run. */
     public static final String DOCKER_SKIPPED = "smoke: docker skipped (host builder)";
+    /** The note on a docker-variant image built under sysbox while its docker check does not exist yet. */
+    public static final String DOCKER_NOT_CHECKED = "smoke: docker not checked";
 
     private final ContainerRuntime containers;
     private final String claudeVersion;

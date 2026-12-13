@@ -143,6 +143,61 @@ public class WorkerImageRepository {
                 .where(WORKER_IMAGES.ID.eq(id)).execute();
     }
 
+    // ── A build run's own ends: each applies only while the image is building under that run. ──
+
+    /** The condition of the writes of a build run: the image is still {@code building} under {@code runId}. */
+    private static Condition building(UUID id, UUID runId) {
+        return WORKER_IMAGES.ID.eq(id).and(WORKER_IMAGES.STATUS.eq(WorkerImage.BUILDING))
+                .and(WORKER_IMAGES.RUN_ID.eq(runId));
+    }
+
+    /** {@link #ready(UUID, String)} by the build run {@code runId}; false when the image is no longer its own. */
+    public boolean ready(UUID id, UUID runId, String baseDigest) {
+        return dsl.update(WORKER_IMAGES)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.READY)
+                .set(WORKER_IMAGES.BASE_DIGEST, baseDigest)
+                .setNull(WORKER_IMAGES.NEXT_ATTEMPT_AT)
+                .setNull(WORKER_IMAGES.FAILURE_KIND)
+                .setNull(WORKER_IMAGES.LOG_TAIL)
+                .where(building(id, runId)).execute() > 0;
+    }
+
+    /** {@link #failed(UUID, String, String)} by the build run {@code runId}; false when the image is no longer its own. */
+    public boolean failed(UUID id, UUID runId, String kind, String logTail) {
+        return dsl.update(WORKER_IMAGES)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.FAILED)
+                .set(WORKER_IMAGES.FAILURE_KIND, kind)
+                .set(WORKER_IMAGES.LOG_TAIL, logTail)
+                .setNull(WORKER_IMAGES.NEXT_ATTEMPT_AT)
+                .where(building(id, runId)).execute() > 0;
+    }
+
+    /**
+     * {@link #retrying(UUID, OffsetDateTime, String, String)} by the build run {@code runId}: the attempt failed
+     * ({@link WorkerImage#TRANSIENT} or {@link WorkerImage#UNKNOWN}). False when the image is no longer its own.
+     */
+    public boolean retrying(UUID id, UUID runId, OffsetDateTime next, String failureKind, String logTail) {
+        return dsl.update(WORKER_IMAGES)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.RETRYING)
+                .set(WORKER_IMAGES.NEXT_ATTEMPT_AT, next)
+                .set(WORKER_IMAGES.FAILURE_KIND, failureKind)
+                .set(WORKER_IMAGES.LOG_TAIL, logTail)
+                .where(building(id, runId)).execute() > 0;
+    }
+
+    /**
+     * The build run {@code runId} ended without an attempt of the image (it was stopped, or orange's repo or docker
+     * failed it): {@code retrying} at {@code next} with the attempt given back, and the last failure's kind and
+     * log kept. False when the image is no longer its own.
+     */
+    public boolean giveBack(UUID id, UUID runId, OffsetDateTime next) {
+        return dsl.update(WORKER_IMAGES)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.RETRYING)
+                .set(WORKER_IMAGES.ATTEMPTS, DSL.greatest(WORKER_IMAGES.ATTEMPTS.minus(1), DSL.inline(0)))
+                .set(WORKER_IMAGES.NEXT_ATTEMPT_AT, next)
+                .where(building(id, runId)).execute() > 0;
+    }
+
     /** Adds {@code note} to the image's notes, once. */
     public void addNote(UUID id, String note) {
         JSONB one = json(List.of(note));

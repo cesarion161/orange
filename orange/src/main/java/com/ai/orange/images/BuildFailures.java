@@ -26,7 +26,7 @@ public final class BuildFailures {
     public record Next(String status, Duration retryAfter) {}
 
     /** The waits before the second, third and fourth attempt; the fourth failure is final. */
-    static final List<Duration> RETRIES = List.of(Duration.ofMinutes(2), Duration.ofMinutes(10), Duration.ofMinutes(30));
+    public static final List<Duration> RETRIES = List.of(Duration.ofMinutes(2), Duration.ofMinutes(10), Duration.ofMinutes(30));
 
     private static final List<Pattern> TRANSIENT = List.of(
             Pattern.compile("Too Many Requests|toomanyrequests", Pattern.CASE_INSENSITIVE),
@@ -70,9 +70,8 @@ public final class BuildFailures {
         if (kind == Kind.DETERMINISTIC || (kind == Kind.UNKNOWN && unknownSeenBefore)) {
             return new Next(WorkerImage.FAILED, null);
         }
-        if (attempts < 1 || attempts > RETRIES.size()) {
-            return attempts < 1 ? new Next(WorkerImage.RETRYING, RETRIES.getFirst()) : new Next(WorkerImage.FAILED, null);
-        }
+        if (attempts > RETRIES.size()) return new Next(WorkerImage.FAILED, null);
+        if (attempts < 1) return new Next(WorkerImage.RETRYING, RETRIES.getFirst());
         return new Next(WorkerImage.RETRYING, RETRIES.get(attempts - 1));
     }
 

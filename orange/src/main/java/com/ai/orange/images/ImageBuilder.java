@@ -230,8 +230,11 @@ public class ImageBuilder implements RunExecutor {
     /** The inputs at the head are not the record's: another record is built instead (F2). */
     record Changed(String note) implements Attempt {}
 
-    /** The image's own failure: its log decides transient or not. */
+    /** The build itself failed: its log decides transient or not. */
     record Failed(String log) implements Attempt {}
+
+    /** The inputs are refused, or the built image failed a smoke check: deterministic whatever the log says. */
+    record Refused(String log) implements Attempt {}
 
     /** Nothing about the image: the repo, docker or orange. Tried again later. */
     record Unavailable(String reason, String why) implements Attempt {}
@@ -270,7 +273,7 @@ public class ImageBuilder implements RunExecutor {
             return finish(run, RunStatus.CANCELLED, "cancelled");
         }
         if (stopping) {
-            retry(image, "orange: the coordinator stopped before the build");
+            giveBack(run, image, "the coordinator stopped before the build");
             return finish(run, RunStatus.FAILED, "coordinator_restart");
         }
         boolean unknownBefore = WorkerImage.UNKNOWN.equals(image.failureKind());
@@ -323,8 +326,11 @@ public class ImageBuilder implements RunExecutor {
         Attempt attempt = a.attempt;
         String stop = a.stopReason;
         if (attempt instanceof Ready r) {
-            images.ready(image.id(), r.baseDigest());
-            log.info("image build run {}: {} is ready", run.id(), image.tag());
+            if (images.ready(image.id(), run.id(), r.baseDigest())) {
+                log.info("image build run {}: {} is ready", run.id(), image.tag());
+            } else {
+                notOwn(run, image, "ready");
+            }
             return finish(run, RunStatus.SUCCEEDED, null);
         }
         if (attempt instanceof Changed c) {
@@ -333,14 +339,21 @@ public class ImageBuilder implements RunExecutor {
         }
         if (stop != null || attempt == null || attempt instanceof Stopped) {
             String reason = stop != null ? stop : "coordinator_restart";
-            retry(image, "orange: the build was stopped (" + reason + ")");
+            giveBack(run, image, "the build was stopped (" + reason + ")");
             if ("lease_lost".equals(reason)) return lifecycle.fromRow(run.id());
             return finish(run, "cancelled".equals(reason) ? RunStatus.CANCELLED : RunStatus.FAILED, reason);
         }
         if (attempt instanceof Unavailable u) {
-            log.warn("image build run {}: {}", run.id(), u.why());
-            retry(image, "orange: " + u.why());
+            giveBack(run, image, u.why());
             return finish(run, RunStatus.FAILED, u.reason());
+        }
+        if (attempt instanceof Refused f) {
+            if (images.failed(image.id(), run.id(), WorkerImage.DETERMINISTIC, lastLines(f.log(), LOG_TAIL_LINES))) {
+                log.warn("image build run {}: {} failed (deterministic)", run.id(), image.tag());
+            } else {
+                notOwn(run, image, "failed");
+            }
+            return finish(run, RunStatus.FAILED, "image_build_failed");
         }
         Failed f = (Failed) attempt;
         BuildFailures.Kind kind = BuildFailures.classify(f.log(), unknownBefore);
@@ -348,25 +361,39 @@ public class ImageBuilder implements RunExecutor {
         String tail = lastLines(f.log(), LOG_TAIL_LINES);
         if (WorkerImage.FAILED.equals(next.status())) {
             String recorded = kind == BuildFailures.Kind.TRANSIENT ? WorkerImage.TRANSIENT : WorkerImage.DETERMINISTIC;
-            images.failed(image.id(), recorded, tail);
-            log.warn("image build run {}: {} failed ({}, attempt {})", run.id(), image.tag(), recorded, image.attempts());
+            if (images.failed(image.id(), run.id(), recorded, tail)) {
+                log.warn("image build run {}: {} failed ({}, attempt {})", run.id(), image.tag(), recorded,
+                        image.attempts());
+            } else {
+                notOwn(run, image, "failed");
+            }
         } else {
             String recorded = kind == BuildFailures.Kind.UNKNOWN ? WorkerImage.UNKNOWN : WorkerImage.TRANSIENT;
-            images.retrying(image.id(), OffsetDateTime.now().plus(next.retryAfter()), recorded, tail);
-            log.warn("image build run {}: {} failed ({}), trying again in {}", run.id(), image.tag(), recorded,
-                    next.retryAfter());
+            if (images.retrying(image.id(), run.id(), OffsetDateTime.now().plus(next.retryAfter()), recorded, tail)) {
+                log.warn("image build run {}: {} failed ({}), trying again in {}", run.id(), image.tag(), recorded,
+                        next.retryAfter());
+            } else {
+                notOwn(run, image, "retrying");
+            }
         }
         return finish(run, RunStatus.FAILED, "image_build_failed");
     }
 
-    /** A failure that says nothing about the inputs: another try, by the transient schedule. */
-    private void retry(WorkerImage image, String why) {
-        BuildFailures.Next next = BuildFailures.next(image.attempts(), BuildFailures.Kind.TRANSIENT, false);
-        if (WorkerImage.FAILED.equals(next.status())) {
-            images.failed(image.id(), WorkerImage.TRANSIENT, why);
-        } else {
-            images.retrying(image.id(), OffsetDateTime.now().plus(next.retryAfter()), WorkerImage.TRANSIENT, why);
+    /**
+     * The run ended without an attempt of the image (a stop, or orange's repo or docker): {@code retrying} after
+     * the first wait, the attempt given back, the last failure's kind and log kept. Never {@code failed}.
+     */
+    private void giveBack(Run run, WorkerImage image, String why) {
+        log.warn("image build run {}: {}; {} waits for another try", run.id(), why, image.tag());
+        if (!images.giveBack(image.id(), run.id(), OffsetDateTime.now().plus(BuildFailures.RETRIES.getFirst()))) {
+            notOwn(run, image, "retrying");
         }
+    }
+
+    /** The image was removed or is built by another run meanwhile: this run's end changes nothing of it. */
+    private static void notOwn(Run run, WorkerImage image, String would) {
+        log.info("image build run {}: {} is no longer building under this run; not marking it {}", run.id(),
+                image.tag(), would);
     }
 
     private RunResult finish(Run run, RunStatus status, String reason) {
@@ -384,7 +411,7 @@ public class ImageBuilder implements RunExecutor {
             Detection d = ImageDetector.detect(clone, work.workerImage(in.projectId()).orElse(null),
                     evidenceCommands(in.projectId()));
             ImageInputs.Inputs inputs = ImageInputs.of(clone, d, image.variant(), layer());
-            if (inputs.refusal().isPresent()) return new Failed("inputs: " + inputs.refusal().get());
+            if (inputs.refusal().isPresent()) return new Refused("inputs: " + inputs.refusal().get());
             if (!inputs.hash().equals(image.inputsHash())) return changed(run, in, image, d, inputs, seq);
             line(run, seq, "orange: building " + image.tag() + " (" + source(d) + ") from " + shortSha(in.headSha()));
             BuildResult built;
@@ -399,14 +426,19 @@ public class ImageBuilder implements RunExecutor {
             Optional<String> bad = smoke.plain(image.tag());
             if (bad.isEmpty() && image.variant() == Variant.DOCKER) {
                 if (smoke.dockerSkipped()) images.addNote(image.id(), SmokeChecks.DOCKER_SKIPPED);
-                else bad = smoke.docker(image.tag());
+                else {
+                    images.addNote(image.id(), SmokeChecks.DOCKER_NOT_CHECKED);
+                    bad = smoke.docker(image.tag());
+                }
             }
-            if (Thread.currentThread().isInterrupted()) return new Stopped();
-            if (bad.isPresent()) {
-                line(run, seq, bad.get());
-                // Nothing may start from an image that failed its checks.
+            if (Thread.currentThread().isInterrupted() || bad.isPresent()) {
+                // Nothing may start from an image that did not pass its checks.
+                boolean stopped = Thread.interrupted();
                 removeImage(image.tag());
-                return new Failed(built.logTail() + "\n" + bad.get());
+                if (stopped) return new Stopped();
+                line(run, seq, bad.get());
+                // A failed check is the image's, whatever network noise its successful build logged.
+                return new Refused(tail(built.logTail(), bad.get()));
             }
             line(run, seq, "orange: " + image.tag() + " passed the smoke checks");
             return new Ready(baseDigest(built.logTail()));
@@ -419,7 +451,8 @@ public class ImageBuilder implements RunExecutor {
             return new Unavailable("repo_unavailable", e.getMessage());
         } catch (IOException e) {
             if (Thread.currentThread().isInterrupted()) return new Stopped();
-            return new Failed("orange: " + e.getMessage());
+            // The clone or the context: orange's own trouble, not the image's.
+            return new Unavailable("workspace_unavailable", "the build's workspace failed: " + e.getMessage());
         } finally {
             // The clone is orange's: only orange's git wrote it, and no container ever held it.
             workspaces.discard(run.id(), runDir);
@@ -532,8 +565,16 @@ public class ImageBuilder implements RunExecutor {
         return m.find() ? m.group(1) : null;
     }
 
+    /** The end of the build's log, then the failed check whole: at most {@link #LOG_TAIL_LINES} lines. */
+    static String tail(String buildLog, String failure) {
+        List<String> check = failure.strip().lines().limit(LOG_TAIL_LINES).toList();
+        String before = lastLines(buildLog, LOG_TAIL_LINES - check.size());
+        return (before.isEmpty() ? "" : before + "\n") + String.join("\n", check);
+    }
+
     static String lastLines(String text, int n) {
         if (text == null) return "";
+        if (n <= 0) return "";
         List<String> lines = text.strip().lines().toList();
         return String.join("\n", lines.subList(Math.max(0, lines.size() - n), lines.size()));
     }
@@ -547,14 +588,28 @@ public class ImageBuilder implements RunExecutor {
      * ends normally: the reader gets an error, never a shorter archive.
      */
     static InputStream context(ImageInputs.Inputs inputs, UUID runId) throws IOException {
+        return context(inputs::writeContext, runId);
+    }
+
+    /** Something that writes a context. */
+    interface ContextWriter {
+        void write(java.io.OutputStream out) throws IOException;
+    }
+
+    static InputStream context(ContextWriter writer, UUID runId) throws IOException {
         ContextPipe in = new ContextPipe();
         PipedOutputStream out = new PipedOutputStream(in);
         Thread.ofVirtual().name("image-context-" + runId).start(() -> {
             try {
-                inputs.writeContext(out);
-                out.close();
+                writer.write(out);
             } catch (IOException | RuntimeException e) {
+                // The failure first: a reader woken by the close below must see it, not an end.
                 in.fail(e);
+            }
+            try {
+                out.close();
+            } catch (IOException ignored) {
+                // the reader has gone
             }
         });
         return in;
