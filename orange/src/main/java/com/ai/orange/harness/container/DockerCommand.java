@@ -25,6 +25,14 @@ public final class DockerCommand {
     /** {@code NAME=value} splits at the first {@code =}: a name that held one would put part of itself in the value. */
     private static final Pattern ENV_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");
 
+    /** orange's entrypoint, in every image orange runs: it prints the container's nonce first. */
+    public static final String ENTRY = "/opt/orange/bin/entry";
+    /** Claude Code, pinned, in every image orange runs. */
+    public static final String CLAUDE = "/opt/orange/bin/claude";
+    /** The nonce reaches the container as this variable. */
+    public static final String NONCE_ENV = "ORANGE_NONCE";
+    private static final String SYSBOX = "--runtime=sysbox-runc";
+
     private DockerCommand() {}
 
     /** The name of a run's first container; its further ones append a suffix. */
@@ -47,6 +55,7 @@ public final class DockerCommand {
      * @param user {@code uid[:gid]} the command runs as
      */
     public static List<String> run(ContainerSpec c, RunnerProperties.Container p, String user) {
+        if (c.system()) throw new IllegalArgumentException("a system container starts with runSystem: " + c.name());
         List<String> a = new ArrayList<>(p.docker());
         // --pull never: orange never fetches an image by itself, so a typo cannot run someone else's.
         // --init: a reaper for what the command leaves behind, and signals reach it.
@@ -59,14 +68,7 @@ public final class DockerCommand {
         });
         a.addAll(List.of("--user", user, "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                 "--pids-limit", Integer.toString(p.pidsLimit())));
-        if (!p.memory().isBlank()) {
-            a.add("--memory");
-            a.add(p.memory());
-        }
-        if (!p.cpus().isBlank()) {
-            a.add("--cpus");
-            a.add(p.cpus());
-        }
+        limits(a, c);
         a.add("--network");
         if (c.online()) {
             a.add(p.network());
@@ -88,7 +90,70 @@ public final class DockerCommand {
                 a.add(volume);
             }
         }
-        new TreeMap<>(c.env()).forEach((name, value) -> {
+        env(a, c);
+        // Whatever the image says (its ENTRYPOINT included), orange's entrypoint comes first.
+        a.add("--entrypoint");
+        a.add(ENTRY);
+        a.add(image(c, p));
+        a.addAll(c.command());
+        return a;
+    }
+
+    /**
+     * {@code docker run} for a system container: sysbox's runtime, root inside it (sysbox maps it to
+     * an unprivileged user of the host), the run network, and nothing of the host but read-only
+     * mounts. Not {@code --cap-drop}, not {@code --security-opt}: a daemon inside needs what sysbox
+     * gives it. Never {@code --privileged}, never the Docker socket.
+     *
+     * @param entrypoint what the container starts with, e.g. {@link #ENTRY}
+     * @param detached   {@code -d} instead of {@code -i}: the container stays up and commands are run in it
+     */
+    public static List<String> runSystem(ContainerSpec c, RunnerProperties.Container p, String entrypoint,
+                                         boolean detached) {
+        if (!c.system()) throw new IllegalArgumentException("not a system container: " + c.name());
+        for (ContainerSpec.Mount m : c.mounts()) {
+            if (!m.readOnly()) {
+                throw new IllegalArgumentException("a system container holds nothing writable of the host: " + m.path());
+            }
+            if (m.path().toString().contains("docker.sock")) {
+                throw new IllegalArgumentException("a container never gets the Docker socket: " + m.path());
+            }
+        }
+        List<String> a = new ArrayList<>(p.docker());
+        a.addAll(List.of("run", "--rm", detached ? "-d" : "-i", SYSBOX, "--pull", "never"));
+        a.add("--name");
+        a.add(c.name());
+        new TreeMap<>(c.labels()).forEach((name, value) -> {
+            a.add("--label");
+            a.add(name + "=" + value);
+        });
+        a.addAll(List.of("--user", "0", "--network", p.network(), "--add-host", ContainerUrls.HOST + ":" + p.hostAddress()));
+        limits(a, c);
+        a.add("--pids-limit");
+        a.add(Integer.toString(p.pidsLimit()));
+        a.add("--workdir");
+        a.add(c.workdir().toString());
+        for (ContainerSpec.Mount m : c.mounts()) {
+            a.add("--mount");
+            a.add(mount(m));
+        }
+        env(a, c);
+        a.add("--entrypoint");
+        a.add(entrypoint);
+        a.add(image(c, p));
+        a.addAll(c.command());
+        return a;
+    }
+
+    private static void limits(List<String> a, ContainerSpec c) {
+        a.addAll(List.of("--memory", c.limits().memory(), "--memory-swap", c.limits().memory(),
+                "--cpus", c.limits().cpus()));
+    }
+
+    private static void env(List<String> a, ContainerSpec c) {
+        Map<String, String> env = new TreeMap<>(c.env());
+        if (c.nonce() != null) env.put(NONCE_ENV, c.nonce());
+        env.forEach((name, value) -> {
             a.add("--env");
             a.add(envName(name) + "=" + value);
         });
@@ -96,9 +161,15 @@ public final class DockerCommand {
             a.add("--env");
             a.add(envName(name));
         }
-        a.add(p.image());
-        a.addAll(c.command());
-        return a;
+    }
+
+    /** The spec's image, else the default; it is the first word docker does not read as an option. */
+    private static String image(ContainerSpec c, RunnerProperties.Container p) {
+        String image = c.image() == null ? p.image() : c.image();
+        if (image.startsWith("-") || image.chars().anyMatch(Character::isWhitespace)) {
+            throw new IllegalArgumentException("not an image name: " + image);
+        }
+        return image;
     }
 
     /** {@code docker rm -f}: kills and removes; exit code 0 when there is no such container. */

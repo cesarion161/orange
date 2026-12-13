@@ -17,10 +17,15 @@ import java.util.Map;
  *                  the docker client's environment
  * @param online    false = {@code --network none}
  * @param command   the argv inside the container
+ * @param image     the image to start from; null = {@code orange.runner.container.image}
+ * @param limits    {@code --memory}, {@code --memory-swap} and {@code --cpus}; every container has them
+ * @param nonce     set as {@code --env ORANGE_NONCE=<nonce>}, which orange's entrypoint prints first; null = none
+ * @param system    a container that runs under sysbox, as root, with read-only mounts and no capability dropped
+ *                  ({@link DockerCommand#runSystem}); never {@link DockerCommand#run}
  */
 public record ContainerSpec(String name, Map<String, String> labels, Path workdir, List<Mount> mounts,
                             Map<String, String> env, Map<String, String> secretEnv, boolean online,
-                            List<String> command) {
+                            List<String> command, String image, Limits limits, String nonce, boolean system) {
 
     public ContainerSpec {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("a container needs a name");
@@ -31,6 +36,26 @@ public record ContainerSpec(String name, Map<String, String> labels, Path workdi
         env = env == null ? Map.of() : Map.copyOf(env);
         secretEnv = secretEnv == null ? Map.of() : Map.copyOf(secretEnv);
         command = List.copyOf(command);
+        if (limits == null) throw new IllegalArgumentException("a container needs its limits: " + name);
+        if (image != null && image.isBlank()) image = null;
+        if (nonce != null && nonce.isBlank()) nonce = null;
+    }
+
+    /**
+     * What one container may use. Swap is never more than the memory, so a limit is a limit.
+     *
+     * @param memory {@code --memory}, e.g. {@code 2560m}
+     * @param cpus   {@code --cpus}, e.g. {@code 2}
+     */
+    public record Limits(String memory, String cpus) {
+        public Limits {
+            memory = memory == null ? "" : memory.strip();
+            cpus = cpus == null ? "" : cpus.strip();
+            if (!memory.matches("[0-9]+[bkmgBKMG]?")) {
+                throw new IllegalArgumentException("not a memory limit: " + memory);
+            }
+            if (!cpus.matches("[0-9]+(\\.[0-9]+)?")) throw new IllegalArgumentException("not a cpu limit: " + cpus);
+        }
     }
 
     /** A bind mount of {@code path} at {@code path}. */

@@ -387,7 +387,7 @@ class ContainerRunIT {
         RunnerProperties.Container d = containers.settings();
         ContainerRuntime noImage = new ContainerRuntime(new RunnerProperties(RunnerProperties.Isolation.CONTAINER,
                 new RunnerProperties.Container(d.docker(), "orange-worker-test-missing:nope", d.claudeCommand(),
-                        d.network(), d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(), d.volumes())));
+                        d.network(), d.user(), d.home(), d.pidsLimit(), d.volumes())));
         WorkerRunner withoutImage = new WorkerRunner(routing, routingProps,
                 new HarnessRegistry(List.of(new ClaudeCodeAdapter(harnessProps, noImage))), harnessProps, gateway,
                 gatewayProps, billing, costs, props, runs, runEvents, lifecycle, preparer, rolePrompts, mcpConfigs,
@@ -590,7 +590,7 @@ class ContainerRunIT {
         RunnerProperties.Container d = containers.settings();
         ContainerRuntime silent = new ContainerRuntime(new RunnerProperties(RunnerProperties.Isolation.CONTAINER,
                 new RunnerProperties.Container(List.of(RUN_ROOT.resolve("no-such-docker").toString()), d.image(),
-                        d.claudeCommand(), d.network(), d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(), d.volumes())));
+                        d.claudeCommand(), d.network(), d.user(), d.home(), d.pidsLimit(), d.volumes())));
 
         // Docker does not answer: a container may still be writing the clone, where a directory can
         // turn into a link between two looks. orange does not walk it.
@@ -795,14 +795,14 @@ class ContainerRunIT {
         RunnerProperties.Container d = containers.settings();
         // docker run answers 125: there is no such image, and orange never pulls one.
         dockerCannotRunTheCommand(new RunnerProperties.Container(d.docker(), "orange-worker-test-missing:nope",
-                d.claudeCommand(), d.network(), d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(), d.volumes()), true);
+                d.claudeCommand(), d.network(), d.user(), d.home(), d.pidsLimit(), d.volumes()), true);
     }
 
     @Test
     void aMissingDockerIsNoEvidenceAndPausesTheScheduler() {
         RunnerProperties.Container d = containers.settings();
         dockerCannotRunTheCommand(new RunnerProperties.Container(List.of(RUN_ROOT.resolve("no-such-docker").toString()),
-                d.image(), d.claudeCommand(), d.network(), d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(),
+                d.image(), d.claudeCommand(), d.network(), d.user(), d.home(), d.pidsLimit(),
                 d.volumes()), false);
     }
 

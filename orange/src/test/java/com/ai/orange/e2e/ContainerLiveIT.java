@@ -135,7 +135,8 @@ class ContainerLiveIT {
                 List.of(), policy.permissionMode(), mcpConfig,
                 new Credentials.Subscription("sk-ant-oat01-orange-container-check-not-a-real-token"),
                 Duration.ofMinutes(2), List.of(token),
-                new Sandbox(false, DockerCommand.labels(run.id(), RunKind.IMPLEMENT.dbValue(), props.workerId())),
+                new Sandbox(false, DockerCommand.labels(run.id(), RunKind.IMPLEMENT.dbValue(), props.workerId()), null,
+                        "implement"),
                 policy.projectSettings(), false);
 
         List<RunEvent> events = new CopyOnWriteArrayList<>();
@@ -214,7 +215,8 @@ class ContainerLiveIT {
                 List.of(), policy.permissionMode(), null,
                 new Credentials.Subscription("sk-ant-oat01-orange-container-check-not-a-real-token"),
                 Duration.ofMinutes(2), List.of(),
-                new Sandbox(true, DockerCommand.labels(runId, RunKind.DIFF_REVIEW.dbValue(), props.workerId())),
+                new Sandbox(true, DockerCommand.labels(runId, RunKind.DIFF_REVIEW.dbValue(), props.workerId()), null,
+                        "diff_review"),
                 projectSettings, false);
 
         RunExit exit = adapter.start(spec, event -> { }).exit().get(3, TimeUnit.MINUTES);

@@ -140,7 +140,8 @@ public class RunWorkspaces {
                     DockerCommand.labels(run.id(), "export", runsProps.workerId()), workspace,
                     List.of(new ContainerSpec.Mount(workspace, true), new ContainerSpec.Mount(export, false)),
                     Map.of("HOME", containers.settings().home()), Map.of(), false,
-                    List.of("sh", "-c", EXPORT_SCRIPT, "export", startSha, bundle.toString())), EXPORT_TIMEOUT);
+                    List.of("sh", "-c", EXPORT_SCRIPT, "export", startSha, bundle.toString()),
+                    null, containers.settings().limits("export"), null, false), EXPORT_TIMEOUT);
         } catch (ContainerUnavailableException e) {
             log.error("run {}: its commits cannot be exported: {}", run.id(), e.getMessage());
             return Home.CONTAINER_UNAVAILABLE;

@@ -21,7 +21,7 @@ RUN_NETWORK=orange-runs
 RUN_BRIDGE=orange-runs0
 RUN_SUBNET=10.213.0.0/24
 RUN_GATEWAY=10.213.0.1
-CLAUDE_CODE_VERSION=$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' "$OPT/worker/Dockerfile")
+CLAUDE_CODE_VERSION=$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' "$OPT/worker/orange-layer.Dockerfile")
 
 say() { printf '\n== %s\n' "$*"; }
 fail() { printf 'setup: %s\n' "$*" >&2; exit 1; }
@@ -165,7 +165,7 @@ if ! /usr/local/bin/claude --version 2>/dev/null | grep -qF "$CLAUDE_CODE_VERSIO
 fi
 
 say "the worker image"
-want=$(cat "$OPT/worker/Dockerfile" "$OPT/worker/build.sh" | sha256sum | cut -c1-16)
+want=$(cat "$OPT/worker/orange-layer.Dockerfile" "$OPT/worker/entry" "$OPT/worker/build.sh" | sha256sum | cut -c1-16)
 have=$(cat "$HOME_DIR/.worker-inputs" 2>/dev/null || true)
 if [ "$want" != "$have" ] || ! docker image inspect orange-worker:local >/dev/null 2>&1; then
   # As orange: the image's agent user gets orange's uid.

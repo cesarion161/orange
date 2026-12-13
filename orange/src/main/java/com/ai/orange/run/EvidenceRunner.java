@@ -426,7 +426,7 @@ public class EvidenceRunner implements RunExecutor {
         ContainerSpec spec = new ContainerSpec(name,
                 DockerCommand.labels(run.id(), run.kind().dbValue(), runsProps.workerId()), dir,
                 List.of(new ContainerSpec.Mount(dir, false)), Map.of("HOME", containers.settings().home()), Map.of(),
-                true, List.of("sh", "-c", command));
+                true, List.of("sh", "-c", command), null, containers.settings().limits("verify"), null, false);
         Process p = containers.command(spec).redirectErrorStream(true).start();
         p.getOutputStream().close();
         return new Started(p, () -> {

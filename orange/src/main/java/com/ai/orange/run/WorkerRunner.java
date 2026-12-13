@@ -389,7 +389,8 @@ public class WorkerRunner implements RunExecutor {
             }
             // Read-only for a review; a coding run's clone and a planner's directory (it writes plan.json there) are writable.
             Sandbox sandbox = contained ? new Sandbox(!ownClone && run.kind() != RunKind.PLAN,
-                    DockerCommand.labels(run.id(), run.kind().dbValue(), props.workerId())) : null;
+                    DockerCommand.labels(run.id(), run.kind().dbValue(), props.workerId()), null,
+                    run.kind().dbValue()) : null;
             RunSpec spec = new RunSpec(run.id(), prep.prompt(), systemPrompt, route.model(), routingProps.smallModel(),
                     route.effort(), cwd, policy.tools(), policy.allowedTools(), List.of(),
                     policy.permissionMode(), mcpConfig, credentials, timeout,

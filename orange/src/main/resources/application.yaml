@@ -261,12 +261,14 @@ orange:
     # container = every run of a task (the agent, the review of its diff, its evidence commands)
     #             runs in a container that holds one directory and none of orange's environment.
     isolation: ${ORANGE_RUNNER_ISOLATION:process}
+    # The sum of the memory limits of the containers running at once; blank = no memory gate (a Spring data size: 5GB).
+    memory-budget: ${ORANGE_RUNNER_MEMORY_BUDGET:}
     container:
       docker: [docker]
       # Built on this host with orange/worker/build.sh. orange never pulls it.
       image: ${ORANGE_WORKER_IMAGE:orange-worker:local}
-      # How the image starts Claude Code.
-      claude-command: [claude]
+      # How the image starts Claude Code: orange's own layer puts it here.
+      claude-command: [/opt/orange/bin/claude]
       # Created when missing: a bridge without traffic between containers.
       network: ${ORANGE_RUNNER_NETWORK:orange-runs}
       # What runs call host.docker.internal: Docker's host-gateway, or an IP. On Linux host-gateway is
@@ -275,9 +277,23 @@ orange:
       # uid:gid inside the container. Blank = orange's own, so what a run writes is orange's to read.
       user: ${ORANGE_RUNNER_USER:}
       home: /home/agent
-      # Per container, e.g. 6g and 2. Blank = no limit.
-      memory: ${ORANGE_RUNNER_MEMORY:}
-      cpus: ${ORANGE_RUNNER_CPUS:}
+      # --memory (and --memory-swap, the same) and --cpus per kind of container.
+      limits:
+        implement: {memory: 2560m, cpus: "2"}
+        ci_fix: {memory: 2560m, cpus: "2"}
+        verify: {memory: 3g, cpus: "2"}
+        evidence-docker: {memory: 4g, cpus: "3"}
+        builder: {memory: 3g, cpus: "3"}
+        diff_review: {memory: 1g, cpus: "1"}
+        plan: {memory: 1g, cpus: "1"}
+        export: {memory: 256m, cpus: "1"}
+        smoke: {memory: 256m, cpus: "1"}
+      # The image that builds project images under sysbox, and the registry mirror its daemon pulls through (blank = none).
+      builder-image: ${ORANGE_BUILDER_IMAGE:orange-builder:local}
+      mirror: ${ORANGE_RUNNER_MIRROR:}
+      # Docker's static binaries in the docker variant of a project image: version and archive checksum.
+      docker-static-version: 29.9.3
+      docker-static-sha256: 3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973
       pids-limit: 4096
       # Extra mounts for agent and evidence containers, "source:target[:ro]", e.g. a named volume
       # for a dependency cache. Whatever is mounted here is shared by every run.

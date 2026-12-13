@@ -14,16 +14,21 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.test.context.DynamicPropertyRegistry;
 
 /**
- * Test utility for container mode: the image the fake Claude Code runs in
- * ({@code src/test/resources/worker-test/Dockerfile}: a JDK, git and {@code FakeClaude.java}),
- * built once per JVM with the Docker CLI, and the settings that point orange at it. The first
- * build pulls the base image; later ones hit Docker's build cache.
+ * Test utility for container mode: the image the fake Claude Code runs in, built once per JVM with
+ * the Docker CLI, and the settings that point orange at it. The image is a JDK on Alpine plus the
+ * test layer ({@code src/test/resources/worker-test/orange-layer.Dockerfile}: git,
+ * {@code FakeClaude.java}, a {@code /opt/orange/bin/claude} that runs it) with the real
+ * {@code orange/worker/entry} put in where the layer says {@code # @ENTRY@}, the way
+ * {@code build.sh} assembles the real one. The first build pulls the base image; later ones hit
+ * Docker's build cache.
  */
 public final class ContainerTestSupport {
 
     public static final String IMAGE = "orange-worker-test:local";
-    /** How the image starts the fake. */
-    public static final List<String> FAKE_CLAUDE = List.of("java", "/opt/fake-claude/FakeClaude.java");
+    private static final String BASE = "eclipse-temurin:21-jdk-alpine";
+    private static final String ENTRY_MARKER = "# @ENTRY@";
+    /** How the image starts the fake: the pinned Claude Code's own path, which is a shim. */
+    public static final List<String> FAKE_CLAUDE = List.of(DockerCommand.CLAUDE);
 
     private static boolean built;
 
@@ -35,7 +40,7 @@ public final class ContainerTestSupport {
             try {
                 Path context = Files.createTempDirectory("orange-worker-test-");
                 try {
-                    copy("/worker-test/Dockerfile", context.resolve("Dockerfile"));
+                    Files.writeString(context.resolve("Dockerfile"), assembled());
                     copy("/fake-claude/FakeClaude.java", context.resolve("FakeClaude.java"));
                     docker("build", "-q", "-t", IMAGE, context.toString());
                 } finally {
@@ -49,6 +54,23 @@ public final class ContainerTestSupport {
             built = true;
         }
         return IMAGE;
+    }
+
+    /** {@code FROM <base>}, then the test layer with the real entrypoint script where it asks for it. */
+    static String assembled() throws IOException {
+        String layer = resource("/worker-test/orange-layer.Dockerfile");
+        String entry = resource("/worker/entry");
+        String copy = "COPY --chmod=0755 <<'ORANGE_ENTRY_EOF' " + DockerCommand.ENTRY + "\n" + entry
+                + (entry.endsWith("\n") ? "" : "\n") + "ORANGE_ENTRY_EOF";
+        if (!layer.contains(ENTRY_MARKER)) throw new IllegalStateException("the test layer has no " + ENTRY_MARKER);
+        return "FROM " + BASE + "\n" + layer.replace(ENTRY_MARKER, copy);
+    }
+
+    private static String resource(String name) throws IOException {
+        try (InputStream in = ContainerTestSupport.class.getResourceAsStream(name)) {
+            if (in == null) throw new IllegalStateException("missing on the classpath: " + name);
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     /** Points a Spring test context at container mode with the test image and the fake inside it. */
@@ -65,7 +87,7 @@ public final class ContainerTestSupport {
     public static RunnerProperties.Container settings() {
         RunnerProperties.Container d = RunnerProperties.Container.defaults();
         return new RunnerProperties.Container(d.docker(), image(), FAKE_CLAUDE, d.network(), d.user(), d.home(),
-                d.memory(), d.cpus(), d.pidsLimit(), d.volumes());
+                d.pidsLimit(), d.volumes());
     }
 
     /** The ids of every container, running or not, that carries the run's label. */

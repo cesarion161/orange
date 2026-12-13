@@ -1,0 +1,7 @@
+#!/bin/sh
+# orange's entrypoint on every container it starts (--entrypoint /opt/orange/bin/entry).
+# Its first act is to print the container's nonce on stderr: that line is how orange tells the
+# command's own exit code (125, 126 and 127 included) from docker's, which never got as far.
+# (A container started without a nonce prints nothing.)
+[ -z "${ORANGE_NONCE-}" ] || printf 'orange-entry %s\n' "$ORANGE_NONCE" >&2
+exec "$@"

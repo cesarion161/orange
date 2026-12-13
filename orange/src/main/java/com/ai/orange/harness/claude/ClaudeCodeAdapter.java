@@ -117,7 +117,8 @@ public class ClaudeCodeAdapter implements HarnessAdapter {
 
         ContainerSpec container = new ContainerSpec(DockerCommand.runName(spec.runId()), spec.sandbox().labels(),
                 spec.cwd(), mounts, env, secretEnv, true,
-                ClaudeCodeCommand.argv(spec, containers.settings().claudeCommand()));
+                ClaudeCodeCommand.argv(spec, containers.settings().claudeCommand()), spec.sandbox().image(),
+                containers.settings().limits(spec.sandbox().limitsKey()), null, false);
         return ProcessRunHandle.start(containers.command(container), spec.prompt(), runDir, parser::parse, sink,
                 redactor(spec.credentials(), spec.redact()), () -> containers.remove(container.name()));
     }
