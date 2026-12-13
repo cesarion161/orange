@@ -47,6 +47,8 @@ public class RunScheduler {
     private final AtomicInteger total = new AtomicInteger();
     /** What each run this instance started takes, until it ends. */
     private final Map<UUID, Footprint> running = new ConcurrentHashMap<>();
+    /** Why each held queued run waits, as last logged. */
+    private final Map<UUID, String> holdReasons = new ConcurrentHashMap<>();
 
     public RunScheduler(RunRepository runs, RunExecutors executors, RunsProperties props, SchedulerPause pause,
                         RunFootprints footprints, RunHolds holds, WorkConventions work) {
@@ -73,7 +75,7 @@ public class RunScheduler {
         List<QueuedRun> queued = runs.queuedInOrder(QUEUE_WINDOW);
         if (queued.isEmpty()) return false;
         Map<UUID, Boolean> evidenceDocker = new HashMap<>();
-        Map<HoldKey, Boolean> held = new HashMap<>();
+        Map<HoldKey, Optional<String>> held = new HashMap<>();
         Map<UUID, Footprint> byId = new HashMap<>();
         List<Admission.Candidate> candidates = new ArrayList<>();
         for (QueuedRun r : queued) {
@@ -82,10 +84,15 @@ public class RunScheduler {
                     && footprints.contained()
                     && evidenceDocker.computeIfAbsent(r.projectId(), work::evidenceDocker);
             Footprint f = footprints.of(r.kind(), docker);
-            boolean h = held.computeIfAbsent(new HoldKey(r.projectId(), r.kind(), f),
-                    k -> holds.held(r, f).isPresent());
+            Optional<String> why = held.computeIfAbsent(new HoldKey(r.projectId(), r.kind(), f),
+                    k -> holds.held(r, f));
+            noteHold(r, why);
             byId.put(r.id(), f);
-            candidates.add(new Admission.Candidate(r, f, h));
+            candidates.add(new Admission.Candidate(r, f, why.isPresent()));
+        }
+        // Runs that left the queue are forgotten.
+        if (queued.size() < QUEUE_WINDOW) {
+            holdReasons.keySet().retainAll(byId.keySet());
         }
         boolean sysboxStarted = false;
         for (UUID id : Admission.pick(candidates, state())) {
@@ -96,6 +103,16 @@ public class RunScheduler {
             sysboxStarted |= f.sysbox();
         }
         return sysboxStarted;
+    }
+
+    /** Logs a run's hold when its reason changes, not at every fill. */
+    private void noteHold(QueuedRun r, Optional<String> why) {
+        String before = why.isPresent() ? holdReasons.put(r.id(), why.get()) : holdReasons.remove(r.id());
+        if (why.isPresent() && !why.get().equals(before)) {
+            log.info("{} run {} waits: {}", r.kind().dbValue(), r.id(), why.get());
+        } else if (why.isEmpty() && before != null) {
+            log.info("{} run {} no longer waits ({})", r.kind().dbValue(), r.id(), before);
+        }
     }
 
     private record HoldKey(UUID projectId, RunKind kind, Footprint f) {}

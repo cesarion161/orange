@@ -125,4 +125,18 @@ class AdmissionTest {
         assertThat(Admission.pick(List.of(i1, i2, trial, v1, v2, judge, decide), new State(0, 0, false, slots, 3)))
                 .containsExactly(ids(i1, trial, v1, judge, decide).toArray(UUID[]::new));
     }
+
+    @Test
+    void aRunLargerThanTheBudgetStartsOnlyOnAnEmptyHost() {
+        Candidate huge = candidate(RunKind.VERIFY, 6 * GIB);
+        Candidate light = candidate(RunKind.DIFF_REVIEW, GIB);
+
+        assertThat(Admission.pick(List.of(huge), state(0))).as("else it would never start")
+                .containsExactly(huge.run().id());
+        assertThat(Admission.pick(List.of(huge, light), state(GIB / 2)))
+                .as("anything running: it waits, and lighter runs still start").containsExactly(light.run().id());
+        Candidate next = candidate(RunKind.IMPLEMENT, 2560 * MIB);
+        assertThat(Admission.pick(List.of(huge, next), state(0))).as("it took the host")
+                .containsExactly(huge.run().id());
+    }
 }

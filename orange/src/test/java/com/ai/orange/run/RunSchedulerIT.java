@@ -11,7 +11,11 @@ import static org.mockito.Mockito.when;
 import com.ai.orange.TestcontainersConfiguration;
 import com.ai.orange.images.WorkerImage;
 import com.ai.orange.images.WorkerImageRepository;
+import com.ai.orange.harness.container.SysboxCheck;
+import com.ai.orange.json.Json;
 import com.ai.orange.project.ProjectService;
+import com.ai.orange.project.SpaceService;
+import com.ai.orange.project.SpaceService.Author;
 import com.ai.orange.task.Task;
 import com.ai.orange.task.TaskDef;
 import com.ai.orange.task.TaskService;
@@ -268,6 +272,8 @@ class RunSchedulerIT {
 
         @Autowired ProjectService projects;
         @Autowired WorkerImageRepository images;
+        @Autowired SpaceService space;
+        @MockitoBean SysboxCheck sysbox;
 
         Run queueFor(UUID projectId, RunKind kind) {
             Task t = task();
@@ -347,5 +353,37 @@ class RunSchedulerIT {
             scheduler.fillSlots();
             await(() -> status(second) == RunStatus.RUNNING);
         }
-    }
+    
+        @Test
+        void aSysboxRunsEndFreesTheSlotAndItsMemory() throws Exception {
+            when(sysbox.available()).thenReturn(true);
+            UUID p = projects.create("sched-docker-" + UUID.randomUUID().toString().substring(0, 8), null).id();
+            space.setConvention(p, null, "evidence-docker", Json.mapper().readTree("true"), Author.USER);
+            // Each verify of p takes the sysbox slot and 4 GiB of the 5 GiB.
+            Run first = queueFor(p, RunKind.VERIFY);
+            Run second = queueFor(p, RunKind.VERIFY);
+            Run third = queueFor(p, RunKind.VERIFY);
+
+            scheduler.fillSlots();
+            await(() -> executing.get() == 1);
+            scheduler.fillSlots();
+            Thread.sleep(200);
+            assertThat(status(first)).isEqualTo(RunStatus.RUNNING);
+            assertThat(status(second)).isEqualTo(RunStatus.QUEUED);
+
+            // It succeeds: the next one takes the slot.
+            end(first);
+            await(() -> scheduler.inFlight(RunKind.VERIFY) == 0);
+            scheduler.fillSlots();
+            await(() -> status(second) == RunStatus.RUNNING);
+            assertThat(status(third)).isEqualTo(RunStatus.QUEUED);
+
+            // It is cancelled: so does the last.
+            dsl.update(RUNS).set(RUNS.STATUS, RunStatus.CANCELLED.dbValue()).where(RUNS.ID.eq(second.id())).execute();
+            ends.computeIfAbsent(second.id(), id -> new CountDownLatch(1)).countDown();
+            await(() -> scheduler.inFlight(RunKind.VERIFY) == 0);
+            scheduler.fillSlots();
+            await(() -> status(third) == RunStatus.RUNNING);
+        }
+}
 }
