@@ -206,6 +206,38 @@ class RunRepositoryIT {
         assertThat(runEvents.findByRunSince(run.id(), 0, 10_000)).hasSize(5);
     }
 
+    @Test
+    void queuedInOrderByPriorityThenAgeWithTheirProject() {
+        UUID project = UUID.randomUUID();
+        Run late = runs.queue(newTask(), RunKind.IMPLEMENT, "implementer", 100, json("{}")).orElseThrow();
+        Run trial = runs.queueDetached(RunKind.EVIDENCE_TRIAL, "orange", 50,
+                json("{\"project_id\": \"" + project + "\"}"));
+        Run malformed = runs.queueDetached(RunKind.IMAGE_BUILD, "orange", 40, json("{\"project_id\": \"x{8}\"}"));
+        Run running = runs.queue(newTask(), RunKind.IMPLEMENT, "implementer", 1, json("{}")).orElseThrow();
+        runs.claim(running.id(), "w", LEASE).orElseThrow();
+
+        List<RunRepository.QueuedRun> queued = runs.queuedInOrder(10);
+
+        assertThat(queued).extracting(RunRepository.QueuedRun::id)
+                .containsExactly(malformed.id(), trial.id(), late.id());
+        assertThat(queued.get(0).projectId()).as("no project, not a failed query").isNull();
+        assertThat(queued.get(1).projectId()).isEqualTo(project);
+        assertThat(queued.get(1).kind()).isEqualTo(RunKind.EVIDENCE_TRIAL);
+        assertThat(runs.queuedInOrder(1)).hasSize(1);
+    }
+
+    @Test
+    void claimTakesOnlyAQueuedRun() {
+        Run run = runs.queue(newTask(), RunKind.IMPLEMENT, "implementer", 100, json("{}")).orElseThrow();
+
+        Run claimed = runs.claim(run.id(), "w", LEASE).orElseThrow();
+
+        assertThat(claimed.status()).isEqualTo(RunStatus.RUNNING);
+        assertThat(claimed.workerId()).isEqualTo("w");
+        assertThat(runs.claim(run.id(), "other", LEASE)).as("already running").isEmpty();
+        assertThat(runs.claim(UUID.randomUUID(), "w", LEASE)).isEmpty();
+    }
+
     private UUID newTask() {
         return taskService.createGraph(
                 List.of(new TaskDef("t-" + UUID.randomUUID(), "T", null, "implementer", null, null)),

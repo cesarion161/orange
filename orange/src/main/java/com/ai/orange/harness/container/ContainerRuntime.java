@@ -164,6 +164,19 @@ public class ContainerRuntime {
         }
     }
 
+    /**
+     * Whether the daemon has the runtime {@code name} ({@code docker info}'s runtimes, e.g. {@code sysbox-runc}).
+     * False when docker does not answer.
+     */
+    public boolean hasRuntime(String name) {
+        try {
+            Ran info = exec(docker("info", "--format", "{{json .Runtimes}}"), SHORT);
+            return info.exitCode() == 0 && info.stdout().contains("\"" + name + "\"");
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
     /** {@code docker rm -f}: kills and removes the container, if there is one. Never throws. */
     public void remove(String name) {
         // A kill must not be cut short by the interrupt that asked for it.

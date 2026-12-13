@@ -1,9 +1,17 @@
 package com.ai.orange.run;
 
 import com.ai.orange.listener.PgNotificationEvent;
+import com.ai.orange.project.WorkConventions;
+import com.ai.orange.run.RunFootprints.Footprint;
+import com.ai.orange.run.RunRepository.QueuedRun;
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
@@ -13,49 +21,105 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Starts queued runs: per kind up to its slots, and in all up to {@code max-concurrent}. Each
- * claimed run executes on its own virtual thread. The counts are this instance's own; plan and
- * brief runs, started directly ({@link WorkerRunner#runDirect}), take no slot; an evidence trial takes
- * a verify slot.
+ * Starts queued runs (R5 spec, admission): in queue order (priority, then age), per kind up to its slots, in all
+ * up to {@code max-concurrent} (judge and decide runs pass it), one sysbox container at a time
+ * ({@code slots.sysbox}), and within the memory budget ({@link Admission}); a run that waits for its project's
+ * image or for sysbox ({@link RunHolds}) stays queued. Each claimed run executes on its own virtual thread. The
+ * counts are this instance's own; plan and brief runs, started directly ({@link WorkerRunner#runDirect}), take
+ * no slot, but a running plan's memory counts; an evidence trial takes a verify slot. {@code run_queued},
+ * {@code image_changed} and every run's end wake it.
  */
 @Component
 public class RunScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(RunScheduler.class);
+    /** How many queued runs one fill looks at. */
+    static final int QUEUE_WINDOW = 200;
 
     private final RunRepository runs;
     private final RunExecutors executors;
     private final RunsProperties props;
     private final SchedulerPause pause;
+    private final RunFootprints footprints;
+    private final RunHolds holds;
+    private final WorkConventions work;
     private final Map<RunKind, AtomicInteger> inFlight = new ConcurrentHashMap<>();
     private final AtomicInteger total = new AtomicInteger();
+    /** What each run this instance started takes, until it ends. */
+    private final Map<UUID, Footprint> running = new ConcurrentHashMap<>();
 
-    public RunScheduler(RunRepository runs, RunExecutors executors, RunsProperties props, SchedulerPause pause) {
+    public RunScheduler(RunRepository runs, RunExecutors executors, RunsProperties props, SchedulerPause pause,
+                        RunFootprints footprints, RunHolds holds, WorkConventions work) {
         this.runs = runs;
         this.executors = executors;
         this.props = props;
         this.pause = pause;
+        this.footprints = footprints;
+        this.holds = holds;
+        this.work = work;
     }
 
-    /** Claims and starts queued runs until every kind's slots, or the global cap, are full. */
+    /** Claims and starts the queued runs {@link Admission} picks. */
     public synchronized void fillSlots() {
         if (pause.current().isPresent()) return;
-        for (RunKind kind : RunKind.values()) {
-            RunKind pool = pool(kind);
-            int slots = props.slots(pool);
-            if (slots <= 0) continue;
-            Optional<RunExecutor> executor = executors.forKind(kind);
-            if (executor.isEmpty()) continue;
-            // A judge run is seconds long and a session's stop hook waits on it: its own slots bound it,
-            // and task work filling the global cap must not hold a session up. A decide run is as short,
-            // and what it decides waits on it.
-            while (counter(pool).get() < slots
-                    && (kind == RunKind.JUDGE || kind == RunKind.DECIDE || total.get() < props.maxConcurrent())) {
-                Optional<Run> run = runs.claimNext(kind, props.workerId(), props.leaseTtl());
-                if (run.isEmpty()) break;
-                start(executor.get(), run.get());
+        // One pass admits one sysbox run; another pass only when there are more sysbox slots.
+        while (fillOnce()) {
+            if (sysboxInFlight() >= props.sysboxSlots()) break;
+        }
+    }
+
+    /** @return whether it started a sysbox run */
+    private boolean fillOnce() {
+        List<QueuedRun> queued = runs.queuedInOrder(QUEUE_WINDOW);
+        if (queued.isEmpty()) return false;
+        Map<UUID, Boolean> evidenceDocker = new HashMap<>();
+        Map<HoldKey, Boolean> held = new HashMap<>();
+        Map<UUID, Footprint> byId = new HashMap<>();
+        List<Admission.Candidate> candidates = new ArrayList<>();
+        for (QueuedRun r : queued) {
+            if (executors.forKind(r.kind()).isEmpty()) continue;
+            boolean docker = r.projectId() != null && (r.kind() == RunKind.VERIFY || r.kind() == RunKind.EVIDENCE_TRIAL)
+                    && footprints.contained()
+                    && evidenceDocker.computeIfAbsent(r.projectId(), work::evidenceDocker);
+            Footprint f = footprints.of(r.kind(), docker);
+            boolean h = held.computeIfAbsent(new HoldKey(r.projectId(), r.kind(), f),
+                    k -> holds.held(r, f).isPresent());
+            byId.put(r.id(), f);
+            candidates.add(new Admission.Candidate(r, f, h));
+        }
+        boolean sysboxStarted = false;
+        for (UUID id : Admission.pick(candidates, state())) {
+            Optional<Run> run = runs.claim(id, props.workerId(), props.leaseTtl());
+            if (run.isEmpty()) continue; // a cancel or another claim came first
+            Footprint f = byId.get(id);
+            start(executors.forKind(run.get().kind()).orElseThrow(), run.get(), f);
+            sysboxStarted |= f.sysbox();
+        }
+        return sysboxStarted;
+    }
+
+    private record HoldKey(UUID projectId, RunKind kind, Footprint f) {}
+
+    /** What is free now: slots per pool, the total, the sysbox slot and the memory budget. */
+    private Admission.State state() {
+        Map<RunKind, Integer> free = new EnumMap<>(RunKind.class);
+        for (RunKind k : RunKind.values()) free.put(k, props.slots(k) - counter(k).get());
+        long budget = footprints.budgetBytes();
+        long used = running.values().stream().mapToLong(Footprint::memoryBytes).sum();
+        if (budget > 0) {
+            // Runs started directly (a plan) are no slot's, but their containers take memory all the same.
+            for (Run r : runs.findRunning()) {
+                if (props.workerId().equals(r.workerId()) && !running.containsKey(r.id())) {
+                    used += footprints.of(r.kind(), false).memoryBytes();
+                }
             }
         }
+        return new Admission.State(used, budget, sysboxInFlight() >= props.sysboxSlots(), free,
+                props.maxConcurrent() - total.get());
+    }
+
+    private int sysboxInFlight() {
+        return (int) running.values().stream().filter(Footprint::sysbox).count();
     }
 
     /** The kind whose slots a run takes: an evidence trial takes a verify slot. */
@@ -68,7 +132,8 @@ public class RunScheduler {
         return counter(kind).get();
     }
 
-    private void start(RunExecutor executor, Run run) {
+    private void start(RunExecutor executor, Run run, Footprint f) {
+        running.put(run.id(), f);
         counter(pool(run.kind())).incrementAndGet();
         total.incrementAndGet();
         log.info("starting {} run {} for task {}", run.kind().dbValue(), run.id(), run.taskId());
@@ -89,6 +154,7 @@ public class RunScheduler {
             } finally {
                 counter(pool(run.kind())).decrementAndGet();
                 total.decrementAndGet();
+                running.remove(run.id());
                 if (props.loopEnabled()) wake();
             }
         });
@@ -101,7 +167,10 @@ public class RunScheduler {
 
     @EventListener
     void onNotification(PgNotificationEvent event) {
-        if (props.loopEnabled() && "run_queued".equals(event.channel())) wake();
+        if (props.loopEnabled()
+                && ("run_queued".equals(event.channel()) || "image_changed".equals(event.channel()))) {
+            wake();
+        }
     }
 
     private void wake() {

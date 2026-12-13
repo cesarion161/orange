@@ -111,7 +111,8 @@ orange:
     worker-id: ${ORANGE_WORKER_ID:}
     max-concurrent: 6
     # Concurrent runs per kind. brief stays 0: brief runs start directly, like plans, and take no slot.
-    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0, decide: 1 }
+    # sysbox: containers under sysbox-runc at once (image builds first, then evidence-docker runs).
+    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0, decide: 1, sysbox: 1 }
     timeouts: { plan: 30m, implement: 60m, ci_fix: 40m, verify: 30m, diff_review: 20m, integrate: 10m, judge: 5m, brief: 5m, chat: 5m, decide: 3m }
     # A run's lease is renewed every heartbeat; one not renewed within lease-ttl is reaped.
     lease-ttl: 5m

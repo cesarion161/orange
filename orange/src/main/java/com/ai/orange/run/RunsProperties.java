@@ -15,7 +15,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *
  * @param loopEnabled whether the scheduler, reactor and reaper run (tests turn them off)
  * @param workerId    this coordinator instance's id on the runs it claims; blank → {@code <host>-<8 hex>}
- * @param slots       concurrent runs per kind, keyed by the kind's db value; unset kinds use the defaults
+ * @param slots       concurrent runs per kind, keyed by the kind's db value; unset kinds use the defaults;
+ *                    {@code sysbox} is the sysbox containers at once ({@link #sysboxSlots})
  * @param timeouts    per-kind run timeout, keyed by the kind's db value; unset kinds use the defaults
  * @param leaseTtl    how long a run's lease lasts without a heartbeat
  * @param heartbeat   how often a live run renews its lease
@@ -57,6 +58,15 @@ public record RunsProperties(
     public int slots(RunKind kind) {
         Integer configured = slots.get(key(kind.dbValue()));
         return configured != null ? configured : DEFAULT_SLOTS.getOrDefault(kind, 0);
+    }
+
+    /**
+     * Containers under {@code sysbox-runc} at once ({@code slots.sysbox}, default 1), shared by image builds and
+     * evidence-docker runs.
+     */
+    public int sysboxSlots() {
+        Integer configured = slots.get(key("sysbox"));
+        return configured != null ? configured : 1;
     }
 
     public Duration timeout(RunKind kind) {
