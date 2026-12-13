@@ -72,6 +72,10 @@ public final class BriefText {
                 t.append('\n');
             }
         }
+        if (!v.decided().isEmpty()) {
+            t.append("\nDecided by orange\n");
+            for (String d : v.decided()) t.append("- ").append(d).append('\n');
+        }
         t.append('\n').append(v.waiting()).append('\n');
         for (String more : v.more()) t.append(more).append('\n');
         return t.toString().stripTrailing();
@@ -138,6 +142,11 @@ public final class BriefText {
             }
             h.append("</ul>\n");
         }
+        if (!v.decided().isEmpty()) {
+            h.append("<h2>Decided by orange</h2>\n<ul>\n");
+            for (String d : v.decided()) h.append("<li>").append(esc(d)).append("</li>\n");
+            h.append("</ul>\n");
+        }
         h.append("<p>").append(esc(v.waiting())).append("</p>\n");
         for (String more : v.more()) h.append("<p>").append(esc(more)).append("</p>\n");
 
@@ -158,7 +167,7 @@ public final class BriefText {
     /** What {@code text} and {@code html} both print, so they cannot disagree. */
     private record View(BriefSnapshot snapshot, boolean modelLines, ZoneId zone, Instant at, String when, String clock,
                         String note, List<Entry> urgent, List<Entry> focus, List<ProjectLine> projects, String waiting,
-                        List<String> more) {}
+                        List<String> more, List<String> decided) {}
 
     /** One urgent or focus entry: {@code project: what — why}. */
     private record Entry(String project, String what, String why) {
@@ -219,9 +228,26 @@ public final class BriefText {
             more.add(s.proposedProjects() + (s.proposedProjects() == 1 ? " project awaits" : " projects await")
                     + " your confirmation");
         }
+        List<String> decided = s.decided().stream().map(d -> decidedLine(d, zone)).toList();
         String note = b.note() == null || b.note().isBlank() ? null : BriefPrompt.line(b.note(), 300);
         return new View(s, content.isPresent(), zone, at, when.toString(), clock, note, urgent, focus, projects,
-                waitingLine, more);
+                waitingLine, more, decided);
+    }
+
+    /**
+     * One decision, by rule: {@code kind: title: answer. Why: rationale}. Written here from the stored
+     * facts, whatever the model's lines say; every part is flattened to one line and cut.
+     */
+    static String decidedLine(BriefSnapshot.Decided d, ZoneId zone) {
+        StringBuilder l = new StringBuilder();
+        Instant at = BriefPrompt.instant(d.at());
+        if (at != null) l.append(WHEN.format(at.atZone(zone))).append(' ');
+        l.append(BriefPrompt.line(d.kind(), 40)).append(": ").append(BriefPrompt.line(d.title(), BriefSnapshot.TITLE))
+                .append(" → ").append(BriefPrompt.line(d.answer(), BriefSnapshot.TEXT));
+        if (d.rationale() != null && !d.rationale().isBlank()) {
+            l.append(". Why: ").append(BriefPrompt.line(d.rationale(), BriefSnapshot.TEXT));
+        }
+        return l.toString();
     }
 
     private static String title(Brief b, View v) {
@@ -263,7 +289,7 @@ public final class BriefText {
         try {
             return BriefSnapshot.parse(b.snapshot());
         } catch (IllegalArgumentException e) {
-            return new BriefSnapshot(null, null, null, null, null, 0, 0, 0, null, 0, null);
+            return new BriefSnapshot(null, null, null, null, null, 0, 0, 0, null, 0, null, null);
         }
     }
 

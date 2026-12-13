@@ -24,6 +24,8 @@ public record Plan(UUID id, UUID projectId, String request, String note, UUID re
 
     public static final String PLANNING = "planning";
     public static final String ASKING = "asking";
+    /** A {@code plan_approval} item orange is deciding itself. */
+    public static final String DECIDING = "deciding";
     public static final String DISPATCHED = "dispatched";
     public static final String DROPPED = "dropped";
     public static final String FAILED = "failed";

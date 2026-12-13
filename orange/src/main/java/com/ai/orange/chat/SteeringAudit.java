@@ -2,6 +2,8 @@ package com.ai.orange.chat;
 
 import com.ai.orange.json.Json;
 import com.ai.orange.mcp.SteeringCaller;
+import com.ai.orange.project.Project;
+import com.ai.orange.project.ProjectCreation;
 import com.ai.orange.project.ProjectRepo;
 import com.ai.orange.project.ProjectRepository;
 import com.ai.orange.project.ProjectService;
@@ -29,10 +31,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The audit log of what chats change in a project's setup, with undo (the user's decision on PR #45):
- * {@code orange_set base-branch}, {@code orange_set done} and {@code orange_project_update add_repo} from a
- * chat act here, whether the user typed the command or confirmed it on a card. Each call is one
+ * {@code orange_set base-branch}, {@code orange_set done}, {@code orange_project_update add_repo} and
+ * {@code orange_track} from a chat act here, whether the user typed the command or confirmed it on a card. Each call is one
  * {@code steering_audit} row, written in the transaction that acts (a call that fails is recorded too),
- * with what undoing it needs: the value in force before, or the project the repo or checkout came from.
+ * with what undoing it needs: the value in force before, the project the repo or checkout came from, or
+ * the project a track made active (undo archives it).
  *
  * <p>Undo is a Java path the web app reaches, never a tool: it acts once (the row is claimed in the
  * transaction that undoes), and only while nothing changed since; otherwise it says what did.
@@ -49,6 +52,7 @@ public class SteeringAudit {
     private final SpaceService space;
     private final SpaceRepository spaceItems;
     private final ProjectService projectService;
+    private final ProjectCreation creation;
     private final ProjectRepository projects;
     private final RepoRepository repos;
     private final SessionRepository sessions;
@@ -57,9 +61,10 @@ public class SteeringAudit {
     private final TransactionTemplate tx;
 
     public SteeringAudit(SteeringAuditRepository audit, SpaceService space, SpaceRepository spaceItems,
-                         ProjectService projectService, ProjectRepository projects, RepoRepository repos,
-                         SessionRepository sessions, ChatRepository chats, ChatEvents events,
+                         ProjectService projectService, ProjectCreation creation, ProjectRepository projects,
+                         RepoRepository repos, SessionRepository sessions, ChatRepository chats, ChatEvents events,
                          PlatformTransactionManager txManager) {
+        this.creation = creation;
         this.audit = audit;
         this.space = space;
         this.spaceItems = spaceItems;
@@ -130,6 +135,26 @@ public class SteeringAudit {
                     .put("root", checkout.repoRoot()).put("project_id", projectId.toString());
             undo.put("previous_project_id", before.map(r -> r.projectId().toString()).orElse(null));
             return new Acted<>(checkout, "attached the checkout " + checkout.repoRoot(), undo);
+        });
+    }
+
+    /**
+     * Tracks a repo for a chat ({@link ProjectCreation#track}), and records it. The repo is read and, when
+     * new, cloned before the audited transaction opens; undo puts the project's status before back (a
+     * project the track created is archived).
+     */
+    public ProjectCreation.Tracked track(SteeringCaller caller, String tool, JsonNode args, String summary,
+                                         String repo) {
+        ProjectCreation.TrackTarget target = creation.prepare(repo);
+        return record(caller, tool, args, summary, () -> {
+            ProjectCreation.Tracked t = creation.track(target, caller.by());
+            String name = t.project().name();
+            if (!t.changed()) return new Acted<>(t, name + " was already tracked", null);
+            ObjectNode undo = Json.mapper().createObjectNode().put("kind", "track")
+                    .put("project_id", t.project().id().toString());
+            undo.put("previous_status", t.previousStatus());
+            return new Acted<>(t, (ProjectCreation.Tracked.CREATED.equals(t.outcome()) ? "created and tracked "
+                    : "tracked ") + name, undo);
         });
     }
 
@@ -256,6 +281,21 @@ public class SteeringAudit {
                         .orElseThrow(() -> new IllegalArgumentException("the project it came from is gone"));
                 projectService.addRepo(previous, node, root);
                 yield "the checkout is back in the project it came from";
+            }
+            case "track" -> {
+                UUID projectId = uuid(undo, "project_id");
+                Project p = projects.findById(projectId)
+                        .orElseThrow(() -> new IllegalArgumentException("the project is gone"));
+                if (!Project.ACTIVE.equals(p.status())) {
+                    throw new IllegalArgumentException("the project is " + p.status() + " now");
+                }
+                // Back to what it was; a project the track created had nothing before, so it is archived.
+                JsonNode prev = undo.get("previous_status");
+                String back = prev == null || prev.isNull() || !Project.STATUSES.contains(prev.asText())
+                        ? Project.ARCHIVED : prev.asText();
+                projectService.update(projectId, null, back, null);
+                yield "the project is " + back + " again: orange stops working on it (evidence commands a trial "
+                        + "put in force meanwhile stay)";
             }
             default -> throw new IllegalArgumentException("unknown undo: " + kind);
         };

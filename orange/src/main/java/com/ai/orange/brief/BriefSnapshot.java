@@ -26,10 +26,11 @@ import org.jooq.JSONB;
  * @param promptsTotal     the user's prompts since {@code since}, in any session
  * @param elsewhere        open attention items outside {@code projects}
  * @param tasks            orange's own tasks, which belong to no project yet
+ * @param decided          what orange decided itself since {@code since}, oldest first, at most {@link #MAX_DECIDED}
  */
 public record BriefSnapshot(String at, String since, String zone, List<ProjectFacts> projects,
                             List<String> otherProjects, int proposedProjects, int pausedProjects, int promptsTotal,
-                            List<Item> elsewhere, int elsewhereTotal, TaskFacts tasks) {
+                            List<Item> elsewhere, int elsewhereTotal, TaskFacts tasks, List<Decided> decided) {
 
     public static final int MAX_PROJECTS = 12;
     public static final int MAX_GOALS = 5;
@@ -39,6 +40,8 @@ public record BriefSnapshot(String at, String since, String zone, List<ProjectFa
     public static final int MAX_WAITING = 8;
     public static final int MAX_ELSEWHERE = 5;
     public static final int MAX_NEEDS_HUMAN = 5;
+    /** Decisions of orange's own that a brief lists. */
+    public static final int MAX_DECIDED = 20;
     /** Titles of a project's tasks that wait for a person, beyond which they are only counted. */
     public static final int MAX_PROJECT_NEEDS_HUMAN = 3;
     /** Characters kept of a summary, a goal, a milestone or an intent. */
@@ -65,6 +68,7 @@ public record BriefSnapshot(String at, String since, String zone, List<ProjectFa
         projects = list(projects);
         otherProjects = list(otherProjects);
         elsewhere = list(elsewhere);
+        decided = list(decided);
         if (tasks == null) tasks = new TaskFacts(null, 0, null);
     }
 
@@ -123,6 +127,16 @@ public record BriefSnapshot(String at, String since, String zone, List<ProjectFa
     /** A piece of work that closed. @param result {@code integrated} or {@code verified} */
     public record Closed(String result, String intent, String closedAt) {}
 
+    /**
+     * An item orange resolved itself (inbox spec §7). Every text was written by an agent or a session,
+     * so it is a stored fact, never part of what a brief run is told; the time is an ISO string.
+     *
+     * @param kind      the item's kind
+     * @param answer    what orange answered, or why it moved on
+     * @param rationale its reasons; null for a rule that gave none
+     */
+    public record Decided(String kind, String title, String answer, String rationale, String at) {}
+
     /** An open attention item. */
     public record Item(String kind, String urgency, String title, String createdAt) {}
 
@@ -167,7 +181,7 @@ public record BriefSnapshot(String at, String since, String zone, List<ProjectFa
      */
     public boolean hasNews(BriefSnapshot previous) {
         if (previous == null) return true;
-        if (elsewhereTotal > 0) return true;
+        if (elsewhereTotal > 0 || !decided.isEmpty()) return true;
         if (tasks.integratedSince() > 0 || !tasks.needsHuman().isEmpty()
                 || tasks.byStatus().getOrDefault("needs_human", 0) > 0) {
             return true;

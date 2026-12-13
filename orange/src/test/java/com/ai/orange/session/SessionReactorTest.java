@@ -13,7 +13,6 @@ import org.junit.jupiter.api.Test;
 class SessionReactorTest {
 
     static final Duration ESCALATE = Duration.ofMinutes(15);
-    static final Duration IDLE = Duration.ofMinutes(20);
 
     static Decision on(String status, String waiting, String type) {
         return SessionReactor.onEvent(status, waiting, type, null, false, false);
@@ -148,26 +147,24 @@ class SessionReactorTest {
     @Test
     void sweepEscalatesUnansweredQuestionsAndPrompts() {
         for (String reason : new String[] {Session.WAIT_QUESTION, Session.WAIT_PERMISSION}) {
-            assertThat(SessionReactor.onSweep(reason, Duration.ofMinutes(14), ESCALATE, IDLE, false))
-                    .isEqualTo(new Sweep(false, false));
-            assertThat(SessionReactor.onSweep(reason, Duration.ofMinutes(15), ESCALATE, IDLE, false))
-                    .isEqualTo(new Sweep(true, false));
+            assertThat(SessionReactor.onSweep(reason, Duration.ofMinutes(14), ESCALATE, false))
+                    .isEqualTo(new Sweep(false));
+            assertThat(SessionReactor.onSweep(reason, Duration.ofMinutes(15), ESCALATE, false))
+                    .isEqualTo(new Sweep(true));
         }
     }
 
     @Test
-    void sweepFilesAFinishedSessionOnlyAfterTheIdleTime() {
-        assertThat(SessionReactor.onSweep(Session.WAIT_FINISHED, Duration.ofMinutes(19), ESCALATE, IDLE, false))
-                .isEqualTo(new Sweep(false, false));
-        assertThat(SessionReactor.onSweep(Session.WAIT_FINISHED, Duration.ofMinutes(20), ESCALATE, IDLE, false))
-                .isEqualTo(new Sweep(false, true));
+    void finishedNeverRaises() {
+        assertThat(SessionReactor.onSweep(Session.WAIT_FINISHED, Duration.ofHours(2), ESCALATE, false))
+                .isEqualTo(new Sweep(false));
     }
 
     @Test
     void sweepLeavesMutedAndWorkingSessionsAlone() {
-        assertThat(SessionReactor.onSweep(Session.WAIT_QUESTION, Duration.ofHours(2), ESCALATE, IDLE, true))
-                .isEqualTo(new Sweep(false, false));
-        assertThat(SessionReactor.onSweep(null, Duration.ofHours(2), ESCALATE, IDLE, false))
-                .isEqualTo(new Sweep(false, false));
+        assertThat(SessionReactor.onSweep(Session.WAIT_QUESTION, Duration.ofHours(2), ESCALATE, true))
+                .isEqualTo(new Sweep(false));
+        assertThat(SessionReactor.onSweep(null, Duration.ofHours(2), ESCALATE, false))
+                .isEqualTo(new Sweep(false));
     }
 }

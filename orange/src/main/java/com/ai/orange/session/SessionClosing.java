@@ -101,8 +101,19 @@ public class SessionClosing {
         this.riskPaths = riskPaths;
     }
 
-    /** The judge said this stop ends the work: check it. Called with the session's row locked. */
-    void start(Session s, String stopEventId) {
+    /**
+     * The judge said this stop ends the work: check it. Called with the session's row locked. Work is
+     * closed only in an active project: a proposed or archived one is not tracked, so orange does not
+     * even fetch its repo, and the session just stops.
+     */
+    void start(Session s, Run judgeRun, String stopEventId) {
+        Project project = sessionService.projectOf(s);
+        if (project == null || !Project.ACTIVE.equals(project.status())) {
+            letStop(s, judgeRun, stopEventId, project == null ? "the session has no project"
+                    : "project " + project.name() + " is " + project.status() + ": orange closes work only in "
+                            + "projects the user tracks");
+            return;
+        }
         sessions.save(s.waiting(Session.VERIFYING, null, s.waitingSince()));
         queue(s, RunKind.VERIFY, "verify", Json.mapper().createObjectNode().put("stop_event_id", stopEventId));
         log.info("session {} says it is finished: verifying", s.id());

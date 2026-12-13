@@ -597,6 +597,36 @@ class BriefIT {
     }
 
     @Test
+    void briefUrgentIsSupersededByTheNextBrief() {
+        Project alpha = working("alpha", null);
+        AttentionItem old = attention.raise(AttentionItem.BRIEF_URGENT, "brief:old:" + alpha.id(), AttentionItem.NORMAL,
+                alpha.id(), null, "alpha: it was close", "why");
+
+        scheduler.tick(now);
+
+        Brief b = brief();
+        AttentionItem after = attentionItems.findById(old.id()).orElseThrow();
+        assertThat(after.status()).isEqualTo(AttentionItem.RESOLVED);
+        assertThat(after.resolvedBy()).isEqualTo("orange");
+        assertThat(after.resolution()).isEqualTo("superseded by the brief of "
+                + java.time.format.DateTimeFormatter.ofPattern("EEE d MMM HH:mm", java.util.Locale.ENGLISH)
+                        .format(b.slotAt().atZoneSameInstant(notify.zoneId())));
+    }
+
+    @Test
+    void aRuleOnlyBriefLeavesBriefUrgentOpen() {
+        Project alpha = working("alpha", null);
+        AttentionItem old = attention.raise(AttentionItem.BRIEF_URGENT, "brief:old:" + alpha.id(), AttentionItem.NORMAL,
+                alpha.id(), null, "alpha: it was close", "why");
+        pause.pause("test", null);
+
+        scheduler.tick(now);
+
+        assertThat(brief().content()).isNull();
+        assertThat(attentionItems.findById(old.id()).orElseThrow().status()).isNotEqualTo(AttentionItem.RESOLVED);
+    }
+
+    @Test
     void whatWaitsIsShownWhateverTheModelSays() {
         Project alpha = working("alpha", null);
         attention.raise(AttentionItem.SESSION_QUESTION, "brief-it:" + UUID.randomUUID(), AttentionItem.NORMAL, alpha.id(),

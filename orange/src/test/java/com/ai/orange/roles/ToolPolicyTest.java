@@ -56,6 +56,17 @@ class ToolPolicyTest {
     }
 
     @Test
+    void decideHasNoBuiltInToolsAndOnlyDecideItem() {
+        ToolPolicy p = ToolPolicy.forKind(RunKind.DECIDE);
+        assertThat(p.tools()).isEmpty();
+        assertThat(p.allowedTools()).containsExactly("mcp__orange__decide_item");
+        assertThat(p.permissionMode()).isEqualTo("dontAsk");
+        assertThat(p.mcp()).isTrue();
+        assertThat(p.projectSettings()).as("it runs in an empty directory; no settings of anyone's tree").isFalse();
+        assertThat(ToolPolicy.forRun(RunKind.DECIDE, false)).isEqualTo(p);
+    }
+
+    @Test
     void inAContainerImplementAndFixRunsBypassPermissions() {
         for (RunKind kind : new RunKind[]{RunKind.IMPLEMENT, RunKind.CI_FIX}) {
             ToolPolicy host = ToolPolicy.forKind(kind);

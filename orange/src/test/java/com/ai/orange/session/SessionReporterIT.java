@@ -146,6 +146,12 @@ class SessionReporterIT {
         hook(fixture, repo);
     }
 
+    /** The user tracks the test's repo: only a tracked project's sessions file items. */
+    void track() {
+        Project p = projectService.create(repo.getFileName().toString(), null);
+        projectService.addRepo(p.id(), "test-node", repo.toString());
+    }
+
     Session session() {
         return sessions.find("claude-code", sessionId).orElseThrow();
     }
@@ -175,9 +181,10 @@ class SessionReporterIT {
         assertThat(projects.repos(project.id())).singleElement()
                 .satisfies(r -> assertThat(r.repoRoot()).isEqualTo(repo.toString()));
 
-        AttentionItem proposed = attention.findByKey("project:" + project.id() + ":proposed").orElseThrow();
-        assertThat(proposed.kind()).isEqualTo(AttentionItem.PROJECT_PROPOSED);
-        assertThat(proposed.urgency()).isEqualTo(AttentionItem.NORMAL);
+        // No GitHub remote: proposed silently, no item.
+        assertThat(attention.findByKey("project:" + project.id() + ":proposed")).isEmpty();
+        AttentionItem proposed = attentionService.raise(AttentionItem.PROJECT_PROPOSED,
+                "project:" + project.id() + ":proposed", AttentionItem.NORMAL, project.id(), null, "Proposed", "");
 
         // The same repo again proposes nothing new, and "confirm" activates the project.
         hook("user-prompt-submit");
@@ -202,6 +209,7 @@ class SessionReporterIT {
 
     @Test
     void aQuestionIsFiledThenUrgentThenResolvedByTheUsersPrompt() throws Exception {
+        track();
         hook("session-start");
         hook("user-prompt-submit");
         assertThat(session().intent()).isEqualTo("Add retry with backoff to the gateway client");
@@ -266,31 +274,19 @@ class SessionReporterIT {
     }
 
     @Test
-    void aFinishedSessionIsFiledOnceAfterItSatIdle() throws Exception {
+    void aFinishedSessionIsNeverFiledAsIdle() throws Exception {
         hook("user-prompt-submit");
         hook("stop-finished");
         assertThat(session().waitingReason()).isEqualTo(Session.WAIT_FINISHED);
         hook("notification-idle");
-        sessionService.sweep();
-        assertThat(items()).isEmpty();
-
         waitedFor(16);
         sessionService.sweep();
-        sessionService.sweep();
-        assertThat(items()).singleElement().satisfies(i -> {
-            assertThat(i.kind()).isEqualTo(AttentionItem.SESSION_IDLE);
-            assertThat(i.urgency()).isEqualTo(AttentionItem.NORMAL);
-            assertThat(i.title()).contains("finished and is idle");
-        });
-
-        // Once the user has dealt with it, the same wait is not filed again.
-        attentionService.resolve(items().getFirst().id(), "seen", "user");
-        sessionService.sweep();
-        assertThat(items()).hasSize(1);
+        assertThat(items()).isEmpty();
     }
 
     @Test
     void aPermissionPromptWaitsUntilAToolRunsAgain() throws Exception {
+        track();
         hook("user-prompt-submit");
         long before = sessions.countEvents(session().id());
         hook("post-tool-use");
@@ -323,6 +319,7 @@ class SessionReporterIT {
 
     @Test
     void theEndOfASessionResolvesItsItems() throws Exception {
+        track();
         hook("user-prompt-submit");
         hook("stop-question");
         hook("session-end");

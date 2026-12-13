@@ -13,6 +13,7 @@ import static com.ai.orange.db.jooq.Tables.TASK_EVENTS;
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionProperties;
 import com.ai.orange.brief.BriefSnapshot.Closed;
+import com.ai.orange.brief.BriefSnapshot.Decided;
 import com.ai.orange.brief.BriefSnapshot.Item;
 import com.ai.orange.brief.BriefSnapshot.Milestone;
 import com.ai.orange.brief.BriefSnapshot.ProjectFacts;
@@ -148,7 +149,28 @@ public class BriefSnapshots {
         return new BriefSnapshot(at.toString(), since.toString(), zone.getId(), projects, others,
                 dsl.fetchCount(PROJECTS, PROJECTS.STATUS.eq(Project.PROPOSED)),
                 dsl.fetchCount(PROJECTS, PROJECTS.STATUS.eq(Project.PAUSED)),
-                promptsTotal, capped(elsewhere, BriefSnapshot.MAX_ELSEWHERE), elsewhere.size(), orphanTasks(since));
+                promptsTotal, capped(elsewhere, BriefSnapshot.MAX_ELSEWHERE), elsewhere.size(), orphanTasks(since),
+                decided(since));
+    }
+
+    /**
+     * What orange decided itself since {@code since}, oldest first and at most
+     * {@link BriefSnapshot#MAX_DECIDED}. A brief's own supersession of an earlier {@code brief_urgent}
+     * item is left out: the brief that did it already says whether the thing stands.
+     */
+    private List<Decided> decided(OffsetDateTime since) {
+        return dsl.select(ATTENTION_ITEMS.KIND, ATTENTION_ITEMS.TITLE, ATTENTION_ITEMS.RESOLUTION,
+                        ATTENTION_ITEMS.RATIONALE, ATTENTION_ITEMS.RESOLVED_AT)
+                .from(ATTENTION_ITEMS)
+                .where(ATTENTION_ITEMS.STATUS.eq(AttentionItem.RESOLVED)
+                        .and(ATTENTION_ITEMS.RESOLVED_BY.eq("orange"))
+                        .and(ATTENTION_ITEMS.RESOLVED_AT.ge(since))
+                        .and(ATTENTION_ITEMS.KIND.ne(AttentionItem.BRIEF_URGENT)))
+                .orderBy(ATTENTION_ITEMS.RESOLVED_AT.asc(), ATTENTION_ITEMS.ID.asc())
+                .limit(BriefSnapshot.MAX_DECIDED)
+                .fetch(r -> new Decided(r.value1(), one(r.value2(), BriefSnapshot.TITLE),
+                        one(r.value3(), BriefSnapshot.TEXT), one(r.value4(), BriefSnapshot.TEXT),
+                        text(r.value5())));
     }
 
     /** Active projects, the one heard from last first; those with no session at all come last, by name. */

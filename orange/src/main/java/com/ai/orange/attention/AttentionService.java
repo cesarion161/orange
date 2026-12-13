@@ -2,7 +2,10 @@ package com.ai.orange.attention;
 
 import com.ai.orange.chat.ChatInbox;
 import com.ai.orange.project.Project;
+import com.ai.orange.project.ProjectEvents;
 import com.ai.orange.project.ProjectRepository;
+import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
@@ -32,9 +35,12 @@ public class AttentionService {
      * Its hooks run in the caller's transaction and never fail the item's write.
      */
     private final ObjectProvider<ChatInbox> inbox;
+    private final ProjectEvents projectEvents;
 
     public AttentionService(AttentionRepository items, ProjectRepository projects,
-                            ObjectProvider<AttentionResolver> resolvers, ObjectProvider<ChatInbox> inbox) {
+                            ObjectProvider<AttentionResolver> resolvers, ObjectProvider<ChatInbox> inbox,
+                            ProjectEvents projectEvents) {
+        this.projectEvents = projectEvents;
         this.items = items;
         this.projects = projects;
         this.resolvers = resolvers;
@@ -90,13 +96,22 @@ public class AttentionService {
      */
     @Transactional
     public Optional<AttentionItem> resolve(UUID id, String answer, String by) {
+        return resolve(id, answer, by, null);
+    }
+
+    /**
+     * As above, with why the answer was given ({@code rationale}): orange deciding an item itself keeps
+     * its reasons on the item, for the user to audit (inbox spec §7).
+     */
+    @Transactional
+    public Optional<AttentionItem> resolve(UUID id, String answer, String by, String rationale) {
         Optional<AttentionItem> found = items.findById(id);
         if (found.isEmpty()) return Optional.empty();
         if (AttentionItem.RESOLVED.equals(found.get().status())) return found;
         // Marked resolved first, with who answered and what: what the answer does (a reopen, a project's
         // fate) then sees the item as answered by them and cannot resolve it a second time under another
         // name. A refused answer throws, which rolls the mark back with everything else.
-        if (!items.resolve(id, by, answer)) return items.findById(id);
+        if (!items.resolve(id, by, answer, rationale)) return items.findById(id);
         AttentionItem item = items.findById(id).orElseThrow();
         if (AttentionItem.PROJECT_PROPOSED.equals(item.kind()) && item.projectId() != null) {
             String a = answer == null ? "" : answer.strip().toLowerCase(Locale.ROOT);
@@ -106,7 +121,10 @@ public class AttentionService {
                 default -> throw new IllegalArgumentException("answer a proposed project with confirm or ignore");
             };
             projects.findById(item.projectId()).filter(p -> Project.PROPOSED.equals(p.status()))
-                    .ifPresent(p -> projects.update(p.id(), p.name(), status, p.summary()));
+                    .ifPresent(p -> {
+                        projects.update(p.id(), p.name(), status, p.summary());
+                        if (Project.ACTIVE.equals(status)) projectEvents.activated(p.id());
+                    });
         }
         resolvers.orderedStream().filter(r -> r.kinds().contains(item.kind())).findFirst()
                 .ifPresent(r -> r.onResolve(item, answer));
@@ -139,6 +157,23 @@ public class AttentionService {
         List<AttentionItem> raised = items.escalateForSession(sessionId, kinds, urgency);
         raised.forEach(item -> inbox.ifAvailable(i -> i.raised(item)));
         return raised.size();
+    }
+
+    /**
+     * Resolves the open items of sessions nobody has heard from for {@code staleAfter}: an item about
+     * a session does not outlive it. Resolved by orange; the number resolved.
+     */
+    @Transactional
+    public int expireStaleSessionItems(Duration staleAfter) {
+        int n = 0;
+        for (AttentionItem item : items.openSessionItemsOfStaleSessions(staleAfter)) {
+            String since = items.sessionLastEventAt(item.sessionId()).map(OffsetDateTime::toString).orElse("a long time");
+            if (items.resolve(item.id(), "orange", "stale: no word from the session since " + since)) {
+                items.findById(item.id()).ifPresent(this::closed);
+                n++;
+            }
+        }
+        return n;
     }
 
     private int closed(List<AttentionItem> resolved) {

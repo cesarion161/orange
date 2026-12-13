@@ -8,7 +8,7 @@ import java.util.UUID;
 public record AttentionItem(UUID id, UUID projectId, UUID sessionId, UUID taskId, String kind, String dedupeKey,
                             String urgency, String title, String body, String proposedAnswer, String status,
                             OffsetDateTime pushedAt, String resolvedBy, String resolution, OffsetDateTime resolvedAt,
-                            OffsetDateTime createdAt) {
+                            OffsetDateTime createdAt, String rationale) {
 
     public static final String CRITICAL = "critical";
     public static final String URGENT = "urgent";

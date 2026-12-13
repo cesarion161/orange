@@ -1,6 +1,6 @@
 ---
 name: orange
-description: Talk to orange, the coordinator that runs coding agents on the user's projects. Use it when the user asks for the status ("what's the status", "what's running", "what's new"), where to focus ("where should I focus", "what needs me"), whether a milestone is on track ("are we on track"), to hand over work ("build X in Y", "add X to Y", "fix X in Y"), to start a project ("start a project X", "new project with a repo"), to follow, cancel, pause or resume work, or to answer orange's questions (an approval, a stuck task, a proposed project). Not for editing code in this session itself.
+description: Talk to orange, the coordinator that runs coding agents on the user's projects. Use it when the user asks for the status ("what's the status", "what's running", "what's new"), where to focus ("where should I focus", "what needs me"), whether a milestone is on track ("are we on track"), to hand over work ("build X in Y", "add X to Y", "fix X in Y"), to start a project ("start a project X", "new project with a repo"), to track a repo ("track this repo", "track owner/name"), to follow, cancel, pause or resume work, or to answer orange's questions (an approval, a stuck task, a proposed project). Not for editing code in this session itself.
 ---
 
 # orange
@@ -21,6 +21,8 @@ The flow is **status → hand over work → follow → answer**. Call the tools;
 2. **Work:** `orange_plan` with `project` and `request`. Write the request completely, in the user's words plus anything said earlier in this tab that matters: the planner sees nothing else. Add `milestone` (its text or id) when the work serves one.
 3. `orange_plan` returns at once with a plan id. orange then plans in the background and either dispatches the tasks on its own or asks first with one attention item (a large or risky plan, or a project without evidence commands yet). orange decides which; tell the user so, and that `orange_status` shows where the plan is.
 
+**Tracking a repo:** orange never makes a repo the user works in a project by itself; a session in a repo orange has not seen leaves only a quiet `proposed` project (listed by `orange_projects`). "Track this repo", "track owner/name": `orange_track` with `repo` set to `owner/name`, the repo's GitHub URL, or the path of a checkout orange knows. It activates the repo's project (creating one named after the repo when there is none), and orange then looks for the project's tests and tries them; tracking an active project changes nothing. From any session inside a checkout the user can also type `/orange:track`. To stop tracking, archive the project (`orange_project_update` with `status: archived`).
+
 Milestones: `orange_add` with `kind: milestone`, the text and an optional `due` date; then plan work with that `milestone`, so `orange_status` and the brief can say whether it is on track.
 
 ## Follow
@@ -30,11 +32,11 @@ Milestones: `orange_add` with `kind: milestone`, the text and an optional `due` 
 
 ## Answer
 
-- `orange_attention` lists what waits for the user, most urgent first. Read an item to the user before answering it.
+- `orange_attention` lists what waits for the user, most urgent first. What orange decided itself is in the brief and in the item's closing line. Read an item to the user before answering it.
 - `orange_resolve` with the item's id and the user's answer:
-  - a plan that asks first: `approve` dispatches it (and puts the evidence commands it proposed in force), `drop` drops it, any other text is a note orange plans again with;
+  - a plan that asks first (orange decides most plans itself and asks only when it is unsure or the plan carries tests no one has tried): `approve` dispatches it (and puts the evidence commands it proposed in force), `drop` drops it, any other text is a note orange plans again with;
   - a stuck task: the answer reopens the task with the answer as its note. Its branch is on GitHub as `orange/task/<short id>` when the user wants to look at it first;
-  - a proposed project: `confirm` or `ignore`.
+  - an old proposed-project item (orange files none any more; it never tracks a repo by itself): `confirm` or `ignore`. To track a proposed project, use `orange_track`.
 - Never answer for the user. When the answer is not clear from what the user said, ask them.
 
 ## Control

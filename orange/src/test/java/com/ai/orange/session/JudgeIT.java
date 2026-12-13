@@ -89,6 +89,8 @@ class JudgeIT {
         pause.resume();
         sessionId = "judge-" + UUID.randomUUID();
         repoRoot = "/tmp/judge-" + UUID.randomUUID().toString().substring(0, 8);
+        // The user tracks the repo: a proposed project is muted, and only a tracked one is judged.
+        projects.addRepo(projects.create(repoRoot.substring("/tmp/".length()), null).id(), "local", repoRoot);
     }
 
     /** Posts an event the way a reporter does and applies it; returns its event id. */

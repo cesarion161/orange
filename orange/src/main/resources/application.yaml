@@ -84,6 +84,8 @@ orange:
       - { role: reviewer,    tier: medium, effort: low }
       # judge runs: one per session stop, so small and quick (project-space §7)
       - { role: judge,       tier: small,  effort: low }
+      # decide runs: orange deciding a plan that asks first or a stuck task, judge-sized (inbox spec §6)
+      - { role: decide,      tier: small,  effort: low }
       # brief runs: twice a day and on demand; the ranking is the product (project-space §3)
       - { role: brief,       tier: medium, effort: low }
       # chat replies: orange talking to the user in a steering chat (steering chats spec §6.3)
@@ -109,8 +111,8 @@ orange:
     worker-id: ${ORANGE_WORKER_ID:}
     max-concurrent: 6
     # Concurrent runs per kind. brief stays 0: brief runs start directly, like plans, and take no slot.
-    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0 }
-    timeouts: { plan: 30m, implement: 60m, ci_fix: 40m, verify: 30m, diff_review: 20m, integrate: 10m, judge: 5m, brief: 5m, chat: 5m }
+    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0, decide: 1 }
+    timeouts: { plan: 30m, implement: 60m, ci_fix: 40m, verify: 30m, diff_review: 20m, integrate: 10m, judge: 5m, brief: 5m, chat: 5m, decide: 3m }
     # A run's lease is renewed every heartbeat; one not renewed within lease-ttl is reaped.
     lease-ttl: 5m
     heartbeat: 60s
@@ -136,10 +138,6 @@ orange:
     sweep: 30s
     # A session asking something, or showing a prompt, this long without the user becomes urgent.
     waiting-escalate-after: 15m
-    # A session that stopped with nothing to ask is filed after this long ...
-    idle-after: 15m
-    # ... as normal (it waits for the brief) or urgent (it is pushed).
-    idle-stop-urgency: normal
     # A waiting session not heard from for this long is left alone (it probably died without saying so).
     stale-after: 12h
   judge:
@@ -154,6 +152,13 @@ orange:
     pickup-grace: 2m
     # A judge run that has not started within this long is given up; the stop follows the rules.
     start-grace: 60s
+  inbox:
+    # orange decides its own inbox (inbox spec §6, §12): a plan whose planner asks first and a stuck
+    # task get a short decide run before anything is filed for the user.
+    # How many times over its life orange may reopen a stuck task itself.
+    unstick-max: 1
+    # A decide run that has not ended within this long is given up; the item is filed for the user.
+    decide-grace: 5m
   brief:
     # The focus brief (project-space spec, Phase D): at each brief time (the brief-times convention)
     # orange reads where the active projects stand and a short run adds what to focus on.
@@ -215,6 +220,9 @@ orange:
     auto-answer: routine
     always-ask: []
     auto-answer-confidence: 0.8
+    # How sure orange's decide run must be to act on a plan that asks first or a stuck task itself;
+    # below it, the item is filed with orange's answer proposed (inbox spec §6).
+    auto-decide-confidence: 0.8
     brief-times: ["09:00", "14:00"]
     # Only critical items are pushed between these two times.
     quiet-hours: ["22:00", "08:00"]
@@ -233,6 +241,10 @@ orange:
     commands: []
     # How much of each command's output (its end) an evidence row keeps.
     output-tail-chars: 4000
+    # In container mode a project with no evidence in force gets the commands orange detects in its repo
+    # tried on the head of its base, and put in force when they pass (inbox spec §5.2). The attention
+    # sweep looks at each such project's base this often, to try a head that moved.
+    trial-recheck: 10m
   integration:
     # Merge mode: rebase, re-verify if that changed the head, fast-forward the base. Push the base
     # when the base repo has an origin remote, unless this is false.

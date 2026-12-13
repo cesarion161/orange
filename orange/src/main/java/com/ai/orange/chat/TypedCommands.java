@@ -12,9 +12,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Whether the user typed a call themselves (the user's decision on PR #45): three calls on the critical
- * list, {@code orange_set base-branch}, {@code orange_set done} and {@code orange_project_update add_repo},
- * run from a chat without a Confirm tap when one of the user's own messages that the chat run answers is
+ * Whether the user typed a call themselves (the user's decision on PR #45): four calls on the critical
+ * list, {@code orange_set base-branch}, {@code orange_set done}, {@code orange_project_update add_repo} and
+ * {@code orange_track} (the user's decision of 2026-12-13), run from a chat without a Confirm tap when one of the user's own messages that the chat run answers is
  * that very command; otherwise they wait for Confirm like the rest of the list.
  *
  * <p>Only the user's stored messages of the run's turn are read, never anything the model says or read.
@@ -30,9 +30,12 @@ import java.util.regex.Pattern;
  *   use VALUE as [the] base branch [of|for|in [project] P] [for session S]
  *   set|change|make  [the] done [convention] [of|for|in [project] P] [for session S] to LIST|[]|nothing|none
  *   add|attach|link|connect|move [the] [repo|repository|checkout] REPO [on node N] [to|into|in [the] [project] P | this project]
+ *   track [the] [repo|repository|checkout] REPO
  * </pre>
  * Words are case-insensitive, {@code base-branch} and {@code base_branch} are the same key, a value may be
- * wrapped in backticks or quotes, and a GitHub URL ({@code https://github.com/o/n[.git]}) is its {@code o/n}.
+ * wrapped in backticks or quotes, a bare {@code owner/name} without the noun is a repo only when orange knows it
+ * (the caller passes those keys, lowercased; {@code track} names no project, so its owner/name needs no such
+ * check: the verb says it is a repo), and a GitHub URL ({@code https://github.com/o/n[.git]}) is its {@code o/n}.
  */
 public final class TypedCommands {
 
@@ -65,6 +68,8 @@ public final class TypedCommands {
                     + "(?:\\s+on\\s+node\\s+" + WORD + ")?"
                     + "(?:\\s+(?:to|into|in)\\s+(?:(this)\\s+project|(?:the\\s+)?(?:project\\s+)?" + WORD + "))?",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern TRACK = Pattern.compile(
+            "track\\s+(?:the\\s+)?(?:(?:repo|repository|checkout)\\s+)?" + WORD, Pattern.CASE_INSENSITIVE);
     /** The command says it is a repo: {@code add the repo …}, {@code attach checkout …}. */
     private static final Pattern NAMES_REPO = Pattern.compile(
             "(?:add|attach|link|connect|move)\\s+(?:the\\s+)?(?:repo|repository|checkout)\\s", Pattern.CASE_INSENSITIVE);
@@ -72,6 +77,7 @@ public final class TypedCommands {
     private static final Pattern REPO_SHAPE = Pattern.compile(
             "[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+|https?://(?:www\\.)?github\\.com/\\S+|/\\S+",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern OWNER_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+");
     private static final Pattern PLEASE = Pattern.compile("^(?:please[,\\s]+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern GITHUB_URL =
             Pattern.compile("^https?://(?:www\\.)?github\\.com/([^/\\s]+/[^/\\s]+?)(?:\\.git)?/?$", Pattern.CASE_INSENSITIVE);
@@ -79,21 +85,22 @@ public final class TypedCommands {
     /** The arguments a typed add_repo may carry: anything else (a rename, a status) waits for Confirm. */
     private static final Set<String> ADD_REPO_ARGS = Set.of("project", "add_repo", "node");
     private static final Set<String> SET_ARGS = Set.of("project", "key", "value", "session");
+    private static final Set<String> TRACK_ARGS = Set.of("repo");
 
     private TypedCommands() {}
 
     /** Whether one of the turn's messages is exactly this call; false for any other tool or key. */
-    public static boolean typed(String tool, JsonNode args, Turn turn) {
+    public static boolean typed(String tool, JsonNode args, Turn turn, Set<String> knownRepoKeys) {
         if (tool == null || args == null || !args.isObject() || turn == null) return false;
         for (String message : turn.userMessages()) {
-            Optional<Command> command = parse(message);
+            Optional<Command> command = parse(message, knownRepoKeys);
             if (command.isPresent() && matches(command.get(), tool, args, turn)) return true;
         }
         return false;
     }
 
     /** The one command a whole message is, if it is one. */
-    static Optional<Command> parse(String message) {
+    static Optional<Command> parse(String message, Set<String> knownRepoKeys) {
         if (message == null) return Optional.empty();
         String s = PLEASE.matcher(message.strip()).replaceFirst("");
         if (s.endsWith(".") || s.endsWith("!")) s = s.substring(0, s.length() - 1).stripTrailing();
@@ -114,18 +121,34 @@ public final class TypedCommands {
         }
         if ((m = ADD_REPO.matcher(s)).matches()) {
             // "add tests", "move docs to x": without the noun, only a value shaped as a repo is a repo.
-            if (!NAMES_REPO.matcher(s).lookingAt() && !REPO_SHAPE.matcher(unwrap(m.group(1))).matches()) {
-                return Optional.empty();
+            String word = unwrap(m.group(1));
+            if (!NAMES_REPO.matcher(s).lookingAt()) {
+                if (!REPO_SHAPE.matcher(word).matches()) return Optional.empty();
+                // A bare owner/name is only a repo when orange knows it ("add docs/api" may be a path or a phrase).
+                if (OWNER_NAME.matcher(word).matches()
+                        && (knownRepoKeys == null || !knownRepoKeys.contains(word.toLowerCase(Locale.ROOT)))) {
+                    return Optional.empty();
+                }
             }
             String project = m.group(3) != null ? null : unwrap(m.group(4));
             return Optional.of(new Command("orange_project_update", null, repo(unwrap(m.group(1))), project, null,
                     unwrap(m.group(2))));
         }
+        if ((m = TRACK.matcher(s)).matches()) {
+            String word = unwrap(m.group(1));
+            if (!REPO_SHAPE.matcher(word).matches()) return Optional.empty();
+            // A GitHub URL counts only when it is the repo itself, not a page in it (…/tree/main, …/pull/3).
+            if (word.contains("://") && !GITHUB_URL.matcher(word).matches()) return Optional.empty();
+            return Optional.of(new Command("orange_track", null, repo(word), null, null, null));
+        }
         return Optional.empty();
     }
 
     private static boolean matches(Command c, String tool, JsonNode args, Turn turn) {
-        if (!c.tool().equals(tool) || !projectOk(c.project(), args, turn)) return false;
+        if (!c.tool().equals(tool)) return false;
+        // A track names a repo, never a project: the repo decides the project.
+        if ("orange_track".equals(tool)) return track(c, args);
+        if (!projectOk(c.project(), args, turn)) return false;
         return switch (tool) {
             case "orange_set" -> set(c, args);
             case "orange_project_update" -> addRepo(c, args);
@@ -162,6 +185,14 @@ public final class TypedCommands {
         String node = text(args, "node");
         String typedNode = c.node() == null ? "local" : c.node();
         return (node.isEmpty() ? "local" : node).equals(typedNode);
+    }
+
+    private static boolean track(Command c, JsonNode args) {
+        if (!onlyArgs(args, TRACK_ARGS)) return false;
+        String called = repo(text(args, "repo"));
+        if (called.isEmpty()) return false;
+        String typed = (String) c.value();
+        return called.startsWith("/") ? called.equals(typed) : called.equalsIgnoreCase(typed);
     }
 
     /**

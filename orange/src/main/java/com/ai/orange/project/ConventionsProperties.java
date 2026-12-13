@@ -26,7 +26,8 @@ public record ConventionsProperties(@DefaultValue({"evidence", "integrated"}) Li
                                     @DefaultValue({"09:00", "14:00"}) List<String> briefTimes,
                                     @DefaultValue({"22:00", "08:00"}) List<String> quietHours,
                                     @DefaultValue("risky") String review,
-                                    @DefaultValue("auto") String planApproval) {
+                                    @DefaultValue("auto") String planApproval,
+                                    @DefaultValue("0.8") double autoDecideConfidence) {
 
     public ConventionsProperties {
         done = done == null ? List.of() : List.copyOf(done);
@@ -64,6 +65,7 @@ public record ConventionsProperties(@DefaultValue({"evidence", "integrated"}) Li
         n.set("quiet-hours", Json.mapper().valueToTree(quietHours));
         if (review != null) n.put("review", review);
         if (planApproval != null) n.put("plan-approval", planApproval);
+        n.put("auto-decide-confidence", autoDecideConfidence);
         return n;
     }
 

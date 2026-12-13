@@ -2,6 +2,7 @@ package com.ai.orange.run;
 
 import com.ai.orange.json.Json;
 import com.ai.orange.harness.HarnessProperties;
+import com.ai.orange.inbox.DecidePrompt;
 import com.ai.orange.session.JudgePrompt;
 import com.ai.orange.session.Session;
 import com.ai.orange.session.SessionRepository;
@@ -39,10 +40,12 @@ public class RunPreparer {
     private final SessionRepository sessions;
     private final SessionChecks sessionChecks;
     private final HarnessProperties harness;
+    private final DecidePrompt decidePrompt;
 
     public RunPreparer(TaskRepository tasks, RunRepository runs, RunEventRepository runEvents,
                        WorktreeService worktrees, @Lazy JudgePrompt judgePrompt, SessionRepository sessions,
-                       HarnessProperties harness, @Lazy SessionChecks sessionChecks) {
+                       HarnessProperties harness, @Lazy SessionChecks sessionChecks, @Lazy DecidePrompt decidePrompt) {
+        this.decidePrompt = decidePrompt;
         this.sessionChecks = sessionChecks;
         this.sessions = sessions;
         this.harness = harness;
@@ -58,6 +61,7 @@ public class RunPreparer {
             case IMPLEMENT, CI_FIX -> prepareCoding(run);
             case DIFF_REVIEW -> prepareReview(run);
             case JUDGE -> judgePrompt.prepare(run);
+            case DECIDE -> decidePrompt.prepare(run);
             default -> throw new IllegalArgumentException("no preparation for " + run.kind().dbValue() + " runs");
         };
     }

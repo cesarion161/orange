@@ -39,7 +39,8 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Reads what is in flight (remote-first spec §7.5): for each active project its plans in flight, its
+ * Reads what is in flight (remote-first spec §7.5): for each active project its plans in flight (planned,
+ * decided by orange with why, or asking), its
  * unfinished tasks, what was integrated today, its milestones ({@link MilestoneTracks}) and what of it
  * waits for the user; besides, the pause, the running runs and the tasks of no project.
  */
@@ -49,6 +50,8 @@ public class StatusService {
     /** At most this many task lines per project, and of tasks of no project. */
     public static final int MAX_TASKS = 10;
     private static final int MAX_TEXT = 160;
+    private static final java.time.format.DateTimeFormatter SINCE =
+            java.time.format.DateTimeFormatter.ofPattern("EEE d MMM HH:mm", java.util.Locale.ENGLISH);
 
     /** Unfinished statuses, in the order they are shown: what wants a person first. */
     static final List<TaskStatus> UNFINISHED = List.of(TaskStatus.NEEDS_HUMAN, TaskStatus.RUNNING,
@@ -93,7 +96,7 @@ public class StatusService {
                 .forEach(r -> active.put(r.value1(), r.value2()));
 
         Map<UUID, List<PlanLine>> planLines = new HashMap<>();
-        for (Plan p : plans.findByStatus(List.of(Plan.PLANNING, Plan.ASKING))) {
+        for (Plan p : plans.findByStatus(List.of(Plan.PLANNING, Plan.DECIDING, Plan.ASKING))) {
             planLines.computeIfAbsent(p.projectId(), k -> new ArrayList<>()).add(new PlanLine(p.id().toString(),
                     p.status(), oneLine(p.request()), p.reason() == null ? null : oneLine(p.reason()),
                     text(p.createdAt())));
@@ -162,7 +165,16 @@ public class StatusService {
                 .thenComparing(ProjectStatus::name, String.CASE_INSENSITIVE_ORDER));
 
         return new StatusReport(at.toString(), paused, projects, open[0], urgent[0], runningRuns,
-                lines(unplaced, t -> Optional.empty()), counts(unplaced));
+                lines(unplaced, t -> Optional.empty()), counts(unplaced), decided(now));
+    }
+
+    /** Items orange resolved itself in the last day, and since when that counts. */
+    private StatusReport.Decided decided(ZonedDateTime now) {
+        ZonedDateTime since = now.minusDays(1);
+        int n = dsl.fetchCount(ATTENTION_ITEMS, ATTENTION_ITEMS.STATUS.eq(AttentionItem.RESOLVED)
+                .and(ATTENTION_ITEMS.RESOLVED_BY.eq("orange"))
+                .and(ATTENTION_ITEMS.RESOLVED_AT.ge(since.toOffsetDateTime())));
+        return new StatusReport.Decided(n, SINCE.format(since));
     }
 
     /** What wants the user first, then what is in flight, then the quiet ones. */

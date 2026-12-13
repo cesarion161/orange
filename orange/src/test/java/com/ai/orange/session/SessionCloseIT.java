@@ -89,6 +89,7 @@ class SessionCloseIT {
     @Autowired RunExecutors executors;
     @Autowired SchedulerPause pause;
     @Autowired DSLContext dsl;
+    @Autowired com.ai.orange.project.ProjectService projectService;
     final HttpClient http = HttpClient.newHttpClient();
 
     @TempDir Path tmp;
@@ -119,6 +120,11 @@ class SessionCloseIT {
         git(repo, "config", "user.name", "T");
         git(repo, "checkout", "-q", "-b", "feat");
         branch = "feat";
+        // The user tracks the repo (orange closes work only in a tracked project): its project, with the
+        // GitHub repo and this checkout.
+        com.ai.orange.project.Project project = projectService.create(name, null);
+        projectService.addGithubRepo(project.id(), key);
+        projectService.addRepo(project.id(), "local", repo.toString());
     }
 
     // ─────────────────────────── helpers ───────────────────────────

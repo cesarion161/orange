@@ -18,4 +18,12 @@ public record Project(UUID id, String name, String status, String summary, Offse
     public boolean archived() {
         return ARCHIVED.equals(status);
     }
+
+    /**
+     * Its sessions are recorded but raise nothing, are never judged and their work is never closed: an
+     * archived project, or a proposed one (a repo the user has not tracked; the user's decision of 2026-12-13).
+     */
+    public boolean muted() {
+        return ARCHIVED.equals(status) || PROPOSED.equals(status);
+    }
 }

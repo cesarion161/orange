@@ -2,6 +2,7 @@ package com.ai.orange.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.ai.orange.attention.AttentionItem;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -33,5 +34,25 @@ class ChatInboxTest {
         assertThat(ChatInbox.KINDS).containsExactlyInAnyOrder("plan_approval", "plan_failed", "task_needs_human",
                 "evidence_missing", "project_proposed", "repo_not_on_github", "brief_urgent");
         assertThat(ChatInbox.KINDS).noneMatch(k -> k.startsWith("session_"));
+    }
+
+    @Test
+    void orangesDecisionNamesItsReason() {
+        assertThat(ChatInbox.closing("orange", "approve", "small and covered by tests", null, CHAT))
+                .isEqualTo("orange decided: approve. Why: small and covered by tests");
+        assertThat(ChatInbox.closing("orange", "approve", "small", AttentionItem.PLAN_APPROVAL, CHAT))
+                .isEqualTo("orange decided: approve. Why: small. To undo, cancel its tasks.");
+        assertThat(ChatInbox.closing("orange", "Approved.", "small", AttentionItem.PLAN_APPROVAL, CHAT))
+                .endsWith(". To undo, cancel its tasks.");
+        assertThat(ChatInbox.closing("orange", "approve but split task 3", "big", AttentionItem.PLAN_APPROVAL, CHAT))
+                .as("a revision note dispatches nothing").doesNotContain("To undo");
+        assertThat(ChatInbox.closing("orange", "drop", "stale", AttentionItem.PLAN_APPROVAL, CHAT))
+                .isEqualTo("orange decided: drop. Why: stale");
+        assertThat(ChatInbox.closing("orange", "confirm", "its repo is ours", AttentionItem.PROJECT_PROPOSED, CHAT))
+                .endsWith(". To stop tracking it, archive it.");
+        assertThat(ChatInbox.closing("orange", "retry", "first failure", AttentionItem.TASK_NEEDS_HUMAN, CHAT))
+                .isEqualTo("orange decided: retry. Why: first failure");
+        assertThat(ChatInbox.closing("orange", "stale: its task is gone", null, null, CHAT))
+                .isEqualTo("resolved by orange: stale: its task is gone");
     }
 }

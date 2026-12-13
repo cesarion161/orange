@@ -1,6 +1,5 @@
 package com.ai.orange.project;
 
-import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.repo.Repo;
 import com.ai.orange.repo.RepoKey;
@@ -18,8 +17,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Projects and their repos. A session's repo decides its project (spec decision 9); a repo orange
- * has not seen becomes a {@code proposed} project and a question for the user. A repo on GitHub is
- * its remote (remote-first spec §7.1): every checkout of it, on any machine, is the same project.
+ * has not seen becomes a {@code proposed} project, quietly: nothing is filed, and orange works on it
+ * only once the user tracks it ({@link ProjectCreation#track}). A repo on GitHub is its remote
+ * (remote-first spec §7.1): every checkout of it, on any machine, is the same project.
  */
 @Service
 public class ProjectService {
@@ -31,14 +31,26 @@ public class ProjectService {
     private final SessionRepository sessions;
     private final RepoRepository repos;
     private final RepoProperties repoProps;
+    private final ProjectEvents events;
 
     public ProjectService(ProjectRepository projects, AttentionService attention,
-                          SessionRepository sessions, RepoRepository repos, RepoProperties repoProps) {
+                          SessionRepository sessions, RepoRepository repos, RepoProperties repoProps,
+                          ProjectEvents events) {
+        this.events = events;
         this.sessions = sessions;
         this.repos = repos;
         this.repoProps = repoProps;
         this.projects = projects;
         this.attention = attention;
+    }
+
+    /** Whether {@code ownerSlashName} is a repo orange already has ({@code repos.key}); false for anything else. */
+    public boolean knowsRepo(String ownerSlashName) {
+        try {
+            return repos.findByKey(RepoKey.of(ownerSlashName)).isPresent();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
     }
 
     static String proposedKey(UUID projectId) {
@@ -49,7 +61,7 @@ public class ProjectService {
      * The project of a repo on a node. {@code repoRoot} is the main checkout, also for sessions in one
      * of its worktrees. A checkout orange knows keeps its project. A new checkout of a GitHub repo
      * orange knows joins that repo's project; any other new checkout becomes a {@code proposed}
-     * project. Either way a checkout whose remote is on GitHub is linked to its repo.
+     * project, with no attention item. Either way a checkout whose remote is on GitHub is linked to its repo.
      */
     @Transactional
     public Project resolve(String nodeId, String repoRoot, String remoteUrl, String defaultBranch) {
@@ -75,15 +87,13 @@ public class ProjectService {
             return projects.findById(repo.get().projectId()).orElseThrow();
         }
 
+        // A repo orange has not seen waits as a proposal, silently: orange tracks a repo only when the user
+        // says so (orange_track, /orange:track; the user's decision of 2026-12-13, which replaced inbox spec
+        // D2). A checkout on GitHub is linked to its repo, so tracking it later finds it by owner/name.
         Project project = projects.insert(freeName(nameOf(repoRoot)), Project.PROPOSED, null);
         ProjectRepo checkout = projects.putRepo(project.id(), nodeId, repoRoot, remoteUrl, defaultBranch);
         key.ifPresent(k -> projects.linkRepo(checkout.id(), repos.insertIfAbsent(project.id(), k, defaultBranch).id()));
         log.info("new repo {} on node {}: proposed project {} ({})", repoRoot, nodeId, project.name(), project.id());
-        attention.raise(AttentionItem.PROJECT_PROPOSED, proposedKey(project.id()), AttentionItem.NORMAL, project.id(),
-                null, "New project: " + project.name(),
-                "A session is working in " + repoRoot + ", a repo orange has not seen before.\n"
-                        + "Answer \"confirm\" to track it as project \"" + project.name() + "\", or \"ignore\" to "
-                        + "archive it so its sessions raise nothing. It is watched like any project until then.");
         return project;
     }
 
@@ -161,7 +171,10 @@ public class ProjectService {
     public Project create(String name, String summary) {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("a project needs a name");
         if (projects.nameTaken(name.strip())) throw new IllegalArgumentException("project name is taken: " + name);
-        return projects.insert(name.strip(), Project.ACTIVE, blankToNull(summary));
+        Project p = projects.insert(name.strip(), Project.ACTIVE, blankToNull(summary));
+        // After the caller's transaction, which may still attach its repo (orange_project_create).
+        events.activated(p.id());
+        return p;
     }
 
     /**
@@ -189,6 +202,7 @@ public class ProjectService {
         if (Project.PROPOSED.equals(p.status()) && !Project.PROPOSED.equals(newStatus)) {
             attention.resolveByKey(proposedKey(id), by == null || by.isBlank() ? "user" : by, newStatus);
         }
+        if (Project.ACTIVE.equals(newStatus) && !Project.ACTIVE.equals(p.status())) events.activated(id);
         return projects.findById(id).orElseThrow();
     }
 
@@ -207,7 +221,8 @@ public class ProjectService {
         return name == null ? repoRoot : name.toString();
     }
 
-    private String freeName(String base) {
+    /** {@code base}, or {@code base-2}, {@code base-3}… when a project already has that name. */
+    String freeName(String base) {
         String name = base;
         for (int n = 2; projects.nameTaken(name); n++) name = base + "-" + n;
         return name;

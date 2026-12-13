@@ -174,6 +174,19 @@ public class TaskRepository {
                 .fetchOptional(TASKS.FAILURES);
     }
 
+    /** How many times orange reopened this task by itself. */
+    public int autoUnstick(UUID taskId) {
+        Integer n = dsl.select(TASKS.AUTO_UNSTICK).from(TASKS).where(TASKS.ID.eq(taskId)).fetchOne(TASKS.AUTO_UNSTICK);
+        return n == null ? 0 : n;
+    }
+
+    /** Counts one more automatic reopen; the new count (0 if the task does not exist). */
+    public int incrementAutoUnstick(UUID taskId) {
+        Integer n = dsl.update(TASKS).set(TASKS.AUTO_UNSTICK, TASKS.AUTO_UNSTICK.plus(1))
+                .where(TASKS.ID.eq(taskId)).returningResult(TASKS.AUTO_UNSTICK).fetchOne(TASKS.AUTO_UNSTICK);
+        return n == null ? 0 : n;
+    }
+
     /** Records the branch head that verification and integration work from. */
     public boolean recordHead(UUID id, String branch, String headSha) {
         return dsl.update(TASKS)

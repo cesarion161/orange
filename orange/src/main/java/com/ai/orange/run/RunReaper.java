@@ -22,6 +22,9 @@ import org.springframework.stereotype.Component;
  * rows this database calls expired or orphaned: another coordinator may share the Docker daemon,
  * and the run id is the only name that is surely ours. With them goes the clone the run worked
  * on, which nobody else would delete before the run's directory is.
+ *
+ * <p>An evidence trial's row is left {@code running} here; {@code EvidenceTrials.sweep} finishes it as
+ * {@code unavailable}.
  */
 @Component
 public class RunReaper {
@@ -96,7 +99,7 @@ public class RunReaper {
         Instant runStart = r.startedAt().toInstant();
         // An agent's harness starts with its run. A verify run starts its commands one after another,
         // so its latest command may have started any time while the run held its lease.
-        Instant latest = r.kind() == RunKind.VERIFY
+        Instant latest = r.kind() == RunKind.VERIFY || r.kind() == RunKind.EVIDENCE_TRIAL
                 ? (r.leaseExpiresAt() != null ? r.leaseExpiresAt().toInstant() : Instant.now())
                 : runStart.plus(STARTED_AFTER);
         if (started.get().isBefore(runStart.minus(STARTED_BEFORE)) || started.get().isAfter(latest)) {

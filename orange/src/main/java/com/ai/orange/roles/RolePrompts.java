@@ -21,6 +21,7 @@ public class RolePrompts {
             "ci_fixer", "implementer.md",
             "reviewer", "reviewer.md",
             "judge", "judge.md",
+            "decide", "decide.md",
             "brief", "brief.md",
             "chat", "chat.md",
             "planner", "planner.md");

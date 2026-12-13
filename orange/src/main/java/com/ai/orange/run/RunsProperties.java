@@ -37,13 +37,14 @@ public record RunsProperties(
 
     static final Map<RunKind, Integer> DEFAULT_SLOTS = Map.of(
             RunKind.PLAN, 1, RunKind.IMPLEMENT, 4, RunKind.CI_FIX, 2, RunKind.VERIFY, 2,
-            RunKind.DIFF_REVIEW, 2, RunKind.INTEGRATE, 1, RunKind.JUDGE, 2, RunKind.BRIEF, 0, RunKind.CHAT, 0);
+            RunKind.DIFF_REVIEW, 2, RunKind.INTEGRATE, 1, RunKind.JUDGE, 2, RunKind.BRIEF, 0, RunKind.CHAT, 0,
+            RunKind.DECIDE, 1);
     static final Map<RunKind, Duration> DEFAULT_TIMEOUTS = Map.of(
             RunKind.PLAN, Duration.ofMinutes(30), RunKind.IMPLEMENT, Duration.ofMinutes(60),
             RunKind.CI_FIX, Duration.ofMinutes(40), RunKind.VERIFY, Duration.ofMinutes(30),
             RunKind.DIFF_REVIEW, Duration.ofMinutes(20), RunKind.INTEGRATE, Duration.ofMinutes(10),
             RunKind.JUDGE, Duration.ofMinutes(5), RunKind.BRIEF, Duration.ofMinutes(5),
-            RunKind.CHAT, Duration.ofMinutes(5));
+            RunKind.CHAT, Duration.ofMinutes(5), RunKind.DECIDE, Duration.ofMinutes(3));
 
     public RunsProperties {
         if (workerId == null || workerId.isBlank()) workerId = generatedWorkerId();

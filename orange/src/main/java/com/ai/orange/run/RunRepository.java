@@ -66,6 +66,44 @@ public class RunRepository {
                 .fetchOne());
     }
 
+    /**
+     * Queues a run that belongs to neither a task nor a session (an evidence trial: what it is about is
+     * in its {@code input}).
+     */
+    public Run queueDetached(RunKind kind, String role, int priority, JSONB input) {
+        return toDomain(dsl.insertInto(RUNS)
+                .set(RUNS.KIND, kind.dbValue())
+                .set(RUNS.ROLE, role)
+                .set(RUNS.PRIORITY, priority)
+                .set(RUNS.INPUT, input == null ? JSONB.valueOf("{}") : input)
+                .returning()
+                .fetchOne());
+    }
+
+    /**
+     * The detached runs of {@code kind} whose input names {@code id} under {@code key} (a decide run's
+     * {@code plan_id} or {@code task_id}), newest first.
+     */
+    public List<Run> findDetached(RunKind kind, String key, UUID id) {
+        return dsl.selectFrom(RUNS).where(detached(kind, key, id))
+                .orderBy(RUNS.QUEUED_AT.desc(), RUNS.ID.desc()).fetch().map(RunRepository::toDomain);
+    }
+
+    /** Cancels those of them that have not started; returns how many. */
+    public int cancelQueuedDetached(RunKind kind, String key, UUID id) {
+        return dsl.update(RUNS)
+                .set(RUNS.STATUS, RunStatus.CANCELLED.dbValue())
+                .set(RUNS.ERROR, "cancelled")
+                .set(RUNS.FINISHED_AT, OffsetDateTime.now())
+                .where(detached(kind, key, id).and(RUNS.STATUS.eq(RunStatus.QUEUED.dbValue())))
+                .execute();
+    }
+
+    private static Condition detached(RunKind kind, String key, UUID id) {
+        return RUNS.KIND.eq(kind.dbValue()).and(RUNS.TASK_ID.isNull()).and(RUNS.ATTENDED_SESSION_ID.isNull())
+                .and(DSL.field("{0} ->> {1}", String.class, RUNS.INPUT, DSL.inline(key)).eq(id.toString()));
+    }
+
     /** Cancels a session's runs that have not started; returns how many. */
     public int cancelQueuedForSession(UUID sessionId) {
         return dsl.update(RUNS)
@@ -159,6 +197,17 @@ public class RunRepository {
         return dsl.update(RUNS)
                 .set(RUNS.OUTCOME, outcome)
                 .where(RUNS.ID.eq(id).and(RUNS.STATUS.eq(RunStatus.RUNNING.dbValue())))
+                .execute() > 0;
+    }
+
+    /**
+     * As {@link #recordOutcome}, only when the run has none yet: for tools a run may call exactly once.
+     * False when the run is not running or already has an outcome.
+     */
+    public boolean recordFirstOutcome(UUID id, JSONB outcome) {
+        return dsl.update(RUNS)
+                .set(RUNS.OUTCOME, outcome)
+                .where(RUNS.ID.eq(id).and(RUNS.STATUS.eq(RunStatus.RUNNING.dbValue())).and(RUNS.OUTCOME.isNull()))
                 .execute() > 0;
     }
 

@@ -42,6 +42,12 @@ public class SpaceRepository {
         return dsl.selectFrom(SPACE_ITEMS).where(SPACE_ITEMS.ID.eq(id)).fetchOptional().map(SpaceRepository::toDomain);
     }
 
+    /** When an item last changed (a drop changes its status in place); empty for an unknown id. */
+    public Optional<OffsetDateTime> updatedAt(UUID id) {
+        return dsl.select(SPACE_ITEMS.UPDATED_AT).from(SPACE_ITEMS).where(SPACE_ITEMS.ID.eq(id))
+                .fetchOptional(SPACE_ITEMS.UPDATED_AT);
+    }
+
     /** A project's items in these statuses, oldest first. */
     public List<SpaceItem> find(UUID projectId, Collection<String> statuses) {
         return dsl.selectFrom(SPACE_ITEMS)

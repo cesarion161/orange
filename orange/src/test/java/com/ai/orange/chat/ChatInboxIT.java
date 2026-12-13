@@ -116,6 +116,7 @@ class ChatInboxIT {
     @Autowired TaskService taskService;
     @Autowired TaskRepository tasks;
     @Autowired ProjectService projectService;
+    @Autowired ChatActions actions;
 
     final String tag = "chat-inbox-" + UUID.randomUUID();
     final List<UUID> briefIds = new CopyOnWriteArrayList<>();
@@ -263,9 +264,20 @@ class ChatInboxIT {
         assertThat(reopen.path("reopened_by").asText()).isEqualTo("user:chat:" + chat.id());
     }
 
+    /** Taps Confirm on the chat's one pending action. */
+    private void confirmPending(Chat chat) {
+        var pending = dsl.selectFrom(com.ai.orange.db.jooq.Tables.CHAT_ACTIONS)
+                .where(com.ai.orange.db.jooq.Tables.CHAT_ACTIONS.CHAT_ID.eq(chat.id())).fetch();
+        assertThat(pending).hasSize(1);
+        assertThat(actions.confirm(pending.getFirst().getId()).done()).isTrue();
+    }
+
     @Test
     void aProposedProjectConfirmedFromItsChat() {
         Project project = projectService.resolve("local", "/tmp/" + tag + "-confirm", null, null);
+        // A repo without a GitHub remote is proposed silently; this is the item an older orange filed.
+        attention.raise(AttentionItem.PROJECT_PROPOSED, "project:" + project.id() + ":proposed",
+                AttentionItem.NORMAL, project.id(), null, "Proposed " + tag, "");
         AttentionItem item = items.findByKey("project:" + project.id() + ":proposed").orElseThrow();
         Chat chat = chats.findByAttention(item.id()).orElseThrow();
 
@@ -273,6 +285,9 @@ class ChatInboxIT {
                 + "\",\"answer\":\"confirm\"}]]");
 
         waitFor(() -> !service.replying(chat.id()), Duration.ofSeconds(60));
+        // Activating a project is on the critical list: a Confirm card first, then the user's tap.
+        assertThat(projectService.find(project.id().toString()).orElseThrow().status()).isEqualTo(Project.PROPOSED);
+        confirmPending(chat);
         assertThat(projectService.find(project.id().toString()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
         AttentionItem resolved = items.findById(item.id()).orElseThrow();
         assertThat(resolved.resolvedBy()).isEqualTo("user:chat:" + chat.id());
@@ -283,6 +298,9 @@ class ChatInboxIT {
     @Test
     void aProposedProjectActivatedFromItsChat() {
         Project project = projectService.resolve("local", "/tmp/" + tag + "-update", null, null);
+        // A repo without a GitHub remote is proposed silently; this is the item an older orange filed.
+        attention.raise(AttentionItem.PROJECT_PROPOSED, "project:" + project.id() + ":proposed",
+                AttentionItem.NORMAL, project.id(), null, "Proposed " + tag, "");
         AttentionItem item = items.findByKey("project:" + project.id() + ":proposed").orElseThrow();
         Chat chat = chats.findByAttention(item.id()).orElseThrow();
 
@@ -290,6 +308,9 @@ class ChatInboxIT {
                 + "\",\"status\":\"active\"}]]");
 
         waitFor(() -> !service.replying(chat.id()), Duration.ofSeconds(60));
+        // Activating a project is on the critical list: a Confirm card first, then the user's tap.
+        assertThat(projectService.find(project.id().toString()).orElseThrow().status()).isEqualTo(Project.PROPOSED);
+        confirmPending(chat);
         assertThat(projectService.find(project.id().toString()).orElseThrow().status()).isEqualTo(Project.ACTIVE);
         AttentionItem resolved = items.findById(item.id()).orElseThrow();
         assertThat(resolved.resolvedBy()).isEqualTo("user:chat:" + chat.id());
@@ -307,6 +328,17 @@ class ChatInboxIT {
         assertThat(chats.messages(chat.id())).last()
                 .satisfies(m -> assertThat(m.body()).isEqualTo("resolved by orange: archived"));
         assertThat(row(chat.id()).needsYou()).isFalse();
+    }
+
+    @Test
+    void orangesDecisionPostsWhy() {
+        AttentionItem item = raise(AttentionItem.PLAN_APPROVAL, AttentionItem.URGENT, "Plan " + tag);
+        Chat chat = chats.findByAttention(item.id()).orElseThrow();
+
+        attention.resolve(item.id(), "approve", "orange", "two small tasks with evidence in force");
+
+        assertThat(chats.messages(chat.id())).last().satisfies(m -> assertThat(m.body())
+                .isEqualTo("orange decided: approve. Why: two small tasks with evidence in force. To undo, cancel its tasks."));
     }
 
     @Test
@@ -333,7 +365,7 @@ class ChatInboxIT {
             dsl.deleteFrom(CHATS).where(CHATS.ATTENTION_ID.eq(item.id())).execute();
             // A chat for a project that does not exist: the insert fails inside the item's transaction.
             inbox.opened(new AttentionItem(item.id(), UUID.randomUUID(), null, null, item.kind(), key, item.urgency(),
-                    item.title(), item.body(), null, item.status(), null, null, null, null, item.createdAt()));
+                    item.title(), item.body(), null, item.status(), null, null, null, null, item.createdAt(), null));
             // The transaction is still usable.
             items.ack(item.id());
         });

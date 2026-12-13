@@ -67,6 +67,30 @@ class CriticalActionsTest {
             if (UNREADABLE_APPROVAL.equals(attentionId)) return Optional.of(List.of());
             return Optional.empty();
         }
+
+        final Map<String, CriticalActions.ProjectState> projects = Map.of(
+                "web", new CriticalActions.ProjectState("web", "active"),
+                "old", new CriticalActions.ProjectState("old", "paused"),
+                "seen", new CriticalActions.ProjectState("seen", "proposed"));
+
+        @Override
+        public Optional<CriticalActions.ProjectState> project(String ref) {
+            return Optional.ofNullable(projects.get(ref));
+        }
+
+        @Override
+        public Optional<CriticalActions.ProjectState> proposalProject(UUID attentionId) {
+            return PROJECT_PROPOSAL.equals(attentionId) ? Optional.of(projects.get("seen")) : Optional.empty();
+        }
+
+        @Override
+        public Optional<CriticalActions.ProjectState> trackedProject(String repo) {
+            return switch (repo) {
+                case "me/web" -> Optional.of(projects.get("web"));
+                case "me/old" -> Optional.of(projects.get("old"));
+                default -> Optional.empty();
+            };
+        }
     };
 
     static CriticalActions.Verdict check(String tool, String json) {
@@ -160,7 +184,7 @@ class CriticalActionsTest {
         for (String answer : List.of("ignore", " No ", "archive")) {
             critical("orange_resolve", "{\"id\":\"" + PROJECT_PROPOSAL + "\",\"answer\":\"" + answer + "\"}");
         }
-        notCritical("orange_resolve", "{\"id\":\"" + PROJECT_PROPOSAL + "\",\"answer\":\"confirm\"}");
+        // confirm activates it: critical as well now (activatingAProjectOtherwiseIsCriticalToo).
         notCritical("orange_resolve", "{\"id\":\"" + STUCK_TASK_ITEM + "\",\"answer\":\"ignore\"}");
     }
 
@@ -193,6 +217,41 @@ class CriticalActionsTest {
         assertThat(repo.summary()).contains("\"me/web\"").contains("\"x\"");
         assertThat(check("orange_project_update", "{\"project\":\"x\",\"add_repo\":\"/src/web\",\"node\":\"mac\"}")
                 .summary()).contains("on node \"mac\"");
+    }
+
+    @Test
+    void trackIsCriticalAndTypable() {
+        CriticalActions.Verdict v = check("orange_track", "{\"repo\":\"me/web\"}");
+        assertThat(v.critical()).isTrue();
+        assertThat(v.typable()).isTrue();
+        assertThat(v.summary()).contains("track the repo \"me/web\"");
+    }
+
+    @Test
+    void trackCardSaysWhatChanges() {
+        assertThat(check("orange_track", "{\"repo\":\"me/old\"}").summary())
+                .contains("its project \"old\" (now \"paused\") becomes active");
+        assertThat(check("orange_track", "{\"repo\":\"me/web\"}").summary()).contains("tracked already");
+        assertThat(check("orange_track", "{\"repo\":\"me/new\"}").summary()).contains("creates an active project");
+    }
+
+    @Test
+    void activatingAProjectOtherwiseIsCriticalToo() {
+        CriticalActions.Verdict update = check("orange_project_update", "{\"project\":\"old\",\"status\":\"active\"}");
+        assertThat(update.critical()).isTrue();
+        assertThat(update.typable()).as("typing 'track owner/name' is the typed way").isFalse();
+        assertThat(update.summary()).contains("activate project \"old\" (now \"paused\")");
+        critical("orange_project_update", "{\"project\":\"seen\",\"status\":\"active\",\"name\":\"x\"}");
+        notCritical("orange_project_update", "{\"project\":\"web\",\"status\":\"active\"}");
+        notCritical("orange_project_update", "{\"project\":\"nosuch\",\"status\":\"active\"}");
+
+        for (String answer : List.of("confirm", "Yes", "active")) {
+            CriticalActions.Verdict v = check("orange_resolve",
+                    "{\"id\":\"" + PROJECT_PROPOSAL + "\",\"answer\":\"" + answer + "\"}");
+            assertThat(v.critical()).as(answer).isTrue();
+            assertThat(v.summary()).contains("confirm the proposed project \"seen\"").contains("becomes active");
+        }
+        notCritical("orange_resolve", "{\"id\":\"" + STUCK_TASK_ITEM + "\",\"answer\":\"confirm\"}");
     }
 
     @Test

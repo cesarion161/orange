@@ -44,6 +44,7 @@ public class WorkerTools {
     public static final String JUDGE_IDLE = "judge_idle";
     public static final String PROPOSE_ITEM = "propose_item";
     public static final String SUBMIT_BRIEF = "submit_brief";
+    public static final String DECIDE_ITEM = "decide_item";
     /** What orange tells a session on the user's behalf is an answer, not an essay. */
     static final int MAX_ANSWER = 2_000;
     /** The {@link McpTransportContext} key the token filter's run is stored under. */
@@ -55,7 +56,8 @@ public class WorkerTools {
             RunKind.DIFF_REVIEW, Set.of(SUBMIT_REVIEW),
             RunKind.PLAN, Set.of(REQUEST_HUMAN),
             RunKind.JUDGE, Set.of(JUDGE_CONTINUE, JUDGE_VERIFY, JUDGE_ESCALATE, JUDGE_IDLE, PROPOSE_ITEM),
-            RunKind.BRIEF, Set.of(SUBMIT_BRIEF));
+            RunKind.BRIEF, Set.of(SUBMIT_BRIEF),
+            RunKind.DECIDE, Set.of(DECIDE_ITEM));
 
     private static final String JUDGE_CONTINUE_SCHEMA = """
             {"type":"object","properties":{
@@ -119,6 +121,13 @@ public class WorkerTools {
                   "project":{"type":"string"},"title":{"type":"string"},"why":{"type":"string"}},
                  "required":["project","title","why"]}}},
              "required":["projects","focus"]}""";
+    private static final String DECIDE_ITEM_SCHEMA = """
+            {"type":"object","properties":{
+              "verdict":{"type":"string","enum":["answer","escalate"],"description":"answer: orange answers in the user's place. escalate: the user decides."},
+              "answer":{"type":"string","description":"One short line: for a plan, approve or a revision note; for a stuck task, the note it is reopened with. Required for answer; with escalate, your own answer if you have one."},
+              "confidence":{"type":"number","description":"How sure you are, from 0 to 1, that the user would answer the same."},
+              "rationale":{"type":"string","description":"Why, from the facts in your prompt; kept so the user can audit it."}},
+             "required":["verdict","confidence","rationale"]}""";
 
     private final RunRepository runs;
     private final RunSecrets secrets;
@@ -157,7 +166,9 @@ public class WorkerTools {
                 spec(PROPOSE_ITEM, "Propose a decision or a note for the project's space. It stays a proposal until "
                         + "the user accepts it.", PROPOSE_ITEM_SCHEMA, this::proposeItem),
                 spec(SUBMIT_BRIEF, "Submit the focus brief: one status line per project, what to focus on next, "
-                        + "and anything urgent. Call it exactly once.", SUBMIT_BRIEF_SCHEMA, this::submitBrief));
+                        + "and anything urgent. Call it exactly once.", SUBMIT_BRIEF_SCHEMA, this::submitBrief),
+                spec(DECIDE_ITEM, "Decide the plan or the stuck task in your prompt: answer it in the user's place, "
+                        + "or escalate it to the user. Call it exactly once.", DECIDE_ITEM_SCHEMA, this::decideItem));
     }
 
     /** True when {@code toolName} belongs to the kind of the run behind this request. */
@@ -282,6 +293,37 @@ public class WorkerTools {
             return error(e.getMessage());
         }
         return record(ctx, new RunOutcome.Brief(content.toJson()));
+    }
+
+    /**
+     * A decide run's one decision. A second call is refused: the first stands, so a run cannot talk
+     * itself from an escalation into an answer. Confidence is clamped to 0–1.
+     */
+    private CallToolResult decideItem(McpTransportContext ctx, CallToolRequest req) {
+        String verdict = string(req, "verdict");
+        if (!Set.of(RunOutcome.Decision.ANSWER, RunOutcome.Decision.ESCALATE).contains(verdict)) {
+            return error("verdict must be answer or escalate");
+        }
+        String answer = string(req, "answer");
+        if (RunOutcome.Decision.ANSWER.equals(verdict) && answer.isBlank()) {
+            return error("an answer needs its text in answer");
+        }
+        if (answer.length() > MAX_ANSWER) return error("answer is longer than " + MAX_ANSWER + " characters; answer briefly");
+        Object confidence = req.arguments() == null ? null : req.arguments().get("confidence");
+        if (!(confidence instanceof Number n) || Double.isNaN(n.doubleValue())) {
+            return error("confidence must be a number from 0 to 1");
+        }
+        double clamped = Math.max(0, Math.min(1, n.doubleValue()));
+        String rationale = string(req, "rationale");
+        RunOutcome.Decision decision = new RunOutcome.Decision(verdict, answer.isBlank() ? null : answer, clamped,
+                rationale.isBlank() ? null : rationale);
+        Run run = runOf(ctx);
+        JSONB redacted = JSONB.valueOf(secrets.redact(run.id(), decision.toJsonb().data()));
+        if (!runs.recordFirstOutcome(run.id(), redacted)) {
+            return error("this run has already decided, or is no longer running; nothing was recorded");
+        }
+        log.info("run {} decided: {}", run.id(), verdict);
+        return CallToolResult.builder().addTextContent("recorded").isError(false).build();
     }
 
     private CallToolResult record(McpTransportContext ctx, RunOutcome outcome) {

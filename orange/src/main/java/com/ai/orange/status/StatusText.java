@@ -40,7 +40,13 @@ public final class StatusText {
         if (r.projects().isEmpty()) {
             body.addFirst("No active project yet: say \"start a project <name> on <owner/name>\".");
         }
-        List<String> tail = List.of(waitingLine(r), HINT);
+        List<String> tail = new ArrayList<>(List.of(waitingLine(r), HINT));
+        // What orange decided is news, and it takes the hint's place when the lines run out.
+        String decided = decidedLine(r);
+        if (decided != null) {
+            if (head.size() + body.size() + tail.size() < MAX_CONTEXT_LINES) tail.add(tail.size() - 1, decided);
+            else tail.set(tail.size() - 1, decided);
+        }
 
         int room = MAX_CONTEXT_LINES - head.size() - tail.size();
         if (body.size() > room) {
@@ -55,6 +61,14 @@ public final class StatusText {
         return String.join("\n", lines);
     }
 
+    /** {@code orange decided 3 things since Sat 12 Dec 09:00; orange_attention status=resolved lists them}; null for none. */
+    static String decidedLine(StatusReport r) {
+        int n = r.decided().count();
+        if (n <= 0) return null;
+        return "orange decided " + n + (n == 1 ? " thing" : " things") + " since " + one(r.decided().since())
+                + "; orange_attention status=resolved lists them";
+    }
+
     /** Everything in the report, for {@code orange_status}. */
     public static String text(StatusReport r) {
         StringBuilder out = new StringBuilder();
@@ -66,7 +80,7 @@ public final class StatusText {
             out.append('\n').append(one(p.name())).append(" (").append(p.id()).append(")\n");
             for (PlanLine plan : p.plans()) {
                 out.append("  plan ").append(plan.id()).append(' ')
-                        .append(Plan.ASKING.equals(plan.status()) ? "asks you first" : "is being planned")
+                        .append(planWords(plan.status()))
                         .append(": \"").append(one(plan.request())).append('"');
                 if (plan.reason() != null && !plan.reason().isBlank()) out.append(" (").append(one(plan.reason())).append(')');
                 out.append('\n');
@@ -86,6 +100,12 @@ public final class StatusText {
             taskLines(out, r.unplaced());
         }
         return out.toString().stripTrailing();
+    }
+
+    private static String planWords(String status) {
+        if (Plan.ASKING.equals(status)) return "asks you first";
+        if (Plan.DECIDING.equals(status)) return "is being decided by orange";
+        return "is being planned";
     }
 
     private static void taskLines(StringBuilder out, List<TaskLine> tasks) {
@@ -119,6 +139,13 @@ public final class StatusText {
         if (p.openAttention() > 0) parts.add(p.openAttention() + " needs you");
         else if (n(p.tasksByState(), "needs_human") > 0) parts.add(n(p.tasksByState(), "needs_human") + " stuck");
         if (planning > 0) parts.add(planning + " being planned");
+        List<PlanLine> deciding = p.plans().stream().filter(x -> Plan.DECIDING.equals(x.status())).toList();
+        if (deciding.size() == 1) {
+            String why = deciding.getFirst().reason();
+            parts.add("1 plan orange decides" + (why == null || why.isBlank() ? "" : " (" + cut(why, NAME) + ")"));
+        } else if (deciding.size() > 1) {
+            parts.add(deciding.size() + " plans orange decides");
+        }
         if (p.integratedToday() > 0) parts.add(p.integratedToday() + " integrated today");
         Milestone labelled = p.milestones().stream().filter(m -> OnTrack.BEHIND.equals(m.track())).findFirst()
                 .orElseGet(() -> p.milestones().stream().filter(m -> m.track() != null).findFirst().orElse(null));

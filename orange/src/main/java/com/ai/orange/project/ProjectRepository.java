@@ -68,6 +68,12 @@ public class ProjectRepository {
                 .fetchOptional().map(ProjectRepository::toDomain);
     }
 
+    /** The checkouts at {@code repoRoot}, on every node. */
+    public List<ProjectRepo> findReposByRoot(String repoRoot) {
+        return dsl.selectFrom(PROJECT_REPOS).where(PROJECT_REPOS.REPO_ROOT.eq(repoRoot)).fetch()
+                .map(ProjectRepository::toDomain);
+    }
+
     /** Deletes a checkout while it is still in {@code projectId}; false when it is not (any more). */
     public boolean deleteRepoIn(UUID checkoutId, UUID projectId) {
         return dsl.deleteFrom(PROJECT_REPOS)

@@ -19,3 +19,6 @@ orange:
   notify:
     # Tests call AttentionNotifier.flush() themselves.
     enabled: false
+  inbox:
+    # A stuck task files its item at once unless a test lets orange decide it (InboxDecisionsIT).
+    unstick-max: 0
