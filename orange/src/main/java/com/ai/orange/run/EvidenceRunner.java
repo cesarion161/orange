@@ -85,21 +85,21 @@ public class EvidenceRunner implements RunExecutor {
     private final Set<Started> live = ConcurrentHashMap.newKeySet();
     private volatile boolean stopping;
     /**
-     * The image the verify's commands start from; null = {@code orange.runner.container.image}. A set
-     * image is a project's own: docker failing to start it, while docker answers, is {@code image_unavailable}.
-     * Package-private until a project's image is wired through it.
+     * The image a run's commands start from, asked once per run: a project's own, or null for
+     * {@code orange.runner.container.image}. Docker failing to start a project's own while docker answers is
+     * {@code image_unavailable}.
      */
-    volatile String verifyImage;
+    private final RunImages images;
 
     @Autowired
     public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
                           EvidenceProperties props, HarnessProperties harnessProps, RunsProperties runsProps,
                           RunLifecycle lifecycle, SessionChecks sessionChecks, ContainerRuntime containers,
                           RunWorkspaces workspaces, TaskRepository tasks, TaskEvidence taskEvidence,
-                          EvidenceTrials trials) {
+                          EvidenceTrials trials, RunImages images) {
         this(runs, evidence, worktrees, props, harnessProps, runsProps, lifecycle, System::getenv, sessionChecks,
                 containers, workspaces,
-                id -> tasks.findById(id).map(taskEvidence::commands).orElseGet(props::commands), trials);
+                id -> tasks.findById(id).map(taskEvidence::commands).orElseGet(props::commands), trials, images);
     }
 
     public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
@@ -130,6 +130,17 @@ public class EvidenceRunner implements RunExecutor {
                           RunLifecycle lifecycle, Supplier<Map<String, String>> hostEnv,
                           SessionChecks sessionChecks, ContainerRuntime containers, RunWorkspaces workspaces,
                           Function<UUID, List<EvidenceProperties.Command>> taskCommands, EvidenceTrials trials) {
+        this(runs, evidence, worktrees, props, harnessProps, runsProps, lifecycle, hostEnv, sessionChecks, containers,
+                workspaces, taskCommands, trials, RunImages.DEFAULT);
+    }
+
+    public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
+                          EvidenceProperties props, HarnessProperties harnessProps, RunsProperties runsProps,
+                          RunLifecycle lifecycle, Supplier<Map<String, String>> hostEnv,
+                          SessionChecks sessionChecks, ContainerRuntime containers, RunWorkspaces workspaces,
+                          Function<UUID, List<EvidenceProperties.Command>> taskCommands, EvidenceTrials trials,
+                          RunImages images) {
+        this.images = images == null ? RunImages.DEFAULT : images;
         this.trials = trials;
         this.taskCommands = taskCommands;
         this.sessionChecks = sessionChecks;
@@ -186,9 +197,12 @@ public class EvidenceRunner implements RunExecutor {
         if (stopping) return lifecycle.finish(run, RunResult.failed(run.id(), "coordinator_restart"));
         String head = inputHead(run);
         lifecycle.started(run, Json.mapper().createObjectNode().put("head_sha", head));
+        String image = null;
         try {
-            if (run.kind() == RunKind.EVIDENCE_TRIAL) return trial(run);
-            return run.attendedSessionId() != null ? verifySession(run) : verify(run, head);
+            // The project's toolchain: once per run, and only for commands that run in containers.
+            if (containers != null && containers.enabled()) image = images.imageFor(run);
+            if (run.kind() == RunKind.EVIDENCE_TRIAL) return trial(run, image);
+            return run.attendedSessionId() != null ? verifySession(run, image) : verify(run, head, image);
         } catch (LeaseLost e) {
             log.warn("verify run {} lost its lease; stopping", run.id());
             return lifecycle.fromRow(run.id());
@@ -202,8 +216,13 @@ public class EvidenceRunner implements RunExecutor {
             return lifecycle.finish(run, RunResult.failed(run.id(), "container_unavailable"));
         } catch (ImageUnavailable e) {
             // The project's image, not docker: nothing is recorded, nothing counts, nothing pauses.
-            log.error("verify run {}: docker could not start the project's image {}: {}", run.id(), verifyImage,
+            log.error("verify run {}: docker could not start the project's image {}: {}", run.id(), image,
                     e.getMessage());
+            try {
+                images.unavailable(run, image);
+            } catch (RuntimeException ex) {
+                log.warn("verify run {}: could not ask for {} to be built again: {}", run.id(), image, ex.toString());
+            }
             return lifecycle.finish(run, RunResult.failed(run.id(), "image_unavailable"));
         } catch (RepoUnavailableException e) {
             log.error("verify run {}: {}", run.id(), e.getMessage());
@@ -219,14 +238,14 @@ public class EvidenceRunner implements RunExecutor {
     }
 
     /** A session's work is checked from GitHub, at the head its stop reported (see {@link SessionChecks}). */
-    private RunResult verifySession(Run run) {
+    private RunResult verifySession(Run run, String image) {
         if (sessionChecks == null) throw new IllegalStateException("this runner does not check sessions");
         long deadline = System.nanoTime() + runsProps.timeout(RunKind.VERIFY).toNanos();
         boolean contained = containers != null && containers.enabled();
         // The commands run the session's code: in container mode each gets a container of its own.
         RunOutcome.SessionCheck outcome = sessionChecks.check(run, (dir, n, command, budget) -> {
             CommandResult r = runCommand(run, dir, command, budget,
-                    contained ? DockerCommand.runName(run.id()) + "-c" + n : null);
+                    contained ? DockerCommand.runName(run.id()) + "-c" + n : null, image);
             return new SessionChecks.Commands.Result(r.exitCode(), r.outputTail());
         }, deadline);
         runs.recordOutcome(run.id(), outcome.toJsonb());
@@ -236,7 +255,7 @@ public class EvidenceRunner implements RunExecutor {
     }
 
     /** The commands orange detected, on the project's base head, each in a container: never on the host. */
-    private RunResult trial(Run run) {
+    private RunResult trial(Run run, String image) {
         if (trials == null) throw new IllegalStateException("this runner does not run evidence trials");
         if (containers == null || !containers.enabled()) {
             log.error("evidence trial run {}: orange is not in container mode; the repo's code is not run on the host",
@@ -245,14 +264,14 @@ public class EvidenceRunner implements RunExecutor {
         }
         long deadline = System.nanoTime() + runsProps.timeout(RunKind.VERIFY).toNanos();
         RunOutcome.Verification outcome = trials.check(run, (dir, n, command, budget) -> {
-            CommandResult r = runCommand(run, dir, command, budget, DockerCommand.runName(run.id()) + "-c" + n);
+            CommandResult r = runCommand(run, dir, command, budget, DockerCommand.runName(run.id()) + "-c" + n, image);
             return new SessionChecks.Commands.Result(r.exitCode(), r.outputTail());
         }, deadline);
         log.info("evidence trial run {}: {}", run.id(), outcome.passed() ? "passed" : "failed");
         return conclude(run, outcome);
     }
 
-    private RunResult verify(Run run, String head) {
+    private RunResult verify(Run run, String head, String image) {
         Path wt = run.taskId() == null ? null : worktrees.resolve(run.taskId());
         if (wt == null || head.isBlank() || !Files.exists(wt.resolve(".git"))) {
             log.error("verify run {}: no worktree or head to verify (task {}, head '{}')", run.id(), run.taskId(), head);
@@ -296,7 +315,7 @@ public class EvidenceRunner implements RunExecutor {
                 n++;
                 Duration budget = Duration.ofNanos(Math.max(0, Math.min(c.timeout().toNanos(), deadline - System.nanoTime())));
                 CommandResult r = runCommand(run, where, c.command(), budget,
-                        contained ? DockerCommand.runName(run.id()) + "-c" + n : null);
+                        contained ? DockerCommand.runName(run.id()) + "-c" + n : null, image);
                 boolean passed = r.exitCode() == 0;
                 evidence.record(run.taskId(), run.id(), head, c.kind(), c.command(), r.exitCode(), r.outputTail(), passed);
                 if (!passed) gaps.add(new EvidenceGap(c.kind(), c.command(), r.exitCode(), r.outputTail()));
@@ -345,12 +364,14 @@ public class EvidenceRunner implements RunExecutor {
      * Runs one command to its end, its timeout, or the end of the run's lease.
      *
      * @param container the name of the container the command gets; null = a process on the host
+     * @param image     the container's image: a project's own, or null for the default
      */
-    private CommandResult runCommand(Run run, Path dir, String command, Duration timeout, String container) {
+    private CommandResult runCommand(Run run, Path dir, String command, Duration timeout, String container,
+                                     String image) {
         if (stopping) throw new Interrupted();
         Started s;
         try {
-            s = container == null ? startOnHost(dir, command) : startInContainer(run, container, dir, command);
+            s = container == null ? startOnHost(dir, command) : startInContainer(run, container, dir, command, image);
         } catch (IOException e) {
             // ContainerUnavailableException included: no docker binary, no daemon, no run network.
             if (container != null) throw new NoContainer(e.getMessage());
@@ -398,7 +419,7 @@ public class EvidenceRunner implements RunExecutor {
                     if (container != null && DockerCommand.dockerFailed(p.exitValue(), tail.nonceSeen())) {
                         // Docker's own failure; the image's, when docker still answers and the image is a project's.
                         String why = dockersReason(tail.text());
-                        if (verifyImage != null && containers.answers()) throw new ImageUnavailable(why);
+                        if (image != null && containers.answers()) throw new ImageUnavailable(why);
                         throw new NoContainer(why);
                     }
                     return new CommandResult(p.exitValue(), tail.text());
@@ -438,12 +459,12 @@ public class EvidenceRunner implements RunExecutor {
      * The command in a container that holds {@code dir} and nothing else of the host: none of
      * orange's environment, not even the allowlisted part. The process is the docker client.
      */
-    private Started startInContainer(Run run, String name, Path dir, String command) throws IOException {
+    private Started startInContainer(Run run, String name, Path dir, String command, String image) throws IOException {
         String nonce = Nonce.fresh();
         ContainerSpec spec = new ContainerSpec(name,
                 DockerCommand.labels(run.id(), run.kind().dbValue(), runsProps.workerId()), dir,
                 List.of(new ContainerSpec.Mount(dir, false)), Map.of("HOME", containers.settings().home()), Map.of(),
-                true, List.of("sh", "-c", command), verifyImage, containers.settings().limits("verify"), nonce, false);
+                true, List.of("sh", "-c", command), image, containers.settings().limits("verify"), nonce, false);
         Process p = containers.command(spec).redirectErrorStream(true).start();
         p.getOutputStream().close();
         return new Started(p, () -> {

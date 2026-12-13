@@ -263,6 +263,29 @@ public class WorkerImageRepository {
                 .fetch(r -> toDomain(r.into(WORKER_IMAGES)));
     }
 
+    /** The project's base image (no task) of this tag that is {@code ready}. */
+    public Optional<WorkerImage> readyByTag(UUID projectId, String tag) {
+        return dsl.selectFrom(WORKER_IMAGES)
+                .where(WORKER_IMAGES.PROJECT_ID.eq(projectId).and(WORKER_IMAGES.TAG.eq(tag))
+                        .and(WORKER_IMAGES.TASK_ID.isNull()).and(WORKER_IMAGES.STATUS.eq(WorkerImage.READY)))
+                .limit(1).fetchOptional().map(WorkerImageRepository::toDomain);
+    }
+
+    /**
+     * A {@code ready} image that docker no longer has is {@code building} again, as new: no attempts, no failure.
+     * False unless it was {@code ready}.
+     */
+    public boolean backToBuilding(UUID id) {
+        return dsl.update(WORKER_IMAGES)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.BUILDING)
+                .set(WORKER_IMAGES.ATTEMPTS, 0)
+                .setNull(WORKER_IMAGES.NEXT_ATTEMPT_AT)
+                .setNull(WORKER_IMAGES.FAILURE_KIND)
+                .setNull(WORKER_IMAGES.LOG_TAIL)
+                .where(WORKER_IMAGES.ID.eq(id).and(WORKER_IMAGES.STATUS.eq(WorkerImage.READY)))
+                .execute() > 0;
+    }
+
     public void touch(UUID id) {
         Field<OffsetDateTime> now = DSL.currentOffsetDateTime();
         dsl.update(WORKER_IMAGES).set(WORKER_IMAGES.LAST_USED_AT, now).where(WORKER_IMAGES.ID.eq(id)).execute();

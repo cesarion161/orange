@@ -535,7 +535,8 @@ public class ImageBuilder implements RunExecutor {
         return new Changed(note);
     }
 
-    private List<String> evidenceCommands(UUID projectId) {
+    /** The project's evidence commands, which tell the detector where its build files are; none when broken. */
+    List<String> evidenceCommands(UUID projectId) {
         try {
             return work.evidence(projectId, null).stream().map(EvidenceProperties.Command::command).toList();
         } catch (IllegalArgumentException e) {

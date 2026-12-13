@@ -17,6 +17,7 @@ import com.ai.orange.project.WorkConventions;
 import com.ai.orange.repo.Mirrors;
 import com.ai.orange.repo.Repo;
 import com.ai.orange.repo.RepoRepository;
+import com.ai.orange.run.BaseCheckouts;
 import com.ai.orange.run.EvidenceGap;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
@@ -32,7 +33,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -103,6 +103,7 @@ public class EvidenceTrials {
     private final RunRepository runs;
     private final RunWorkspaces workspaces;
     private final HarnessProperties harness;
+    private final BaseCheckouts checkouts;
     private final ApplicationEventPublisher publisher;
     private final TransactionTemplate tx;
     private final Duration recheck;
@@ -121,7 +122,7 @@ public class EvidenceTrials {
                           AttentionService attention, AttentionRepository attentionItems, EvidenceAsk ask,
                           EvidenceTrialRepository trials, RunRepository runs, RunWorkspaces workspaces,
                           HarnessProperties harness, ApplicationEventPublisher publisher,
-                          PlatformTransactionManager txManager,
+                          PlatformTransactionManager txManager, BaseCheckouts checkouts,
                           @Value("${orange.evidence.trial-recheck:10m}") Duration recheck) {
         this.containers = containers;
         this.projects = projects;
@@ -137,6 +138,7 @@ public class EvidenceTrials {
         this.runs = runs;
         this.workspaces = workspaces;
         this.harness = harness;
+        this.checkouts = checkouts;
         this.publisher = publisher;
         this.tx = new TransactionTemplate(txManager);
         this.recheck = recheck;
@@ -207,35 +209,20 @@ public class EvidenceTrials {
             return Optional.empty();
         }
         if (trials.pending(projectId)) return Optional.empty();
-        List<Repo> own = repos.ofProject(projectId);
-        if (own.isEmpty()) return Optional.empty();
-        Repo repo = own.getFirst();
-        Path mirror;
-        try {
-            mirrors.fetch(repo.key());
-            mirror = mirrors.path(repo.key());
-        } catch (GitException | RepoUnavailableException e) {
-            log.warn("no evidence trial for {}: could not fetch {}: {}", p.name(), repo.key(), e.getMessage());
-            return Optional.empty();
-        }
-        String base = baseBranch(p.id(), repo);
-        if (base.startsWith("-") || Git.exitCode(mirror, Git.QUICK, "check-ref-format", "--branch", base) != 0) {
-            log.warn("no evidence trial for {}: \"{}\" is not a branch name", p.name(), base);
-            return Optional.empty();
-        }
-        String ref = "refs/remotes/origin/" + base;
-        if (Git.exitCode(mirror, Git.QUICK, "rev-parse", "--verify", "--quiet", ref) != 0) {
-            log.info("no evidence trial for {}: {} has no branch {}", p.name(), repo.key(), base);
-            return Optional.empty();
-        }
-        String head = Git.run(mirror, Git.QUICK, "rev-parse", ref + "^{commit}").strip();
+        Optional<BaseCheckouts.BaseHead> found = checkouts.head(projectId,
+                reason -> log.info("no evidence trial for {}: {}", p.name(), reason));
+        if (found.isEmpty()) return Optional.empty();
+        BaseCheckouts.BaseHead baseHead = found.get();
+        Repo repo = baseHead.repo();
+        String base = baseHead.branch();
+        String head = baseHead.sha();
         // A head is judged once: a trial that passed or failed is final. One that could not run (a restart,
         // a lease that ran out, Docker down) said nothing about the commands, and is tried again.
         Optional<EvidenceTrial> earlier = trials.findByHead(projectId, repo.id(), head, null);
         if (earlier.isPresent() && !EvidenceTrial.UNAVAILABLE.equals(earlier.get().result())) return Optional.empty();
         String seen = projectId + "/" + repo.id() + "/" + head;
         if (nothingDetected.contains(seen)) return Optional.empty();
-        List<String> detected = detect(mirror, ref);
+        List<String> detected = detect(baseHead);
         if (detected == null) return Optional.empty();
         if (detected.isEmpty()) {
             // Only a clean read is remembered: a clone that failed says nothing about the head.
@@ -268,30 +255,14 @@ public class EvidenceTrials {
         return Optional.ofNullable(runId);
     }
 
-    /** The {@code base-branch} convention, else the repo's default branch, else GitHub's, else {@code main}. */
-    private String baseBranch(UUID projectId, Repo repo) {
-        return work.baseBranch(projectId, null)
-                .or(() -> Optional.ofNullable(repo.defaultBranch()).filter(b -> !b.isBlank()))
-                .or(() -> mirrors.defaultBranch(repo.key()))
-                .orElse("main");
-    }
-
-    /** {@link EvidenceDetector} on a checkout of {@code ref} that no container sees; null when it cannot be read. */
-    private List<String> detect(Path mirror, String ref) {
+    /** {@link EvidenceDetector} on a checkout of the base head that no container sees; null when it cannot be read. */
+    private List<String> detect(BaseCheckouts.BaseHead head) {
         detections.incrementAndGet();
-        Path dir = harness.runRoot().resolve("trial-detect-" + UUID.randomUUID()).toAbsolutePath();
         try {
-            return EvidenceDetector.detect(workspaces.cloneRef(mirror, ref, dir));
+            return checkouts.read(head, "trial-detect", EvidenceDetector::detect);
         } catch (IOException | RuntimeException e) {
-            log.warn("could not read {} to detect evidence commands: {}", ref, e.toString());
+            log.warn("could not read {} to detect evidence commands: {}", head.ref(), e.toString());
             return null;
-        } finally {
-            workspaces.discard(dir);
-            try {
-                Files.deleteIfExists(dir);
-            } catch (IOException ignored) {
-                // left for RunRetention
-            }
         }
     }
 

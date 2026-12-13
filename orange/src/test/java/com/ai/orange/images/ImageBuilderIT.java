@@ -262,8 +262,8 @@ class ImageBuilderIT {
         assertThat(retrying.attempts()).isEqualTo(1);
         assertThat(retrying.nextAttemptAt()).isBetween(before.plus(Duration.ofMinutes(2)).minusSeconds(5),
                 OffsetDateTime.now().plus(Duration.ofMinutes(2)).plusSeconds(5));
-        assertThat(dsl.fetchCount(ATTENTION_ITEMS, ATTENTION_ITEMS.KIND.eq("worker_image_failed")))
-                .as("no item before the fourth attempt").isZero();
+        assertThat(dsl.fetchCount(ATTENTION_ITEMS, ATTENTION_ITEMS.KIND.eq("worker_image_failed")
+                .and(ATTENTION_ITEMS.PROJECT_ID.eq(f.project().id())))).as("no item before the fourth attempt").isZero();
     }
 
     @Test
@@ -312,7 +312,8 @@ class ImageBuilderIT {
             assertThat(after.nextAttemptAt()).isAfter(OffsetDateTime.now().plusMinutes(1));
             if (i < 4) runId = builder.queue(f.project().id(), null, f.head(), after);
         }
-        assertThat(dsl.fetchCount(ATTENTION_ITEMS, ATTENTION_ITEMS.KIND.eq("worker_image_failed"))).isZero();
+        assertThat(dsl.fetchCount(ATTENTION_ITEMS, ATTENTION_ITEMS.KIND.eq("worker_image_failed")
+                .and(ATTENTION_ITEMS.PROJECT_ID.eq(f.project().id())))).isZero();
     }
 
     @Test

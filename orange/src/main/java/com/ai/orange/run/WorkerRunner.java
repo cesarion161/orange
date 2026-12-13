@@ -59,6 +59,7 @@ import java.util.function.Consumer;
 import org.jooq.JSONB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -113,6 +114,9 @@ public class WorkerRunner implements RunExecutor {
     private final RunSecrets secrets;
     private final ContainerRuntime containers;
     private final RunWorkspaces workspaces;
+    private final RunImages images;
+    /** Sees each run's spec just before it starts; for tests. */
+    volatile Consumer<RunSpec> onStart;
 
     /** The runs this process is supervising, by run id, so a cancel can reach their processes. */
     private final Map<UUID, Active> active = new ConcurrentHashMap<>();
@@ -128,6 +132,19 @@ public class WorkerRunner implements RunExecutor {
                         RunEventRepository runEvents, RunLifecycle lifecycle, RunPreparer preparer,
                         RolePrompts rolePrompts, WorkerMcpConfigWriter mcpConfigs, RunSecrets secrets,
                         ContainerRuntime containers, RunWorkspaces workspaces) {
+        this(routing, routingProps, harnesses, harnessProps, gateway, gatewayProps, billing, costs, props, runs,
+                runEvents, lifecycle, preparer, rolePrompts, mcpConfigs, secrets, containers, workspaces,
+                RunImages.DEFAULT);
+    }
+
+    @Autowired
+    public WorkerRunner(RoutingTable routing, RoutingProperties routingProps, HarnessRegistry harnesses,
+                        HarnessProperties harnessProps, GatewayClient gateway, GatewayProperties gatewayProps,
+                        BillingProperties billing, CostEstimator costs, RunsProperties props, RunRepository runs,
+                        RunEventRepository runEvents, RunLifecycle lifecycle, RunPreparer preparer,
+                        RolePrompts rolePrompts, WorkerMcpConfigWriter mcpConfigs, RunSecrets secrets,
+                        ContainerRuntime containers, RunWorkspaces workspaces, RunImages images) {
+        this.images = images;
         this.routing = routing;
         this.routingProps = routingProps;
         this.harnesses = harnesses;
@@ -364,6 +381,16 @@ public class WorkerRunner implements RunExecutor {
 
             // A container holds its working directory at the same path, which has to be absolute.
             Path cwd = contained ? prep.cwd().toAbsolutePath().normalize() : prep.cwd();
+            // A coding run builds and tests what it writes: it starts from its project's image (R5 spec §6.1).
+            String image = null;
+            if (ownClone && run.taskId() != null) {
+                try {
+                    image = images.imageFor(run);
+                } catch (RuntimeException e) {
+                    log.error("run {}: could not look up its project's image: {}", run.id(), e.toString());
+                    return conclude(run, RunResult.failed(run.id(), "start_failed"), null);
+                }
+            }
             String startSha = null;
             if (ownClone) {
                 // The task's worktree stays orange's own: the agent gets a clone, and its commits come back as a bundle.
@@ -389,7 +416,7 @@ public class WorkerRunner implements RunExecutor {
             }
             // Read-only for a review; a coding run's clone and a planner's directory (it writes plan.json there) are writable.
             Sandbox sandbox = contained ? new Sandbox(!ownClone && run.kind() != RunKind.PLAN,
-                    DockerCommand.labels(run.id(), run.kind().dbValue(), props.workerId()), null,
+                    DockerCommand.labels(run.id(), run.kind().dbValue(), props.workerId()), image,
                     run.kind().dbValue()) : null;
             RunSpec spec = new RunSpec(run.id(), prep.prompt(), systemPrompt, route.model(), routingProps.smallModel(),
                     route.effort(), cwd, policy.tools(), policy.allowedTools(), List.of(),
@@ -423,6 +450,8 @@ public class WorkerRunner implements RunExecutor {
         if (stopping) return conclude(run, RunResult.failed(run.id(), "coordinator_restart"), null);
         if (lifecycle.taskEnded(run)) return lifecycle.finishCancelled(run);
         RunWatch watch = new RunWatch(run, route, listener);
+        Consumer<RunSpec> hook = onStart;
+        if (hook != null) hook.accept(spec);
         RunHandle handle;
         try {
             handle = harnesses.get(route.harness()).start(spec, watch);
@@ -462,6 +491,12 @@ public class WorkerRunner implements RunExecutor {
         if ("image_unavailable".equals(reason)) {
             log.error("run {}: docker could not start the project's image {} (exit {}): {}", run.id(),
                     spec.sandbox().image(), exit.exitCode(), trim(watch.lastStderr));
+            try {
+                images.unavailable(run, spec.sandbox().image());
+            } catch (RuntimeException e) {
+                log.warn("run {}: could not ask for {} to be built again: {}", run.id(), spec.sandbox().image(),
+                        e.toString());
+            }
         } else if ("container_unavailable".equals(reason)) {
             log.error("run {}: docker could not start its container (exit {}): {}. Is the image {} built "
                     + "(orange/worker/build.sh) and the Docker daemon running?", run.id(), exit.exitCode(),

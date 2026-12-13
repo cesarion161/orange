@@ -1,0 +1,403 @@
+package com.ai.orange.images;
+
+import static com.ai.orange.db.jooq.Tables.RUNS;
+import static com.ai.orange.db.jooq.Tables.WORKER_IMAGES;
+import static com.ai.orange.harness.container.ContainerTestSupport.docker;
+import static com.ai.orange.run.RunTestSupport.git;
+import static com.ai.orange.run.RunTestSupport.headInput;
+import static com.ai.orange.run.RunTestSupport.start;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.ai.orange.TestcontainersConfiguration;
+import com.ai.orange.attention.AttentionItem;
+import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.harness.RunSpec;
+import com.ai.orange.harness.container.ContainerTestSupport;
+import com.ai.orange.images.WorkerImage.Variant;
+import com.ai.orange.json.Json;
+import com.ai.orange.planner.PlannerService;
+import com.ai.orange.project.ConventionChanged;
+import com.ai.orange.project.Project;
+import com.ai.orange.project.ProjectRepository;
+import com.ai.orange.project.SpaceService;
+import com.ai.orange.project.TaskPlacement;
+import com.ai.orange.project.WorkConventions;
+import com.ai.orange.repo.FakeGithub;
+import com.ai.orange.repo.Repo;
+import com.ai.orange.repo.RepoKey;
+import com.ai.orange.repo.RepoRepository;
+import com.ai.orange.run.Run;
+import com.ai.orange.run.RunKind;
+import com.ai.orange.run.RunRepository;
+import com.ai.orange.run.RunResult;
+import com.ai.orange.run.RunStatus;
+import com.ai.orange.run.RunTestSupport;
+import com.ai.orange.run.RunsProperties;
+import com.ai.orange.run.SchedulerPause;
+import com.ai.orange.run.WorkerRunner;
+import com.ai.orange.run.WorkerRunnerHooks;
+import com.ai.orange.task.Task;
+import com.ai.orange.task.TaskDef;
+import com.ai.orange.task.TaskRepository;
+import com.ai.orange.task.TaskService;
+import com.ai.orange.task.TaskStatus;
+import com.ai.orange.worktree.WorktreeService;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.jooq.DSLContext;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/**
+ * A project's worker image (R5 spec §6.1, §6.4) in container mode, on the host builder with the test layer: the
+ * project's repo is a bare repo standing in for GitHub, its {@code worker-image} the test image, its fragment
+ * the test's. Real Docker, no sysbox, no model.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(TestcontainersConfiguration.class)
+class ProjectImagesIT {
+
+    static final Path RUN_ROOT = RunTestSupport.tempDir("project-images-it-");
+    static final Path BASE_REPO = RunTestSupport.baseRepo();
+    static final Path WORKTREES = RunTestSupport.tempDir("project-images-wt-");
+    static final Path PLANS = RunTestSupport.tempDir("project-images-plans-");
+    static final FakeGithub GITHUB = new FakeGithub(RunTestSupport.tempDir("project-images-gh-"));
+    static final Path MIRRORS = RunTestSupport.tempDir("project-images-mirrors-");
+    /** Only a project image has it: the fragment writes it. */
+    static final String MARKER = "/opt/orange/project-marker";
+    static final String MARKED = "RUN mkdir -p /opt/orange && touch " + MARKER;
+
+    @DynamicPropertySource
+    static void props(DynamicPropertyRegistry r) {
+        RunTestSupport.register(r, RUN_ROOT, BASE_REPO, WORKTREES);
+        ContainerTestSupport.register(r);
+        r.add("orange.repos.root", MIRRORS::toString);
+        r.add("orange.repos.github-url", GITHUB::url);
+        r.add("orange.images.builder", () -> "host");
+        r.add("orange.images.layer", () -> "worker-test/orange-layer.Dockerfile");
+        r.add("orange.planner.output-root", PLANS::toString);
+    }
+
+    @Autowired ProjectImages projectImages;
+    @Autowired ImageBuilder builder;
+    @Autowired WorkerImageRepository images;
+    @Autowired WorkerRunner runner;
+    @Autowired PlannerService planner;
+    @Autowired RunRepository runs;
+    @Autowired RunsProperties runsProps;
+    @Autowired ProjectRepository projects;
+    @Autowired RepoRepository repos;
+    @Autowired SpaceService space;
+    @Autowired TaskService taskService;
+    @Autowired TaskRepository tasks;
+    @Autowired WorktreeService worktrees;
+    @Autowired AttentionRepository attention;
+    @Autowired SchedulerPause pause;
+    @Autowired DSLContext dsl;
+
+    /** The specs the runner started, by run. */
+    final Map<UUID, RunSpec> started = new ConcurrentHashMap<>();
+
+    @BeforeEach
+    void watch() {
+        pause.resume();
+        WorkerRunnerHooks.onStart(runner, spec -> started.put(spec.runId(), spec));
+    }
+
+    @AfterEach
+    void cleanUp() {
+        WorkerRunnerHooks.onStart(runner, null);
+        pause.resume();
+        for (WorkerImage i : images.findAll()) {
+            try {
+                docker("image", "rm", "--force", i.tag());
+            } catch (RuntimeException ignored) {
+                // never built
+            }
+        }
+    }
+
+    record Fixture(Project project, RepoKey key, Repo repo) {
+        UUID id() {
+            return project.id();
+        }
+    }
+
+    /** An active project on the test image whose {@code .orange/worker.Dockerfile} is {@code fragment}. */
+    Fixture project(String fragment) {
+        String name = UUID.randomUUID().toString().substring(0, 8);
+        RepoKey key = GITHUB.create("images/p" + name);
+        GITHUB.commit(key, "main", ImageInputs.FRAGMENT, fragment + "\n");
+        Project p = projects.insert("project-image-" + name, Project.ACTIVE, null);
+        Repo repo = repos.insertIfAbsent(p.id(), key, "main");
+        space.setConvention(p.id(), null, WorkConventions.WORKER_IMAGE, TextNode.valueOf(ContainerTestSupport.image()),
+                SpaceService.Author.USER);
+        return new Fixture(p, key, repo);
+    }
+
+    /** A new commit of the fragment on the project's base. */
+    void fragment(Fixture f, String fragment) {
+        GITHUB.commit(f.key(), "main", ImageInputs.FRAGMENT, fragment + "\n");
+    }
+
+    /** A running task of the project whose implement runs say what they can see. */
+    Task task(Fixture f) {
+        return task(f, "[[fake:probe]]");
+    }
+
+    Task task(Fixture f, String description) {
+        Task t = taskService.createGraph(List.of(new TaskDef("t-" + UUID.randomUUID(), "Add a greeting",
+                description, "implementer", null, null, new TaskPlacement(f.id(), f.repo().id()))), List.of())
+                .getFirst();
+        tasks.transitionStatus(t.id(), TaskStatus.READY, TaskStatus.RUNNING);
+        return tasks.findById(t.id()).orElseThrow();
+    }
+
+    /** An implement run of {@code task} that says whether it can see the marker. */
+    RunResult implement(Task task) {
+        ObjectNode input = Json.mapper().createObjectNode();
+        input.putArray("feedback").addObject().put("source", "test").put("summary", "Say what you can see.")
+                .put("detail", "probe: " + MARKER + "\n");
+        return runner.execute(start(runs, runsProps, task.id(), RunKind.IMPLEMENT, task.role(), input.toString()));
+    }
+
+    static String probe(RunResult result) {
+        try {
+            return Files.readString(RUN_ROOT.resolve(result.runId() + "/claude-config/fake-probe.txt"));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** The project's base image of this variant whose build is queued. */
+    WorkerImage queued(Fixture f) {
+        return images.findAll().stream()
+                .filter(i -> i.projectId().equals(f.id()) && i.taskId() == null && i.variant() == Variant.PLAIN
+                        && WorkerImage.BUILDING.equals(i.status()) && i.runId() != null
+                        && runs.findById(i.runId()).orElseThrow().status() == RunStatus.QUEUED)
+                .findFirst().orElseThrow(() -> new AssertionError("no build of " + f.project().name() + " is queued"));
+    }
+
+    /** Claims the queued run, as the scheduler would. */
+    Run claim(UUID runId) {
+        OffsetDateTime now = OffsetDateTime.now();
+        int claimed = dsl.update(RUNS).set(RUNS.STATUS, RunStatus.RUNNING.dbValue())
+                .set(RUNS.WORKER_ID, runsProps.workerId()).set(RUNS.LEASE_EXPIRES_AT, now.plus(runsProps.leaseTtl()))
+                .set(RUNS.STARTED_AT, now)
+                .where(RUNS.ID.eq(runId).and(RUNS.STATUS.eq(RunStatus.QUEUED.dbValue()))).execute();
+        assertThat(claimed).as("the run is queued").isEqualTo(1);
+        return runs.findById(runId).orElseThrow();
+    }
+
+    /** Runs the project's queued build; the image as it ended. */
+    WorkerImage build(Fixture f) {
+        WorkerImage image = queued(f);
+        builder.execute(claim(image.runId()));
+        return images.findById(image.id()).orElseThrow();
+    }
+
+    List<AttentionItem> unresolved(Fixture f) {
+        return attention.findUnresolved(Set.of(AttentionItem.WORKER_IMAGE_FAILED)).stream()
+                .filter(i -> f.id().equals(i.projectId())).toList();
+    }
+
+    @Test
+    void firstImageHoldsRunsThenRunsOnIt() {
+        Fixture f = project(MARKED);
+        Task task = task(f);
+
+        projectImages.ensure(f.id());
+
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).as("no image yet: its runs wait").isTrue();
+        assertThat(projectImages.imageFor(f.id(), Variant.PLAIN)).isEmpty();
+        WorkerImage ready = build(f);
+        assertThat(ready.status()).as(ready.logTail()).isEqualTo(WorkerImage.READY);
+        assertThat(ready.tag()).startsWith("orange-project-" + f.id().toString().substring(28) + ":plain-");
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).isFalse();
+
+        RunResult result = implement(task);
+
+        assertThat(result.status()).as(String.valueOf(result.reason())).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(probe(result)).contains(MARKER + "=visible");
+        assertThat(started.get(result.runId()).sandbox().image()).isEqualTo(ready.tag());
+        assertThat(images.findById(ready.id()).orElseThrow().lastUsedAt()).as("its use is recorded").isNotNull();
+    }
+
+    @Test
+    void aDeterministicFailureFilesOneItemAndAFixResolvesIt() {
+        Fixture f = project("RUN exit 3");
+        projectImages.ensure(f.id());
+        assertThat(build(f).status()).isEqualTo(WorkerImage.FAILED);
+        assertThat(unresolved(f)).hasSize(1);
+        AttentionItem first = unresolved(f).getFirst();
+        assertThat(first.urgency()).isEqualTo(AttentionItem.NORMAL);
+        assertThat(first.body()).contains("exit code: 3").contains("nothing: its runs wait");
+        // A failed image is never built again.
+        projectImages.ensure(f.id());
+        assertThat(images.findAll().stream().filter(i -> i.projectId().equals(f.id()))).hasSize(1);
+
+        fragment(f, "RUN exit 4");
+        projectImages.ensure(f.id());
+        assertThat(build(f).status()).isEqualTo(WorkerImage.FAILED);
+
+        assertThat(unresolved(f)).singleElement().satisfies(item -> {
+            assertThat(item.id()).isEqualTo(first.id());
+            assertThat(item.dedupeKey()).isEqualTo(first.dedupeKey());
+            assertThat(item.body()).isNotEqualTo(first.body()).contains("exit code: 4");
+        });
+
+        fragment(f, "RUN true");
+        projectImages.ensure(f.id());
+        WorkerImage ready = build(f);
+        assertThat(ready.status()).as(ready.logTail()).isEqualTo(WorkerImage.READY);
+
+        assertThat(unresolved(f)).isEmpty();
+        AttentionItem resolved = attention.findById(first.id()).orElseThrow();
+        assertThat(resolved.resolvedBy()).isEqualTo("orange");
+        assertThat(resolved.resolution()).startsWith("built orange-project-").isEqualTo("built " + ready.tag());
+    }
+
+    @Test
+    void meanwhileTheLastReadyImageIsUsed() {
+        Fixture f = project("RUN true");
+        projectImages.ensure(f.id());
+        WorkerImage first = build(f);
+        assertThat(first.status()).isEqualTo(WorkerImage.READY);
+
+        fragment(f, "RUN exit 3");
+        projectImages.ensure(f.id());
+        assertThat(build(f).status()).isEqualTo(WorkerImage.FAILED);
+
+        assertThat(projectImages.imageFor(f.id(), Variant.PLAIN)).contains(first.tag());
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).isFalse();
+        assertThat(unresolved(f)).singleElement().satisfies(item ->
+                assertThat(item.body()).contains("still the image from"));
+    }
+
+    @Test
+    void aTransientFailureRetriesAndFilesNothing() {
+        Fixture f = project("RUN echo \"Temporary failure resolving 'deb.debian.org'\" && exit 100");
+        projectImages.ensure(f.id());
+        WorkerImage retrying = build(f);
+        assertThat(retrying.status()).as(retrying.logTail()).isEqualTo(WorkerImage.RETRYING);
+        dsl.update(WORKER_IMAGES).set(WORKER_IMAGES.NEXT_ATTEMPT_AT, OffsetDateTime.now().minusMinutes(1))
+                .where(WORKER_IMAGES.ID.eq(retrying.id())).execute();
+
+        projectImages.sweep();
+
+        WorkerImage again = images.findById(retrying.id()).orElseThrow();
+        assertThat(again.status()).isEqualTo(WorkerImage.BUILDING);
+        assertThat(again.attempts()).isEqualTo(2);
+        assertThat(again.runId()).isNotEqualTo(retrying.runId());
+        assertThat(runs.findById(again.runId()).orElseThrow().status()).isEqualTo(RunStatus.QUEUED);
+        assertThat(unresolved(f)).isEmpty();
+    }
+
+    @Test
+    void aBuildEndedByARestartRetries() {
+        Fixture f = project("RUN true");
+        projectImages.ensure(f.id());
+        WorkerImage building = queued(f);
+        claim(building.runId());
+        // The reaper's move at the next start: the run is failed, and nobody recorded the image.
+        runs.finish(building.runId(), RunStatus.FAILED, "coordinator_restart", BigDecimal.ZERO, 0, 0, 0, null);
+
+        projectImages.sweep();
+
+        WorkerImage after = images.findById(building.id()).orElseThrow();
+        assertThat(after.status()).isEqualTo(WorkerImage.RETRYING);
+        assertThat(after.attempts()).as("a restart is no attempt").isZero();
+        assertThat(after.nextAttemptAt()).isAfter(OffsetDateTime.now());
+        assertThat(unresolved(f)).isEmpty();
+    }
+
+    @Test
+    void settingWorkerImageDefaultReleasesTheRuns() {
+        Fixture f = project(MARKED);
+        Task task = task(f);
+        projectImages.ensure(f.id());
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).isTrue();
+
+        space.setConvention(f.id(), null, WorkConventions.WORKER_IMAGE, TextNode.valueOf("default"),
+                SpaceService.Author.USER);
+        // What the listener does after the commit, here and now (the run loop is off in tests).
+        projectImages.changed(new ConventionChanged(f.id(), WorkConventions.WORKER_IMAGE));
+
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).isFalse();
+        assertThat(projectImages.imageFor(f.id(), Variant.PLAIN)).isEmpty();
+        RunResult result = implement(task);
+        assertThat(result.status()).as(String.valueOf(result.reason())).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(started.get(result.runId()).sandbox().image()).as("the default image").isNull();
+        assertThat(probe(result)).contains(MARKER + "=hidden");
+    }
+
+    @Test
+    void aMissingProjectImageIsImageUnavailable() {
+        Fixture f = project(MARKED);
+        Task task = task(f);
+        projectImages.ensure(f.id());
+        WorkerImage ready = build(f);
+        assertThat(ready.status()).as(ready.logTail()).isEqualTo(WorkerImage.READY);
+        docker("rmi", "-f", ready.tag());
+
+        RunResult result = implement(task);
+
+        assertThat(result.status()).isEqualTo(RunStatus.FAILED);
+        assertThat(result.reason()).isEqualTo("image_unavailable");
+        assertThat(pause.current()).as("one project's image pauses nothing").isEmpty();
+        assertThat(tasks.findById(task.id()).orElseThrow().failures()).isZero();
+        WorkerImage after = images.findById(ready.id()).orElseThrow();
+        assertThat(after.status()).isEqualTo(WorkerImage.BUILDING);
+        assertThat(after.runId()).isNotEqualTo(ready.runId());
+        assertThat(runs.findById(after.runId()).orElseThrow().status()).isEqualTo(RunStatus.QUEUED);
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).isTrue();
+    }
+
+    @Test
+    void planAndReviewUseTheDefault() throws Exception {
+        Fixture f = project(MARKED);
+        projectImages.ensure(f.id());
+        assertThat(build(f).status()).isEqualTo(WorkerImage.READY);
+        assertThat(projectImages.imageFor(f.id(), Variant.PLAIN)).isPresent();
+
+        // A diff review of the project's task.
+        Task task = task(f, "Print hello.");
+        Path wt = worktrees.ensure(task.id());
+        Files.writeString(wt.resolve("orange-fake.txt"), "hello from the task\n");
+        git(wt, "add", "-A");
+        git(wt, "-c", "user.email=t@e", "-c", "user.name=T", "commit", "-q", "-m", "task: hello");
+        tasks.recordHead(task.id(), "orange/" + task.id(), git(wt, "rev-parse", "HEAD"));
+        tasks.transitionStatus(task.id(), TaskStatus.RUNNING, TaskStatus.VERIFYING);
+        RunResult review = runner.execute(start(runs, runsProps, task.id(), RunKind.DIFF_REVIEW, "reviewer",
+                headInput(git(wt, "rev-parse", "HEAD"))));
+        assertThat(review.status()).as(String.valueOf(review.reason())).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(started.get(review.runId()).sandbox()).isNotNull();
+        assertThat(started.get(review.runId()).sandbox().image()).as("a review needs no toolchain").isNull();
+
+        // A plan.
+        Path dir = PLANS.resolve(UUID.randomUUID().toString());
+        Files.createDirectories(dir.resolve("repo"));
+        Files.writeString(dir.resolve("repo").resolve("README.md"), "the project\n");
+        PlannerService.PlanResult plan = planner.plan(dir, "Build it. [[fake:plan]]");
+        assertThat(plan.status()).isEqualTo("success");
+        assertThat(started.get(plan.runId()).sandbox()).isNotNull();
+        assertThat(started.get(plan.runId()).sandbox().image()).as("a plan needs no toolchain").isNull();
+    }
+}

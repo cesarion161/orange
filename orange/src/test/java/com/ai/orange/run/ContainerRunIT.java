@@ -832,14 +832,29 @@ class ContainerRunIT {
         docker("build", "-q", "-t", tag, context.toString());
         Task task = taskWithHello();
         Run run = verifyRun(task);
-        EvidenceRunner runner = evidenceRunner(containers, command("tests", "true"));
-        // Task 8 wires a project's image through this field.
-        runner.verifyImage = tag;
+        List<String> unavailable = new ArrayList<>();
+        // The task's project's image, as ProjectImages would name it.
+        RunImages projectImage = new RunImages() {
+            @Override
+            public String imageFor(Run r) {
+                return tag;
+            }
+
+            @Override
+            public void unavailable(Run r, String image) {
+                unavailable.add(image);
+            }
+        };
+        EvidenceRunner runner = new EvidenceRunner(runs, evidence, worktrees,
+                new EvidenceProperties(List.of(command("tests", "true")), 4000), harnessProps, props, lifecycle,
+                System::getenv, null, containers, new RunWorkspaces(worktrees, containers, props), id -> List.of(
+                        command("tests", "true")), null, projectImage);
         try {
             RunResult result = runner.execute(run);
 
             assertThat(result.status()).isEqualTo(RunStatus.FAILED);
             assertThat(result.reason()).isEqualTo("image_unavailable");
+            assertThat(unavailable).as("the image is to be built again").containsExactly(tag);
             assertThat(evidence.findByTask(task.id())).isEmpty();
             assertThat(pause.current()).isEmpty();
             assertThat(tasks.findById(task.id()).orElseThrow().failures()).isZero();

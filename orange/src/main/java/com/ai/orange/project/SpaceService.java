@@ -22,10 +22,12 @@ public class SpaceService {
 
     private final SpaceRepository items;
     private final ProjectRepository projects;
+    private final ProjectEvents events;
 
-    public SpaceService(SpaceRepository items, ProjectRepository projects) {
+    public SpaceService(SpaceRepository items, ProjectRepository projects, ProjectEvents events) {
         this.items = items;
         this.projects = projects;
+        this.events = events;
     }
 
     /** One writer per project at a time: two changes to the same item or key must not both win. */
@@ -98,8 +100,10 @@ public class SpaceService {
         }
         ObjectNode body = Json.mapper().createObjectNode();
         body.set("value", value);
-        return items.insert(projectId, sessionId, SpaceItem.CONVENTION, key.strip(), JSONB.valueOf(body.toString()),
-                status, author.kind(), author.ref(), null, supersedes);
+        SpaceItem set = items.insert(projectId, sessionId, SpaceItem.CONVENTION, key.strip(),
+                JSONB.valueOf(body.toString()), status, author.kind(), author.ref(), null, supersedes);
+        if (SpaceItem.ACTIVE.equals(status)) events.conventionChanged(projectId, set.key());
+        return set;
     }
 
     /**
@@ -139,6 +143,7 @@ public class SpaceService {
                     + "proposal, or propose against the current item");
         }
         items.setStatus(id, Set.of(SpaceItem.PROPOSED), SpaceItem.ACTIVE);
+        if (SpaceItem.CONVENTION.equals(item.kind())) events.conventionChanged(item.projectId(), item.key());
         return items.findById(id).orElseThrow();
     }
 
@@ -159,6 +164,7 @@ public class SpaceService {
         }
         if (previous == null || previous.isNull() || previous.isMissingNode()) {
             items.setStatus(itemId, Set.of(SpaceItem.ACTIVE), SpaceItem.DROPPED);
+            events.conventionChanged(item.projectId(), item.key());
             return items.findById(itemId).orElseThrow();
         }
         return setConvention(item.projectId(), item.sessionId(), item.key(), previous, author);
@@ -182,6 +188,10 @@ public class SpaceService {
                 : Set.of(SpaceItem.ACTIVE, SpaceItem.PROPOSED);
         if (!items.setStatus(id, from, to)) {
             throw new IllegalArgumentException("this item is " + item.status() + " and cannot become " + to);
+        }
+        // A value in force went: the next scope's applies now. A dropped proposal changed nothing.
+        if (SpaceItem.CONVENTION.equals(item.kind()) && SpaceItem.ACTIVE.equals(item.status())) {
+            events.conventionChanged(item.projectId(), item.key());
         }
         return items.findById(id).orElseThrow();
     }

@@ -37,6 +37,12 @@ public record AttentionItem(UUID id, UUID projectId, UUID sessionId, UUID taskId
     public static final String PLAN_FAILED = "plan_failed";
     /** A task is stuck and waits for a person (remote-first spec §7.5). */
     public static final String TASK_NEEDS_HUMAN = "task_needs_human";
+    /** A project's worker image does not build (R5 spec §6.4): one per project. */
+    public static final String WORKER_IMAGE_FAILED = "worker_image_failed";
+    /** A project's evidence-docker container did not come up, several times in a row (R5 spec §7.2). */
+    public static final String EVIDENCE_DOCKER_UNAVAILABLE = "evidence_docker_unavailable";
+    /** The host has no working sysbox runtime: no project image builds, no evidence-docker runs. */
+    public static final String SYSBOX_UNAVAILABLE = "sysbox_unavailable";
 
     public boolean critical() {
         return CRITICAL.equals(urgency);
