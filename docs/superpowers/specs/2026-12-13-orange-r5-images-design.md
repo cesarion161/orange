@@ -340,7 +340,7 @@ The budget (builder's call), with 90 GB free:
   - Partial index on `status IN ('building', 'retrying')`.
   - `pg_notify('image_changed', project_id)` on status change. The scheduler and the reactor listen to it.
 - **`evidence_trials`** gains `image_tag`, and its unique key becomes `(project_id, repo_id, head_sha, image_tag)`.
-- Conventions need no schema: `worker-image`, `evidence-docker` and `risk-paths` are space items. `CriticalActions.GUARDS` gains `evidence-docker` and `risk-paths`.
+- Conventions need no schema: `worker-image`, `evidence-docker` and `risk-paths` are space items. `CriticalActions.GUARDS` gains `risk-paths` only: *as built, `evidence-docker` is not in `GUARDS`; §7.1 governs (setting it true takes a tap, dropping it none).*
 - Attention kinds `worker_image_failed`, `evidence_docker_unavailable` and `sysbox_unavailable` are text. No constraint changes.
 
 ## 10. Code
