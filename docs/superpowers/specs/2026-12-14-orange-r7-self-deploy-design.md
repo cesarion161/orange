@@ -1,6 +1,6 @@
 # R7: orange deploys itself, and the judge stops trusting stale facts
 
-Status: draft for the user's decisions (D1–D6 below). Amends remote-first spec §7.9 and R7 in §8, and
+Status: decided 2026-12-14 — the user took option A for D1–D6 (§6). Not built yet. Amends remote-first spec §7.9 and R7 in §8, and
 project-space spec Phase B (how a judge's answer is recorded).
 
 ## 1. Intent
@@ -247,7 +247,18 @@ What it does not fix: an approval the user gave somewhere else (the steering tab
 never reached this session as a prompt. The judge still cannot see it and still escalates; that is the
 safe failure.
 
-## 6. Decisions for the user
+## 6. Decisions (the user chose A for all six, 2026-12-14)
+
+| | Decision | Chosen |
+|---|---|---|
+| D1 | Where the jar is built | A: orange builds it as a contained run; the supervisor only swaps |
+| D2 | What deploys | A: every new head of the base branch, the user's merges included; full suite first on a head no one verified |
+| D3 | Runs in flight | A: drain, up to 30 min |
+| D4 | Guard and migration changes with an approved plan | A: ask again at deploy time with the diff |
+| D5 | `deploy/vps/` and worker image changes | A: jar only; those still deploy from the laptop, with an item saying so |
+| D6 | The judge's earlier answers | A: no longer project decisions; the recorded ones are dropped |
+
+The options as they were put:
 
 - **D1. Where the jar is built.** A: orange builds it as a contained run, the supervisor only swaps
   (recommended: budget, slots and logs apply; the supervisor stays small). B: the supervisor builds.

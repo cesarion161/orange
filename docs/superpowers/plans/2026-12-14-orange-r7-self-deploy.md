@@ -8,7 +8,7 @@
 
 **Tech Stack:** Java 27, Spring Boot 4, jOOQ, Flyway, Testcontainers; bash + systemd for the supervisor.
 
-**Spec:** `docs/superpowers/specs/2026-12-14-orange-r7-self-deploy-design.md` (D1–D6 assumed as recommended; tasks a different answer changes are marked **[D…]**).
+**Spec:** `docs/superpowers/specs/2026-12-14-orange-r7-self-deploy-design.md` (D1–D6: the user chose A for all six on 2026-12-14; the tasks marked **[D…]** implement those choices).
 
 ## Global Constraints
 
@@ -220,6 +220,8 @@
 - [ ] **Step 2: Commit** `docs: R7 self-deploy and the judge's current facts`.
 
 ### After merge (operator steps, each only on the user's word)
+
+Not started: the build waits for the user's word, and so does registering orange-ai as a project (step 2).
 
 1. Deploy R7 with `deploy/deploy.sh` (installs the supervisor).
 2. Register orange-ai (R5 plan steps 4–5): project on `cesarion161/orange`, base `orange-e2e-base`, `evidence: ["./gradlew test"]`, `evidence-docker: true`, its `risk-paths`, then `self-deploy auto`.
