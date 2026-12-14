@@ -147,4 +147,36 @@ class ImageRetentionTest {
         assertThat(root).isEmptyDirectory();
         assertThat(outside.resolve("keep")).exists();
     }
+
+    @Test
+    void anImageOfUnknownSizeIsNeverRemovedForTheBudget() {
+        WorkerImage cur1 = row("cur1", P, null, 1, 1);
+        WorkerImage cur2 = row("cur2", P, null, 2, 2);
+        UUID o = UUID.randomUUID();
+        WorkerImage a = row("a", o, null, 3, 3);
+        WorkerImage b = row("b", o, null, 4, 4);
+        WorkerImage unknown = row("unknown", o, null, 5, 5);
+
+        assertThat(plan(List.of(cur1, cur2, a, b, unknown), Map.of("cur1", 20 * GB, "cur2", 20 * GB, "a", GB, "b", GB),
+                Map.of(P, Project.ACTIVE, o, Project.ACTIVE), Set.of(), 1 * GB)).isEmpty();
+    }
+
+    @Test
+    void mirrorDirGuards(@TempDir Path tmp) throws IOException {
+        Path orange = Files.createDirectories(tmp.resolve("a/orange-root"));
+        Path mirror = Files.createDirectories(tmp.resolve("a/mirror"));
+        Path file = Files.writeString(tmp.resolve("a/file"), "x");
+        Path link = Files.createSymbolicLink(tmp.resolve("a/link"), mirror);
+        List<Path> roots = List.of(orange);
+
+        assertThat(ImageRetention.mirrorDirRefusal(mirror, roots)).isEmpty();
+        assertThat(ImageRetention.mirrorDirRefusal(Path.of("relative/dir/x"), roots)).contains("not an absolute path");
+        assertThat(ImageRetention.mirrorDirRefusal(Path.of("/"), roots)).contains("too shallow");
+        assertThat(ImageRetention.mirrorDirRefusal(Path.of("/home/orange"), roots)).contains("too shallow");
+        assertThat(ImageRetention.mirrorDirRefusal(file, roots)).contains("not a directory");
+        assertThat(ImageRetention.mirrorDirRefusal(link, roots)).contains("not a directory");
+        assertThat(ImageRetention.mirrorDirRefusal(tmp.resolve("a"), roots)).isPresent(); // contains orange's root
+        assertThat(ImageRetention.mirrorDirRefusal(Files.createDirectories(orange.resolve("sub")), roots))
+                .isPresent(); // inside orange's root
+    }
 }

@@ -50,7 +50,8 @@ class ImageRetentionIT {
         dsl.update(WORKER_IMAGES).set(WORKER_IMAGES.LAST_USED_AT, OffsetDateTime.now().minusDays(8))
                 .where(WORKER_IMAGES.ID.eq(row.id())).execute();
 
-        retention.run();
+        // Only the removal step: the prunes would clean the developer's own Docker.
+        retention.removeImages();
 
         assertThat(images.findById(row.id()).orElseThrow().status()).isEqualTo(WorkerImage.REMOVED);
         assertThatThrownBy(() -> docker("image", "inspect", tag)).hasMessageContaining("No such image");
