@@ -656,7 +656,7 @@ class ProjectImagesIT {
     // ── R5 final review I1: no window on the default image ──
 
     @Test
-    void aChangedWorkerImageKeepsTheImageAndHoldsTheRunsUntilTheBaseIsRead() throws Exception {
+    void aChangedWorkerImageKeepsTheImageAndAnUnreadableBaseReleasesTheRuns() throws Exception {
         Fixture f = project(MARKED);
         projectImages.ensure(f.id());
         WorkerImage ready = build(f);
@@ -666,13 +666,17 @@ class ProjectImagesIT {
         Path aside = bare.resolveSibling(bare.getFileName() + ".away");
         Files.move(bare, aside);
         try {
-            projectImages.changed(new ConventionChanged(f.id(), WorkConventions.WORKER_IMAGE));
+            projectImages.askToDerive(f.id(), true);
+            assertThat(projectImages.held(f.id(), Variant.PLAIN)).as("asked: its runs wait for the derivation")
+                    .isTrue();
+
+            projectImages.ensure(f.id());
 
             assertThat(images.findById(ready.id()).orElseThrow().status()).as("nothing retired before the base is read")
                     .isEqualTo(WorkerImage.READY);
-            assertThat(projectImages.held(f.id(), Variant.PLAIN)).as("its runs wait: never the default image")
-                    .isTrue();
-            assertThat(projectImages.held(f.id(), Variant.DOCKER)).isTrue();
+            // R5 final re-review N3: the hold ends; its runs go on as before R5 (and need the base themselves).
+            assertThat(projectImages.held(f.id(), Variant.PLAIN)).as("the base could not be read: no endless hold")
+                    .isFalse();
         } finally {
             Files.move(aside, bare);
         }

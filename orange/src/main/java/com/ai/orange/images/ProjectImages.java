@@ -105,6 +105,13 @@ public class ProjectImages implements RunImages {
     private final Map<UUID, Pending> pending = new ConcurrentHashMap<>();
     /** Projects whose images were derived since orange started. */
     private final Set<UUID> derivedSinceStart = ConcurrentHashMap.newKeySet();
+    /**
+     * Projects whose last derivation could not read their base (a fetch, a clone or a missing repo failed): their
+     * runs no longer wait for it (R5 final re-review N3) and go on as before R5, which ends them
+     * {@code repo_unavailable} and brings a person when the cause stays. The sweep keeps trying; a success or a
+     * new ask takes the project off.
+     */
+    private final Set<UUID> unreadable = ConcurrentHashMap.newKeySet();
 
     /**
      * A derivation asked for; {@code retire}: the project's images go first (its {@code worker-image} changed). A
@@ -185,7 +192,10 @@ public class ProjectImages implements RunImages {
         }
         Optional<BaseCheckouts.BaseHead> head = checkouts.head(projectId,
                 why -> log.info("no worker image for {}: {}", p.name(), why));
-        if (head.isEmpty()) return false;
+        if (head.isEmpty()) {
+            unreadable.add(projectId);
+            return false;
+        }
         boolean evidenceDocker = work.evidenceDocker(projectId);
         Set<Variant> variants = evidenceDocker ? EnumSet.allOf(Variant.class) : EnumSet.of(Variant.PLAIN);
         Derived derived;
@@ -194,8 +204,10 @@ public class ProjectImages implements RunImages {
         } catch (IOException | RuntimeException e) {
             log.warn("could not read {} of {} to detect its worker image: {}", head.get().ref(), p.name(),
                     e.toString());
+            unreadable.add(projectId);
             return false;
         }
+        unreadable.remove(projectId);
         Detection d = derived.detection();
         boolean dflt = d.source() == Detection.Source.DEFAULT;
         boolean docker = variants.contains(Variant.DOCKER);
@@ -328,17 +340,20 @@ public class ProjectImages implements RunImages {
 
     /**
      * Whether the project's runs of this variant wait for an image: a derivation of its images was asked for and
-     * has not happened yet (R5 final review I1), it has no image of the variant and has not been derived since
-     * orange started (with the run loop on), or it has images and none of them is ready
-     * ({@link WorkerImageRepository#held}).
+     * has not happened yet (R5 final review I1), or it is active, has no image of the variant and has not been
+     * derived since orange started (with the run loop on); neither while its last derivation could not read its
+     * base ({@link #unreadable}). Or it has images and none of them is ready ({@link WorkerImageRepository#held}).
      */
     public boolean held(UUID projectId, Variant v) {
-        if (containers.enabled() && pending.containsKey(projectId)) return true;
-        // After a restart nothing is pending in memory: a project with no image of this variant waits until the
-        // sweep has derived it once (a default project, which has none, for at most a sweep or two).
-        if (containers.enabled() && runsProps.loopEnabled() && !derivedSinceStart.contains(projectId)
-                && !images.hasBase(projectId, v)) {
-            return true;
+        // A derivation that could not read the base holds nothing: the runs go on as before R5 (N3).
+        if (containers.enabled() && !unreadable.contains(projectId)) {
+            if (pending.containsKey(projectId)) return true;
+            // After a restart nothing is pending in memory: an active project with no image of this variant waits
+            // until the sweep has derived it once (a default project, which has none, for at most a sweep or two).
+            if (runsProps.loopEnabled() && !derivedSinceStart.contains(projectId) && !images.hasBase(projectId, v)
+                    && projects.findById(projectId).map(p -> Project.ACTIVE.equals(p.status())).orElse(false)) {
+                return true;
+            }
         }
         return images.held(projectId, v);
     }
@@ -768,8 +783,12 @@ public class ProjectImages implements RunImages {
         for (Project p : projects.findAll()) {
             if (!Project.ACTIVE.equals(p.status())) continue;
             Instant last = looked.get(p.id());
-            // A derivation asked for and not yet done (its base could not be read) is tried at every sweep.
-            if (last != null && last.plus(recheck).isAfter(at) && !pending.containsKey(p.id())) continue;
+            // A derivation asked for and not yet done (its base could not be read), or none since orange started,
+            // is tried at every sweep.
+            if (last != null && last.plus(recheck).isAfter(at) && !pending.containsKey(p.id())
+                    && derivedSinceStart.contains(p.id())) {
+                continue;
+            }
             looked.put(p.id(), at);
             try {
                 ensure(p.id());
@@ -810,6 +829,7 @@ public class ProjectImages implements RunImages {
 
     /** A derivation is asked for: a retire asked for earlier and not yet done is kept. */
     void askToDerive(UUID projectId, boolean retire) {
+        unreadable.remove(projectId);
         pending.merge(projectId, new Pending(retire), (a, b) -> new Pending(a.retire() || b.retire()));
     }
 

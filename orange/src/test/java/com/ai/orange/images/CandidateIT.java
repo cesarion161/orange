@@ -420,10 +420,21 @@ class CandidateIT {
 
     @Test
     void afterARestartAProjectNotYetDerivedWaits() {
-        // Nothing is pending in memory after a restart: a project with no image rows that orange has not derived
-        // since it started (here: one whose base cannot be read, it has no repo) holds its runs.
+        // Nothing is pending in memory after a restart: an active project with no image rows that orange has not
+        // derived since it started holds its runs (here: one whose base cannot be read, it has no repo).
         Project p = projects.insert("underived-" + UUID.randomUUID().toString().substring(0, 8), Project.ACTIVE, null);
-        assertThat(projectImages.held(p.id(), Variant.PLAIN)).isTrue();
-        projects.update(p.id(), p.name(), Project.ARCHIVED, null);
+        Project paused = projects.insert("paused-" + UUID.randomUUID().toString().substring(0, 8), Project.PAUSED, null);
+        try {
+            assertThat(projectImages.held(p.id(), Variant.PLAIN)).isTrue();
+            // R5 final re-review N3: only an active project waits; nothing derives a paused one.
+            assertThat(projectImages.held(paused.id(), Variant.PLAIN)).as("not active: not held").isFalse();
+
+            // Its first derivation cannot read the base: the hold ends, its runs go on and say repo_unavailable.
+            projectImages.ensure(p.id());
+            assertThat(projectImages.held(p.id(), Variant.PLAIN)).as("the base could not be read").isFalse();
+        } finally {
+            projects.update(p.id(), p.name(), Project.ARCHIVED, null);
+            projects.update(paused.id(), paused.name(), Project.ARCHIVED, null);
+        }
     }
 }
