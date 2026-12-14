@@ -3,12 +3,14 @@
 # setup.sh, with the script at /usr/local/sbin/orange-deployer.
 [Unit]
 Description=orange: deploy a ready jar, check it, roll back
-Requires=docker.service
+# Postgres is reached through docker; a tick without docker logs that the database does not answer and leaves.
+Wants=docker.service
 After=docker.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/orange-deployer
-# A deploy takes minutes (two health waits of up to 180 s and soaks of 120 s, a dump and a restore); the script
-# bounds each step itself, and a tick killed half-way would leave orange as it found it mid-swap.
-TimeoutStartSec=infinity
+# A deploy takes minutes (two health waits of up to 180 s and soaks of 120 s, a dump and a restore, each bounded by
+# the script). A tick stopped at the limit ends its deploy as rollback_failed (its EXIT trap; a tick killed outright
+# is ended by the next one).
+TimeoutStartSec=1h

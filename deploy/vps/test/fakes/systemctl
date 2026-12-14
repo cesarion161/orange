@@ -1,24 +1,28 @@
 #!/usr/bin/env bash
 # The test's systemctl (deployer-test.sh): orange is "started" from whatever jar is live at $OPT/orange.jar. A fake
-# jar says how it behaves in its entry "behaviour": up, down, crash (systemd marks it failed), migrate-down (it
-# creates the table deployer_marker, as a migration would, and is not healthy). Every call is appended to
-# $FAKE_STATE/calls; the health server answers from $FAKE_STATE/health.
+# jar says how it behaves in its entry "behaviour":
+#   up, down; crash (systemd marks it failed); crashloop (healthy whenever asked, but systemd keeps restarting it:
+#   NRestarts rises at every look); migrate-down (it creates the table deployer_marker, as a migration would, and is
+#   not healthy).
+# Every call is appended to $FAKE_STATE/calls; the health server answers from $FAKE_STATE/health.
 set -euo pipefail
 : "${FAKE_STATE:?}" "${OPT:?}" "${PG_CONTAINER:?}"
 echo "$*" >> "$FAKE_STATE/calls"
+health() { cat "$FAKE_STATE/health" 2>/dev/null || echo none; }
 case "${1:-}" in
   stop)
     echo none > "$FAKE_STATE/health"
-    rm -f "$FAKE_STATE/failed"
+    rm -f "$FAKE_STATE/failed" "$FAKE_STATE/crashloop"
     ;;
   start|restart)
-    rm -f "$FAKE_STATE/failed"
+    rm -f "$FAKE_STATE/failed" "$FAKE_STATE/crashloop"
     behaviour=$(python3 -I -c 'import sys, zipfile; print(zipfile.ZipFile(sys.argv[1]).read("behaviour").decode().strip())' \
       "$OPT/orange.jar")
     case "$behaviour" in
       up) echo UP > "$FAKE_STATE/health" ;;
       down) echo DOWN > "$FAKE_STATE/health" ;;
       crash) echo none > "$FAKE_STATE/health"; touch "$FAKE_STATE/failed" ;;
+      crashloop) echo UP > "$FAKE_STATE/health"; touch "$FAKE_STATE/crashloop" ;;
       migrate-down)
         docker exec -i "$PG_CONTAINER" psql -U orange -d orange -v ON_ERROR_STOP=1 -q \
           -c 'CREATE TABLE deployer_marker (x int)' >/dev/null
@@ -28,6 +32,15 @@ case "${1:-}" in
     esac
     ;;
   is-failed) [ -f "$FAKE_STATE/failed" ] ;;
-  is-active) [ "$(cat "$FAKE_STATE/health" 2>/dev/null || echo none)" != none ] ;;
+  is-active)
+    if [ -f "$FAKE_STATE/failed" ]; then echo failed; exit 3; fi
+    if [ "$(health)" = none ]; then echo inactive; exit 3; fi
+    echo active
+    ;;
+  show)
+    n=$(cat "$FAKE_STATE/nrestarts" 2>/dev/null || echo 0)
+    if [ -f "$FAKE_STATE/crashloop" ]; then n=$((n + 1)); echo "$n" > "$FAKE_STATE/nrestarts"; fi
+    echo "$n"
+    ;;
   *) echo "fake systemctl: unexpected call: $*" >&2; exit 1 ;;
 esac

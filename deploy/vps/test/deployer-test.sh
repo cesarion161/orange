@@ -59,8 +59,10 @@ lacks() { # lacks <what> <needle> <haystack>
 fresh() {
   T=$(mktemp -d "$WORK/case.XXXXXX")
   mkdir -p "$T/opt" "$T/releases"
+  chmod 0755 "$T/opt"
   : > "$SERVER_STATE/calls"
   : > "$SERVER_STATE/pushes"
+  rm -f "$SERVER_STATE/failed" "$SERVER_STATE/crashloop" "$SERVER_STATE/nrestarts"
   echo none > "$SERVER_STATE/health"
   ID=$(new_uuid)
   HEAD=$(new_head)
@@ -85,23 +87,44 @@ INSERT INTO settings (key, value) VALUES ('deploy_hold', jsonb_build_object('dep
 INSERT INTO settings (key, value) VALUES ('paused', '{"reason": "the user"}');
 SQL
 }
+# set_jar <path> [sha]: the row's jar path (and its sha256, default the file's)
+set_jar() {
+  db -v id="$ID" -v jar="$1" -v sha="${2:-$(sha "$1")}" <<'SQL'
+UPDATE deploys SET jar_path = :'jar', jar_sha256 = :'sha' WHERE id = :'id';
+SQL
+}
 
+# The supervisor's environment for this case: DENV
+deployer_env() {
+  DENV=(FAKE_STATE="$SERVER_STATE" PG_CONTAINER="$PG_CONTAINER"
+    ORANGE_DEPLOYER_PSQL="docker exec -i $PG_CONTAINER psql -U orange -d orange -v ON_ERROR_STOP=1 -At"
+    ORANGE_DEPLOYER_PSQL_ADMIN="docker exec -i $PG_CONTAINER psql -U orange -d postgres -v ON_ERROR_STOP=1 -At"
+    PG_DUMP="docker exec $PG_CONTAINER pg_dump -U orange -Fc orange"
+    PG_RESTORE="docker exec -i $PG_CONTAINER pg_restore -U orange -d orange --exit-on-error"
+    SYSTEMCTL="$HERE/fakes/systemctl"
+    HEALTH_URL="http://127.0.0.1:$PORT/actuator/health" STATUS_URL="http://127.0.0.1:$PORT/api/status"
+    HEALTH_WAIT=4 SOAK=1 HEALTH_POLL=0.2
+    OPT="$T/opt" RELEASES_IN="$T/releases" DUMPS="$T/dumps" STATE_DIR="$T/state" ROOT_UID="$(id -u)"
+    LOG="$T/log/deploys.log" LOCK="$T/lock" ENV_FILE="$T/orange.env")
+}
 # tick [VAR=value...]: one run of the supervisor on this case's directories; its exit code in RC, stderr in $T/stderr
 tick() {
+  deployer_env
   set +e
-  env FAKE_STATE="$SERVER_STATE" PG_CONTAINER="$PG_CONTAINER" \
-    ORANGE_DEPLOYER_PSQL="docker exec -i $PG_CONTAINER psql -U orange -d orange -v ON_ERROR_STOP=1 -At" \
-    ORANGE_DEPLOYER_PSQL_ADMIN="docker exec -i $PG_CONTAINER psql -U orange -d postgres -v ON_ERROR_STOP=1 -At" \
-    PG_DUMP="docker exec $PG_CONTAINER pg_dump -U orange -Fc orange" \
-    PG_RESTORE="docker exec -i $PG_CONTAINER pg_restore -U orange -d orange --exit-on-error" \
-    SYSTEMCTL="$HERE/fakes/systemctl" \
-    HEALTH_URL="http://127.0.0.1:$PORT/actuator/health" STATUS_URL="http://127.0.0.1:$PORT/api/status" \
-    HEALTH_WAIT=4 SOAK=1 HEALTH_POLL=0.2 \
-    OPT="$T/opt" RELEASES_IN="$T/releases" DUMPS="$T/dumps" LOG="$T/log/deploys.log" LOCK="$T/lock" \
-    ENV_FILE="$T/orange.env" \
-    "$@" bash "$DEPLOYER" 2> "$T/stderr"
+  env "${DENV[@]}" "$@" bash "$DEPLOYER" 2>> "$T/stderr"
   RC=$?
   set -e
+}
+# tick_bg [VAR=value...]: the same in the background; its pid (the supervisor's bash itself) in BG
+tick_bg() {
+  deployer_env
+  env "${DENV[@]}" "$@" bash "$DEPLOYER" 2>> "$T/stderr" &
+  BG=$!
+}
+wait_log() { # wait_log <text>: until the case's log has it (at most 20 s)
+  local _
+  for _ in $(seq 1 200); do grep -qF -- "$1" "$T/log/deploys.log" 2>/dev/null && return 0; sleep 0.1; done
+  fail "the log never said '$1'"
 }
 
 status() { db -v id="$ID" <<'SQL'
@@ -121,8 +144,12 @@ item_pushed() { db -v key="$1" <<'SQL'
 SELECT CASE WHEN pushed_at IS NOT NULL THEN 'yes' ELSE 'no' END FROM attention_items WHERE dedupe_key = :'key'
 SQL
 }
-calls() { tr '\n' ';' < "$SERVER_STATE/calls"; }
+calls() { { grep -E '^(stop|start)' "$SERVER_STATE/calls" || true; } | tr '\n' ';'; }  # starts and stops only
+last_call() { { grep -E '^(stop|start)' "$SERVER_STATE/calls" || true; } | tail -n1; }
+pushes() { cat "$SERVER_STATE/pushes"; }
+push_count() { wc -l < "$SERVER_STATE/pushes" | tr -d ' '; }
 log_text() { cat "$T/log/deploys.log" 2>/dev/null || true; }
+exists() { if [ -e "$1" ] || [ -L "$1" ]; then echo yes; else echo no; fi; }
 
 test_healthy() {
   fresh up up
@@ -137,8 +164,9 @@ test_healthy() {
   eq "DEPLOYED" "$HEAD" "$(cat "$T/opt/DEPLOYED")"
   eq "hold cleared" "" "$(hold)"
   eq "the pause is untouched" '{"reason": "the user"}' "$(db -c "SELECT value::text FROM settings WHERE key = 'paused'")"
-  eq "stopped, then started" "stop orange;start orange;" "$(calls | sed 's/is-failed -q orange;//g')"
-  eq "no push" "" "$(cat "$SERVER_STATE/pushes")"
+  eq "stopped, then started" "stop orange;start orange;" "$(calls)"
+  eq "no push" "" "$(pushes)"
+  eq "no phase left" no "$(exists "$T/state/phase")"
   has "log" "healthy" "$(log_text)"
 }
 
@@ -151,13 +179,13 @@ test_unhealthy_rolls_back() {
   eq "the old jar is live" "$OLD_SHA" "$(sha "$T/opt/orange.jar")"
   eq "an urgent item" "deploy_rolled_back urgent open" "$(item "deploy_rolled_back:$ID")"
   eq "the item counts as pushed" yes "$(item_pushed "deploy_rolled_back:$ID")"
-  eq "one push" 1 "$(wc -l < "$SERVER_STATE/pushes" | tr -d ' ')"
-  has "to the topic" '"path": "/orange-test-topic"' "$(cat "$SERVER_STATE/pushes")"
-  has "with the token" '"authorization": "Bearer tk_test"' "$(cat "$SERVER_STATE/pushes")"
-  has "urgent" '"priority": "4"' "$(cat "$SERVER_STATE/pushes")"
+  eq "one push" 1 "$(push_count)"
+  has "to the topic" '"path": "/orange-test-topic"' "$(pushes)"
+  has "with the token" '"authorization": "Bearer tk_test"' "$(pushes)"
+  has "urgent" '"priority": "4"' "$(pushes)"
   eq "hold cleared" "" "$(hold)"
-  eq "DEPLOYED not written" no "$([ -e "$T/opt/DEPLOYED" ] && echo yes || echo no)"
-  has "orange runs again" "start orange" "$(calls | sed 's/.*stop orange;//')"
+  eq "DEPLOYED not written" no "$(exists "$T/opt/DEPLOYED")"
+  eq "orange runs again" "stop orange;start orange;stop orange;start orange;" "$(calls)"
 }
 
 test_crash_is_unhealthy_at_once() {
@@ -169,6 +197,15 @@ test_crash_is_unhealthy_at_once() {
   eq "row" rolled_back "$(status)"
   has "note says it failed" "failed" "$(column note)"
   eq "no wait for the health timeout" yes "$([ $(( $(date +%s) - t0 )) -lt 30 ] && echo yes || echo no)"
+  eq "the old jar is live" "$OLD_SHA" "$(sha "$T/opt/orange.jar")"
+}
+
+test_crash_loop_is_unhealthy() {
+  fresh up crashloop
+  tick
+  eq "exit" 0 "$RC"
+  eq "row (UP whenever asked, but restarted)" rolled_back "$(status)"
+  has "note says systemd restarted it" "restarted orange" "$(column note)"
   eq "the old jar is live" "$OLD_SHA" "$(sha "$T/opt/orange.jar")"
 }
 
@@ -189,7 +226,7 @@ test_migration_restores() {
   stopped=$(log_text | grep -n 'orange stopped' | head -n1 | cut -d: -f1)
   dumped=$(log_text | grep -n 'database dumped' | head -n1 | cut -d: -f1)
   eq "dumped after the stop" yes "$([ -n "$stopped" ] && [ -n "$dumped" ] && [ "$stopped" -lt "$dumped" ] && echo yes || echo no)"
-  has "log says dump then restore" "pg_restore" "$(log_text)"
+  has "log says restore" "pg_restore" "$(log_text)"
   eq "hold cleared" "" "$(hold)"
   eq "the pause came back with the dump" '{"reason": "the user"}' "$(db -c "SELECT value::text FROM settings WHERE key = 'paused'")"
   eq "an urgent item (filed after the restore)" "deploy_rolled_back urgent open" "$(item "deploy_rolled_back:$ID")"
@@ -202,25 +239,159 @@ test_rollback_fails() {
   eq "exit" 0 "$RC"
   eq "row" rollback_failed "$(status)"
   eq "a critical item" "rollback_failed critical open" "$(item "rollback_failed:$ID")"
-  eq "one push" 1 "$(wc -l < "$SERVER_STATE/pushes" | tr -d ' ')"
-  has "critical" '"priority": "5"' "$(cat "$SERVER_STATE/pushes")"
-  has "orange left stopped" ";stop orange;" ";$(calls | sed 's/is-failed -q orange;//g' | sed 's/.*start orange;//')"
-  eq "the last call stops orange" "stop orange" "$(grep -v is-failed "$SERVER_STATE/calls" | tail -n1)"
+  eq "one push" 1 "$(push_count)"
+  has "critical" '"priority": "5"' "$(pushes)"
+  eq "orange left stopped" "stop orange" "$(last_call)"
   eq "hold kept" "$ID" "$(hold)"
+}
+
+test_term_mid_health() {
+  fresh up down
+  local t0
+  tick_bg HEALTH_WAIT=60
+  wait_log "starting orange"
+  sleep 0.5
+  t0=$(date +%s)
+  kill -TERM "$BG"
+  wait "$BG" || true
+  eq "the tick ends at once" yes "$([ $(( $(date +%s) - t0 )) -lt 10 ] && echo yes || echo no)"
+  eq "row" rollback_failed "$(status)"
+  has "note says it stopped half-way" "stopped (exit 143)" "$(column note)"
+  eq "orange started with the jar in place" "start orange" "$(last_call)"
+  eq "one push" 1 "$(push_count)"
+  has "critical" '"priority": "5"' "$(pushes)"
+  eq "a critical item" "rollback_failed critical open" "$(item "rollback_failed:$ID")"
+  eq "hold kept" "$ID" "$(hold)"
+  eq "no phase left" no "$(exists "$T/state/phase")"
+}
+
+test_term_mid_restore() {
+  fresh up migrate-down true
+  local t0 dump
+  tick_bg PG_RESTORE="sleep 30"
+  wait_log "restoring the database"
+  sleep 2
+  t0=$(date +%s)
+  kill -TERM "$BG"
+  wait "$BG" || true
+  eq "the tick ends at once" yes "$([ $(( $(date +%s) - t0 )) -lt 10 ] && echo yes || echo no)"
+  eq "orange left stopped" "stop orange" "$(last_call)"
+  eq "one push" 1 "$(push_count)"
+  has "critical" '"priority": "5"' "$(pushes)"
+  has "about the restore" "restored the database" "$(pushes)"
+  has "log says it stays stopped" "orange stays stopped" "$(log_text)"
+  eq "the phase stays (the row could not be written)" "$ID restoring" "$(cat "$T/state/phase" 2>/dev/null || true)"
+  # The user restores the dump; the next tick ends the deploy from the phase and still does not start orange.
+  dump=$(find "$T/dumps" -name '*.dump' -type f | head -n1)
+  docker exec -i "$PG_CONTAINER" psql -U orange -d postgres -v ON_ERROR_STOP=1 -X -q \
+    -c 'DROP DATABASE IF EXISTS orange WITH (FORCE)' -c 'CREATE DATABASE orange OWNER orange'
+  docker exec -i "$PG_CONTAINER" pg_restore -U orange -d orange --exit-on-error < "$dump"
+  : > "$SERVER_STATE/calls"
+  : > "$SERVER_STATE/pushes"
+  tick
+  eq "next tick: exit" 0 "$RC"
+  eq "next tick: row" rollback_failed "$(status)"
+  eq "next tick: orange not started" "" "$(calls)"
+  eq "next tick: a critical item" "rollback_failed critical open" "$(item "rollback_failed:$ID")"
+}
+
+test_recovers_a_dead_tick() {
+  fresh up up
+  db -v id="$ID" <<'SQL'
+UPDATE deploys SET status = 'deploying' WHERE id = :'id';
+SQL
+  mv "$T/opt/orange.jar" "$T/opt/orange.jar.prev"   # killed between the two moves of the swap
+  tick
+  eq "exit" 0 "$RC"
+  eq "row" rollback_failed "$(status)"
+  has "note says a tick died" "died" "$(column note)"
+  eq "the jar is back in place" "$OLD_SHA" "$(sha "$T/opt/orange.jar")"
+  eq "orange started" "start orange;" "$(calls)"
+  has "critical push" '"priority": "5"' "$(pushes)"
+  eq "a critical item" "rollback_failed critical open" "$(item "rollback_failed:$ID")"
+  eq "hold kept" "$ID" "$(hold)"
+}
+
+test_recovers_a_dead_tick_left_stopped() {
+  fresh up up
+  db -v id="$ID" <<'SQL'
+UPDATE deploys SET status = 'deploying' WHERE id = :'id';
+SQL
+  mkdir -p "$T/state"
+  printf '%s leave_stopped\n' "$ID" > "$T/state/phase"
+  tick
+  eq "exit" 0 "$RC"
+  eq "row" rollback_failed "$(status)"
+  eq "orange not started" "" "$(calls)"
+  has "critical push" '"priority": "5"' "$(pushes)"
+}
+
+# refused <what> <note>: the deploy was refused before orange was touched
+refused() {
+  eq "$1: exit" 0 "$RC"
+  eq "$1: row" build_failed "$(status)"
+  has "$1: note" "$2" "$(column note)"
+  eq "$1: orange never stopped" "" "$(calls)"
+  eq "$1: nothing copied" "" "$(ls -A "$T/opt/releases" 2>/dev/null || true)"
+  eq "$1: the old jar is live" "$OLD_SHA" "$(sha "$T/opt/orange.jar")"
+  eq "$1: a normal item" "deploy_failed normal open" "$(item "deploy_failed:$ID")"
+  eq "$1: hold cleared" "" "$(hold)"
 }
 
 test_jar_changed() {
   fresh up up
   echo "different" >> "$NEW_JAR"
   tick
-  eq "exit" 0 "$RC"
-  eq "row" build_failed "$(status)"
-  eq "note" "jar changed" "$(column note)"
-  eq "orange never stopped" "" "$(calls)"
-  eq "the old jar is live" "$OLD_SHA" "$(sha "$T/opt/orange.jar")"
-  eq "no copy left in root's releases" "" "$(ls -A "$T/opt/releases" 2>/dev/null || true)"
-  eq "a normal item" "deploy_failed normal open" "$(item "deploy_failed:$ID")"
-  eq "hold cleared" "" "$(hold)"
+  refused "sha mismatch" "jar changed"
+  eq "the note is exactly" "jar changed" "$(column note)"
+}
+
+test_refuses_what_is_not_a_jar_of_orange() {
+  fresh up up
+  mv "$NEW_JAR" "$T/elsewhere.jar"
+  ln -s "$T/elsewhere.jar" "$NEW_JAR"
+  set_jar "$NEW_JAR" "$(sha "$T/elsewhere.jar")"
+  tick
+  refused "a symlinked jar" "jar missing"
+
+  fresh up up
+  mv "$NEW_JAR" "$T/outside.jar"
+  set_jar "$T/releases/../outside.jar" "$(sha "$T/outside.jar")"
+  tick
+  refused "a jar path with ../" "jar missing"
+
+  fresh up up
+  mkdir "$T/releases/sub"
+  mv "$NEW_JAR" "$T/releases/sub/x.jar"
+  set_jar "$T/releases/sub/x.jar"
+  tick
+  refused "a jar path with a /" "jar missing"
+
+  fresh up up
+  rm "$NEW_JAR"
+  mkfifo "$NEW_JAR"
+  set_jar "$NEW_JAR" "$(printf '0%.0s' $(seq 1 64))"
+  tick
+  refused "a FIFO" "jar missing"
+
+  fresh up up
+  db -v id="$ID" <<'SQL'
+UPDATE deploys SET head_sha = '../../etc/evil' WHERE id = :'id';
+SQL
+  tick
+  refused "a head that is not hex" "head is not a commit id"
+
+  fresh up up
+  python3 -I -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.writestr("x.txt", "x"); z.close()' "$NEW_JAR"
+  set_jar "$NEW_JAR"
+  tick
+  refused "a zip that is no Spring Boot jar" "not a Spring Boot jar"
+
+  fresh up up
+  chmod 0777 "$T/opt"
+  tick
+  refused "OPT writable by others" "writable by others"
+  chmod 0755 "$T/opt"
 }
 
 test_db_down() {
@@ -228,19 +399,34 @@ test_db_down() {
   tick ORANGE_DEPLOYER_PSQL="docker exec -i $PG_CONTAINER psql -U orange -d no_such_database -v ON_ERROR_STOP=1 -At"
   eq "exit" 0 "$RC"
   eq "no systemctl call" "" "$(calls)"
-  has "log line" "database" "$(log_text)"
+  has "log line with psql's error" "the database does not answer" "$(log_text)"
+  has "psql's error is logged, not read as a row" "no_such_database" "$(log_text)"
+  lacks "no row was read" "cannot be read" "$(log_text)"
   eq "row untouched" ready "$(status)"
+}
+
+test_unreadable_row() {
+  fresh up up
+  printf '#!/bin/sh\ncat > /dev/null\nprintf "garbage\\037x\\n"\n' > "$T/garbage-psql"
+  chmod +x "$T/garbage-psql"
+  tick ORANGE_DEPLOYER_PSQL="$T/garbage-psql"
+  tick ORANGE_DEPLOYER_PSQL="$T/garbage-psql"
+  eq "exit" 0 "$RC"
+  has "logged" "cannot be read" "$(log_text)"
+  eq "one critical push for the two ticks" 1 "$(push_count)"
+  has "critical" '"priority": "5"' "$(pushes)"
+  eq "no systemctl call" "" "$(calls)"
 }
 
 test_lock() {
   fresh up up
-  tick SOAK=4 &
-  local first=$!
-  for _ in $(seq 1 100); do grep -q 'start orange' "$SERVER_STATE/calls" && break; sleep 0.1; done
-  local t0 second_rc
+  tick_bg SOAK=4
+  local first=$BG t0 second_rc
+  wait_log "starting orange"
   t0=$(date +%s)
   set +e
-  env LOCK="$T/lock" LOG="$T/log/deploys.log" ORANGE_DEPLOYER_PSQL=false SYSTEMCTL=false bash "$DEPLOYER" 2> "$T/stderr2"
+  env LOCK="$T/lock" LOG="$T/log/deploys.log" STATE_DIR="$T/state" ORANGE_DEPLOYER_PSQL=false SYSTEMCTL=false \
+    bash "$DEPLOYER" 2> "$T/stderr2"
   second_rc=$?
   set -e
   eq "the second tick exits 0" 0 "$second_rc"
@@ -265,15 +451,22 @@ test_keeps_last() {
   tick
   eq "row" healthy "$(status)"
   eq "5 jars" 5 "$(find "$T/opt/releases" -name '*.jar' -type f | wc -l | tr -d ' ')"
-  eq "the new jar kept" yes "$([ -f "$T/opt/releases/$HEAD.jar" ] && echo yes || echo no)"
-  eq "the oldest jar gone" no "$([ -e "$T/opt/releases/old1.jar" ] && echo yes || echo no)"
+  eq "the new jar kept" yes "$(exists "$T/opt/releases/$HEAD.jar")"
+  eq "the oldest jar gone" no "$(exists "$T/opt/releases/old1.jar")"
   eq "3 dumps" 3 "$(find "$T/dumps" -name '*.dump' -type f | wc -l | tr -d ' ')"
-  eq "the new dump kept" yes "$([ -f "$(column dump_path)" ] && echo yes || echo no)"
+  eq "the new dump kept" yes "$(exists "$(column dump_path)")"
 }
 
-CASES=${*:-healthy unhealthy_rolls_back crash_is_unhealthy_at_once migration_restores rollback_fails jar_changed db_down lock keeps_last}
+CASES=${*:-healthy unhealthy_rolls_back crash_is_unhealthy_at_once crash_loop_is_unhealthy migration_restores
+  rollback_fails term_mid_health term_mid_restore recovers_a_dead_tick recovers_a_dead_tick_left_stopped jar_changed
+  refuses_what_is_not_a_jar_of_orange db_down unreadable_row lock keeps_last}
 for CASE in $CASES; do
+  before=$FAILED
+  FAILED=0
   "test_$CASE" || fail "the case stopped with an error"
-  if [ -n "${T:-}" ] && [ -f "$T/stderr" ] && [ "$FAILED" = 1 ]; then sed "s/^/  stderr: /" "$T/stderr"; fi
+  if [ "$FAILED" = 1 ] && [ -n "${T:-}" ]; then
+    sed "s/^/  stderr: /" "$T/stderr" 2>/dev/null || true
+  fi
+  [ "$before" = 0 ] || FAILED=1
 done
 if [ "$FAILED" = 0 ]; then echo "all passed"; else echo "FAILED"; exit 1; fi
