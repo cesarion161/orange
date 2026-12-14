@@ -302,8 +302,8 @@ orange:
       # for a dependency cache. Whatever is mounted here is shared by every run.
       volumes: []
   images:
-    # Where project images are built: sysbox (a builder container) or host.
-    builder: sysbox
+    # Where project images are built: sysbox (a builder container) or host (development only).
+    builder: ${ORANGE_IMAGES_BUILDER:sysbox}
     # orange's layer on the classpath, and the Claude Code version it installs.
     layer: worker/orange-layer.Dockerfile
     claude-version: 2.1.322

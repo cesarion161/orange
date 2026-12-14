@@ -109,6 +109,7 @@ Before any code, one read-mostly session on the VPS settles what the docs do not
    - It is validated: no leading `-`, no spaces, not orange's tag prefix.
    - It is only ever a `FROM`, so orange's layer always goes on top.
    - The user may also set `evidence` explicitly. Neither needs detection.
+   - Only the user sets it (final review I6): from a chat, any value but `default` is on the critical list (a tap, or the typed `set worker-image [of P] to <image>`; audited, with undo). It repoints the base of every run and every check of the project, as a fragment does. `default` takes no fragment: it is the way out of one that does not build.
 2. **`devcontainer.json`**, in the spec's order: `.devcontainer/devcontainer.json`, `.devcontainer.json`, `.devcontainer/<one folder>/devcontainer.json` (the first in sorted order) ([spec](https://containers.dev/implementors/spec/), [reference](https://containers.dev/implementors/json_reference/)). It is JSONC.
    - `image` becomes the base.
    - `build.dockerfile` with `build.args` becomes the base stage. `${localEnv:…}` in the args is refused.
@@ -122,7 +123,8 @@ Before any code, one read-mostly session on the VPS settles what the docs do not
    - `Cargo.toml`: `rust:<channel>-bookworm`.
    
    **Several candidates** (orange-ai has `orange/gradlew` and `snake/Cargo.toml`): the directory the project's `evidence` command enters (`cd orange && …` picks `orange/`). Without one, the language of the first command `EvidenceDetector` finds. Failing that, the first in this order: Java, Node, Python, Go, Rust. The record names the others it left out. They come from `.orange/worker.Dockerfile`, or the user sets `worker-image`.
-4. **Nothing found:** the default image. That is no failure and files no item.
+4. **A committed `.orange/worker.Dockerfile` and nothing above** (final review I5): a plain image on `debian:bookworm-slim` with the fragment, and candidates for changes of it, like any other source.
+5. **Nothing found:** the default image. That is no failure and files no item.
 
 **Settled as builder's calls:**
 - A root `Dockerfile` is **not** an input. An app's Dockerfile builds a runtime image, often a JRE or distroless one.
@@ -140,13 +142,13 @@ Before any code, one read-mostly session on the VPS settles what the docs do not
 FROM <base>                          # or the devcontainer Dockerfile's stages
 <.orange/worker.Dockerfile, if any>  # the repo's extra layers, as root
 <orange's layer>                     # after the repo's: apt git ripgrep ca-certificates curl iptables(docker variant);
-                                     # /opt/orange/bin: claude (pinned, checksummed), entry, and for the docker
+                                     # /opt/orange/bin: claude (pinned version, checked by --version), entry, and for the docker
                                      # variant Docker's static binaries; the agent user with orange's uid:gid
 USER <uid>:<gid>
 ENTRYPOINT []                        # reset; orange passes --entrypoint on every run anyway
 ```
 
-- **orange's layer comes after the repo's** (a change from the first draft), so a fragment cannot replace what orange installs.
+- **orange's layer comes after the repo's** (a change from the first draft), so no fragment line can override what orange's layer sets. A fragment still runs first, as root, and shapes what that layer's commands and every later process run with (`/bin/sh`, `/etc/ld.so.preload`, `ENV`): the mandatory review of a fragment change (§6.5) is the guard, not the order. (Final review: `claude` is installed by its installer at the pinned version and checked by `--version`; there is no checksum of its own.)
 - **The entrypoint is always orange's.** `DockerCommand` passes `--entrypoint /opt/orange/bin/entry` on every container it starts, project image or default. A base's or a fragment's `ENTRYPOINT` (eclipse-temurin's, node's, or a malicious one) never wraps a command.
 - **`entry`** does three things:
   1. prints a per-container nonce (from orange, in the environment) to stderr before anything else. That is the out-of-band signal of §6.6;
@@ -188,8 +190,8 @@ ENTRYPOINT []                        # reset; orange passes --entrypoint on ever
 - **Where.** In a **sysbox builder container** (the user's decision U1):
   - `docker run --runtime=sysbox-runc --rm -i` on the run network, from `orange-builder:local`. That is the pinned `docker:<v>-dind` digest, which the deploy pulls (orange still never pulls by itself);
   - `--memory 3g --cpus 3` and no mounts;
-  - orange writes the context tar to its stdin. Inside, a fresh `dockerd` runs `docker build -`, then `docker save`s to stdout, with logs on stderr;
-  - orange pipes stdout into the host's `docker load`, then runs the smoke checks.
+  - orange writes the context tar to its stdin. Inside, a fresh `dockerd` builds the unpacked context (`docker build` of `/ctx/base`, then `/ctx/fragment`), then `docker save`s to stdout, with logs on stderr;
+  - orange writes stdout to a file under the run's directory and reads the names in it (`manifest.json`, `index.json`, `repositories`): only an archive that names exactly the tag it built is given to the host's `docker load -i`, anything else fails the build for good (final review I4: an escape from a build into its builder could otherwise overwrite any image of the host, the default image among them). Then the smoke checks.
   
   `docker load` parsing a tar that repo code produced is the remaining surface. It is the daemon's own image parsing, as for any pulled image.
 - **Root in sysbox for every build** (builder's call, accepted explicitly). A Dockerfile's `RUN` lines run as root in every builder there is. The alternatives are worse or unusable:
