@@ -147,7 +147,9 @@ it (healthy within 180 s, still healthy after 120 s more). A version that is not
 (the previous jar, and the database from the dump) with a push. Under `auto` a change that adds a
 migration or touches a guard path (the project's `risk-paths`), or whose diff cannot be read, asks you
 first with one `deploy_approval` item; under `ask` every deploy does, and so does `auto` while the
-project has no `risk-paths` of its own ("no risk-paths set: every deploy asks until they are"). orange is
+project has no risk paths in force, neither its own `risk-paths` nor the global `orange.routing.risk.paths`
+("no risk-paths set: every deploy asks until they are"). A deploy is approved only with a tap in the web
+inbox, never from a chat or the steering tab (they may drop one). orange is
 down for about a minute per deploy.
 
 The supervisor is root and orange is not, but `orange` is in the `docker` group (it always was: it starts
@@ -179,12 +181,14 @@ All of it is in `/var/log/orange/deploys.log`, one line per step, and in `orange
   `ready`: nothing new starts (`orange_status` shows a `deploy hold:` line) until the supervisor takes
   it, which it does not with its timer disabled. After 5 minutes orange files an urgent `deploy_stuck`
   item. Start the timer (`systemctl enable --now orange-deployer.timer`) and look at its log, or run
-  `orange_resume`: it drops the `ready` deploy and lifts its hold (`orange_deploy_now` asks for it
+  `orange_resume`: it drops a deploy `ready` for more than 5 minutes and lifts its hold (`orange_deploy_now` asks for it
   again later). A deploy `deploying` for more than 70 minutes files the same item; `orange_resume`
   does not touch it (the supervisor's next tick ends it).
 - **`rollback_failed`** (a critical push): the new version was not healthy and neither was the rollback,
-  or the supervisor stopped half-way. orange is stopped when the rollback or a restore failed; when a
-  tick stopped in another step it was started with whichever jar was in place, which may be the new one.
+  or the supervisor stopped half-way after the swap. orange is stopped when the rollback or a restore
+  failed; when a tick stopped in another step it was started with whichever jar was in place, which may
+  be the new one. A tick that stopped before the swap changed nothing: that deploy is `rolled_back`
+  ("stopped before the swap; nothing changed") with a normal push, and orange runs as it did.
   The deploy hold stays, and no other deploy goes past its approval, until you lift it. Look at the log,
   `systemctl status orange` and `/opt/orange/orange.jar` (against `orange.jar.prev` and
   `/opt/orange/releases`), put the jar you want in place and start orange, check that it runs the
@@ -194,8 +198,10 @@ All of it is in `/var/log/orange/deploys.log`, one line per step, and in `orange
   restore) before you start orange. `setup.sh` refuses to run until `/var/lib/orange-deployer/phase`
   no longer says `restoring` or `leave_stopped` and `/var/lib/orange-deployer/restoring` is gone: remove
   both once the database and the version are checked.
-- **A tick killed during a restore** (SIGKILL, out of memory, power lost) sends no push when the
-  database it was restoring cannot be read: the next tick only logs that the database does not answer.
+- **A tick killed during a restore** (SIGKILL, out of memory, power lost): the next tick sees the
+  restoring marker before it asks the database and sends one critical push ("orange is stopped and will
+  not start by itself"), whether or not the database answers; it does not repeat it for the same
+  incident.
   While it restores, the supervisor keeps `/var/lib/orange-deployer/restoring`, and leaves it when the
   restore failed or the tick died: `orange.service` does not start while it exists (also not at boot),
   and `setup.sh` refuses to run. Signs: `/var/lib/orange-deployer/phase` reads `<deploy id> restoring`,
@@ -219,9 +225,10 @@ All of it is in `/var/log/orange/deploys.log`, one line per step, and in `orange
   `rollback_failed`, which holds orange until `orange_resume`.
 - **A setup killed half-way** (no exit trap ran) leaves the supervisor's timer stopped: rerun
   `deploy/deploy.sh`, or `systemctl start orange-deployer.timer`.
-- **A laptop deploy supersedes open self-deploys.** Every deploy between `approved` and `ready` becomes
-  `superseded` ("a laptop deploy replaced it") and its hold goes; a `rollback_failed` hold stays until
-  `orange_resume`. The next new head on GitHub is a deploy again.
+- **A laptop deploy supersedes open self-deploys.** Every deploy between `approved` and `ready`, and a
+  `deploying` row a dead tick left, becomes `superseded` ("a laptop deploy replaced it") and its hold
+  goes; a `rollback_failed` hold stays until `orange_resume`. The next new head on GitHub is a deploy
+  again.
 
 ## Where things are
 
