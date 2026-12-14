@@ -5,7 +5,6 @@ import com.ai.orange.events.EventRepository;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
-import com.ai.orange.project.SpaceService;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunOutcome;
 import com.ai.orange.run.RunRepository;
@@ -41,7 +40,6 @@ public class SessionJudgement {
     private final SessionRepository sessions;
     private final SessionService sessionService;
     private final VerdictRepository verdicts;
-    private final SpaceService space;
     private final Conventions conventions;
     private final EventRepository inbox;
     private final RunRepository runs;
@@ -50,13 +48,12 @@ public class SessionJudgement {
     private final SessionClosing closing;
 
     public SessionJudgement(SessionRepository sessions, SessionService sessionService, VerdictRepository verdicts,
-                            SpaceService space, Conventions conventions, EventRepository inbox, RunRepository runs,
+                            Conventions conventions, EventRepository inbox, RunRepository runs,
                             SchedulerPause pause, JudgeProperties props, SessionClosing closing) {
         this.closing = closing;
         this.sessions = sessions;
         this.sessionService = sessionService;
         this.verdicts = verdicts;
-        this.space = space;
         this.conventions = conventions;
         this.inbox = inbox;
         this.runs = runs;

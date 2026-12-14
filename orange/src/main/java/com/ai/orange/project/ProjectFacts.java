@@ -12,11 +12,19 @@ import java.util.Map;
  * @param project     null when what is decided belongs to no project
  * @param items       the active space items that apply
  * @param conventions each convention key in force, with its value as JSON, in the order asked for
+ * @param conventionsSetAt when each convention set by someone (not a built-in default) was set
  */
-public record ProjectFacts(Project project, List<SpaceItem> items, Map<String, String> conventions) {
+public record ProjectFacts(Project project, List<SpaceItem> items, Map<String, String> conventions,
+                           Map<String, java.time.OffsetDateTime> conventionsSetAt) {
 
     public ProjectFacts {
         items = items == null ? List.of() : List.copyOf(items);
         conventions = conventions == null ? Map.of() : java.util.Collections.unmodifiableMap(new LinkedHashMap<>(conventions));
+        conventionsSetAt = conventionsSetAt == null ? Map.of() : Map.copyOf(conventionsSetAt);
+    }
+
+    /** Facts without the times conventions were set. */
+    public ProjectFacts(Project project, List<SpaceItem> items, Map<String, String> conventions) {
+        this(project, items, conventions, null);
     }
 }

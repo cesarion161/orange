@@ -41,6 +41,14 @@ public class Conventions {
         return global(key);
     }
 
+    /** When the value in force was set; empty for a built-in default. */
+    public Optional<java.time.OffsetDateTime> setAt(String key, UUID projectId, UUID sessionId) {
+        if (projectId == null || GLOBAL_ONLY.contains(key)) return Optional.empty();
+        Optional<SpaceItem> item = sessionId == null ? Optional.empty() : space.activeConvention(projectId, sessionId, key);
+        if (item.isEmpty()) item = space.activeConvention(projectId, null, key);
+        return item.map(SpaceItem::createdAt);
+    }
+
     public Optional<JsonNode> global(String key) {
         return Optional.ofNullable(defaults.get(key));
     }

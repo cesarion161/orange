@@ -89,16 +89,25 @@ public class SessionRepository {
     }
 
     /** One applied event, as the judge's prompt shows it. */
-    public record Turn(String type, String payload) {}
+    public record Turn(String type, String payload, java.time.OffsetDateTime at) {}
 
-    /** The session's latest prompts and stops, oldest first. */
-    public List<Turn> recentTurns(UUID sessionId, int limit) {
-        List<Turn> turns = new java.util.ArrayList<>(dsl.select(SESSION_EVENTS.TYPE, SESSION_EVENTS.PAYLOAD)
+    /** The session's latest stops, oldest first. */
+    public List<Turn> recentStops(UUID sessionId, int limit) {
+        return recent(sessionId, NeutralEvent.STOPPED, limit);
+    }
+
+    /** The user's latest prompts in the session, oldest first. */
+    public List<Turn> recentUserPrompts(UUID sessionId, int limit) {
+        return recent(sessionId, NeutralEvent.USER_PROMPT, limit);
+    }
+
+    private List<Turn> recent(UUID sessionId, String type, int limit) {
+        List<Turn> turns = new java.util.ArrayList<>(dsl.select(SESSION_EVENTS.TYPE, SESSION_EVENTS.PAYLOAD,
+                        SESSION_EVENTS.RECEIVED_AT)
                 .from(SESSION_EVENTS)
-                .where(SESSION_EVENTS.SESSION_ID.eq(sessionId)
-                        .and(SESSION_EVENTS.TYPE.in(NeutralEvent.USER_PROMPT, NeutralEvent.STOPPED)))
+                .where(SESSION_EVENTS.SESSION_ID.eq(sessionId).and(SESSION_EVENTS.TYPE.eq(type)))
                 .orderBy(SESSION_EVENTS.ID.desc()).limit(limit)
-                .fetch(r -> new Turn(r.value1(), r.value2().data())));
+                .fetch(r -> new Turn(r.value1(), r.value2().data(), r.value3())));
         java.util.Collections.reverse(turns);
         return turns;
     }
