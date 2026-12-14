@@ -171,6 +171,25 @@ class DeployHoldIT {
     }
 
     @Test
+    void theDrainNeverReplacesAFailedRollbacksHold() {
+        Deploy failed = deploy(Deploy.ROLLBACK_FAILED);
+        hold.set(failed.id());
+        Deploy draining = deploy(Deploy.DRAINING);
+
+        drain.sweep();
+        assertThat(hold.stored()).hasValueSatisfying(h -> assertThat(h.deployId()).isEqualTo(failed.id()));
+        assertThat(status(draining)).isEqualTo(Deploy.DRAINING);
+        assertThat(deploys.findById(draining.id()).orElseThrow().note()).isEqualTo(DeployService.FAILED_ROLLBACK_WAIT);
+
+        dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(draining.id())).execute();
+        Deploy built = deploy(Deploy.BUILT);
+        service.advance(built.id());
+        assertThat(hold.stored()).hasValueSatisfying(h -> assertThat(h.deployId()).isEqualTo(failed.id()));
+        assertThat(status(built)).isEqualTo(Deploy.BUILT);
+        assertThat(deploys.findById(built.id()).orElseThrow().note()).isEqualTo(DeployService.FAILED_ROLLBACK_WAIT);
+    }
+
+    @Test
     void holdKeepsOtherPause() {
         OffsetDateTime until = OffsetDateTime.now().plusHours(3).truncatedTo(ChronoUnit.SECONDS);
         pause.pause("plan_limit", until);

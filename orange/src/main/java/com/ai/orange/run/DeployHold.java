@@ -61,11 +61,22 @@ public class DeployHold {
         return read();
     }
 
-    /** Holds for {@code deployId}; a hold already set for it keeps its {@code since}. In the caller's transaction, under the gate's lock. */
-    public synchronized void set(UUID deployId) {
+    /**
+     * Holds for {@code deployId}; a hold already set for it keeps its {@code since}. Never replaces the hold of a
+     * deploy whose rollback failed: only the user's resume lifts that. In the caller's transaction, under the gate's
+     * lock.
+     *
+     * @return whether {@code deployId} holds now
+     */
+    public synchronized boolean set(UUID deployId) {
         lockExclusive();
         Optional<Hold> existing = read();
-        if (existing.isPresent() && deployId.equals(existing.get().deployId())) return;
+        if (existing.isPresent() && deployId.equals(existing.get().deployId())) return true;
+        if (existing.isPresent() && failed(existing.get())) {
+            log.warn("deploy hold: deploy {} does not replace the hold of deploy {}, whose rollback failed", deployId,
+                    existing.get().deployId());
+            return false;
+        }
         existing.ifPresent(h -> log.warn("deploy hold: deploy {} replaces the hold of deploy {}", deployId,
                 h.deployId()));
         JSONB value = JSONB.valueOf(Json.mapper().createObjectNode().put("deploy_id", deployId.toString())
@@ -78,6 +89,17 @@ public class DeployHold {
                 .set(SETTINGS.VALUE, value)
                 .execute();
         log.info("deploy hold set for deploy {}: nothing new starts", deployId);
+        return true;
+    }
+
+    /** The deploy whose failed rollback holds orange until the user resumes, if one does. */
+    public Optional<UUID> failedRollback() {
+        return read().filter(this::failed).map(Hold::deployId);
+    }
+
+    private boolean failed(Hold h) {
+        return h.deployId() != null
+                && dsl.fetchExists(DEPLOYS, DEPLOYS.ID.eq(h.deployId()).and(DEPLOYS.STATUS.eq(ROLLBACK_FAILED)));
     }
 
     /** Lifts the hold when it is {@code deployId}'s (never another deploy's, never the pause). */
@@ -110,8 +132,7 @@ public class DeployHold {
         Optional<Hold> h = read();
         if (h.isEmpty() || h.get().deployId() == null) return Optional.empty();
         UUID id = h.get().deployId();
-        boolean failed = dsl.fetchExists(DEPLOYS, DEPLOYS.ID.eq(id).and(DEPLOYS.STATUS.eq(ROLLBACK_FAILED)));
-        if (!failed || !delete()) return Optional.empty();
+        if (!failed(h.get()) || !delete()) return Optional.empty();
         log.info("deploy hold of deploy {} (rollback_failed) lifted by the user's resume", id);
         return Optional.of(id);
     }

@@ -74,7 +74,10 @@ public class DeployDrain implements DeployStep {
      */
     @Override
     public Optional<String> start(Deploy d) {
-        hold.set(d.id());
+        if (!hold.set(d.id())) {
+            deploys.note(d.id(), DeployService.FAILED_ROLLBACK_WAIT);
+            return Optional.empty();
+        }
         draining = true;
         log.info("deploy {}: built; nothing new starts while it drains", d.id());
         return Optional.of(Deploy.DRAINING);
@@ -113,7 +116,10 @@ public class DeployDrain implements DeployStep {
     Optional<String> drained(Deploy d) {
         DeployHold.Hold h = hold.stored().filter(x -> d.id().equals(x.deployId())).orElse(null);
         if (h == null) {
-            hold.set(d.id());
+            if (!hold.set(d.id())) {
+                deploys.note(d.id(), DeployService.FAILED_ROLLBACK_WAIT);
+                return Optional.empty();
+            }
             h = hold.stored().orElseThrow();
         }
         draining = true;

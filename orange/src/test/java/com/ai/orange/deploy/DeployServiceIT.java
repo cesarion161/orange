@@ -5,6 +5,7 @@ import static com.ai.orange.db.jooq.Tables.CHATS;
 import static com.ai.orange.db.jooq.Tables.CHAT_ACTIONS;
 import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
+import static com.ai.orange.db.jooq.Tables.SETTINGS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -25,6 +26,7 @@ import com.ai.orange.project.ProjectService;
 import com.ai.orange.project.SpaceService;
 import com.ai.orange.repo.FakeGithub;
 import com.ai.orange.repo.RepoKey;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
@@ -143,6 +145,7 @@ class DeployServiceIT {
     @Autowired ChatRepository chats;
     @Autowired RunRepository runs;
     @Autowired DSLContext dsl;
+    @Autowired DeployHold hold;
 
     final List<Project> made = new ArrayList<>();
     final List<UUID> runIds = new ArrayList<>();
@@ -411,6 +414,33 @@ class DeployServiceIT {
 
         assertThat(fresh(asked).status()).isEqualTo(Deploy.ASKING);
         assertThat(items.findById(item.id()).orElseThrow().status()).isNotEqualTo(AttentionItem.RESOLVED);
+    }
+
+    @Test
+    void aFailedRollbackHoldsApprovedDeploysUntilTheUserResumes() throws Exception {
+        Self s = self("auto", true);
+        UUID failed = dsl.insertInto(DEPLOYS).set(DEPLOYS.PROJECT_ID, s.project().id()).set(DEPLOYS.HEAD_SHA, "1".repeat(40))
+                .set(DEPLOYS.STATUS, Deploy.ROLLBACK_FAILED).set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID)
+                .fetchOne(DEPLOYS.ID);
+        hold.set(failed);
+        try {
+            GITHUB.commit(s.key(), "main", "a.txt", "a\n");
+            STEP.set("build");
+            Deploy d = service.check(s.project().id()).orElseThrow();
+
+            assertThat(fresh(d).status()).isEqualTo(Deploy.APPROVED);
+            assertThat(fresh(d).note()).isEqualTo(DeployService.FAILED_ROLLBACK_WAIT);
+            service.sweep();
+            assertThat(fresh(d).status()).isEqualTo(Deploy.APPROVED);
+            assertThat(hold.stored()).hasValueSatisfying(h -> assertThat(h.deployId()).isEqualTo(failed));
+
+            assertThat(hold.liftFailed()).contains(failed);
+            service.advance(d.id());
+            assertThat(fresh(d).status()).as("the user resumed: it proceeds").isEqualTo(Deploy.BUILDING);
+            assertThat(fresh(d).note()).isNull();
+        } finally {
+            dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
+        }
     }
 
     @Test

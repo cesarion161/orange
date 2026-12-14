@@ -13,6 +13,7 @@ import com.ai.orange.repo.Mirrors;
 import com.ai.orange.repo.Repo;
 import com.ai.orange.repo.RepoKey;
 import com.ai.orange.routing.RiskPaths;
+import com.ai.orange.run.DeployHold;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +45,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class DeployService implements AttentionResolver {
 
+    /** Why an approved deploy waits while a failed rollback holds orange (R7 spec §5.6 step 6). */
+    public static final String FAILED_ROLLBACK_WAIT = "waiting: a failed rollback holds orange until orange_resume";
+
     /** The most steps one {@link #advance} takes a deploy through. */
     static final int MAX_STEPS = 5;
 
@@ -66,12 +70,13 @@ public class DeployService implements AttentionResolver {
     private final RiskPaths riskPaths;
     private final AttentionService attention;
     private final ObjectProvider<DeployStep> steps;
+    private final DeployHold hold;
     private final TransactionTemplate tx;
     private final TransactionTemplate savepoint;
 
     public DeployService(DeployRepository deploys, DeployProperties props, ProjectRepository projects,
                          ProjectService projectService, WorkConventions work, Mirrors mirrors, RiskPaths riskPaths,
-                         AttentionService attention, ObjectProvider<DeployStep> steps,
+                         AttentionService attention, ObjectProvider<DeployStep> steps, DeployHold hold,
                          PlatformTransactionManager txManager) {
         this.deploys = deploys;
         this.props = props;
@@ -82,6 +87,7 @@ public class DeployService implements AttentionResolver {
         this.riskPaths = riskPaths;
         this.attention = attention;
         this.steps = steps;
+        this.hold = hold;
         this.tx = new TransactionTemplate(txManager);
         this.savepoint = new TransactionTemplate(txManager);
         this.savepoint.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_NESTED);
@@ -250,6 +256,12 @@ public class DeployService implements AttentionResolver {
                     log.info("deploy {}: {}", first.id(), stale);
                     return deploys.findById(first.id());
                 }
+                if (hold.failedRollback().isPresent()) {
+                    if (!FAILED_ROLLBACK_WAIT.equals(first.note())) deploys.note(first.id(), FAILED_ROLLBACK_WAIT);
+                    log.info("deploy {}: {}", first.id(), FAILED_ROLLBACK_WAIT);
+                    return deploys.findById(first.id());
+                }
+                if (FAILED_ROLLBACK_WAIT.equals(first.note())) deploys.note(first.id(), null);
                 if (!deploys.inStatus(Deploy.IN_FLIGHT).isEmpty()) {
                     log.info("deploy {}: waits for the deploy in flight", first.id());
                     return Optional.of(first);
