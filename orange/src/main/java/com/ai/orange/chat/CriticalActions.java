@@ -331,6 +331,8 @@ public final class CriticalActions {
                 || WORKER_IMAGE.equals(key);
         boolean critical = switch (key) {
             case EVIDENCE, "remote-push", "integration", "base-branch", "done" -> true;
+            // Raising it lets orange replace itself: only the user does that; off tightens.
+            case "self-deploy" -> value == null || !"off".equals(value.asText("").strip().toLowerCase(Locale.ROOT));
             case "review" -> value != null && "never".equals(value.asText("").strip().toLowerCase(Locale.ROOT));
             // Docker for evidence loosens a sandbox (R5 spec §7.1): only the user turns it on; off tightens.
             case EVIDENCE_DOCKER -> dockerOn(value);

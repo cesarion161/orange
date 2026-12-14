@@ -226,6 +226,9 @@ orange:
     # How sure orange's decide run must be to act on a plan that asks first or a stuck task itself;
     # below it, the item is filed with orange's answer proposed (inbox spec §6).
     auto-decide-confidence: 0.8
+    # Whether a new head of orange's own project deploys: auto (the approval rule decides), ask (every
+    # deploy waits for a tap) or off (R7 spec §5.1). Only the user sets it per project.
+    self-deploy: off
     brief-times: ["09:00", "14:00"]
     # Only critical items are pushed between these two times.
     quiet-hours: ["22:00", "08:00"]

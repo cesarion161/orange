@@ -29,6 +29,7 @@ public class WorkConventions {
     public static final String WORKER_IMAGE = "worker-image";
     public static final String EVIDENCE_DOCKER = "evidence-docker";
     public static final String RISK_PATHS = "risk-paths";
+    public static final String SELF_DEPLOY = "self-deploy";
 
     /** {@code done} entries orange can check. */
     public static final String COMMITTED = "committed";
@@ -83,6 +84,12 @@ public class WorkConventions {
      */
     public List<EvidenceProperties.Command> evidence(UUID projectId, UUID sessionId) {
         return conventions.resolve(EVIDENCE, projectId, sessionId).map(EvidenceCommands::parse).orElse(List.of());
+    }
+
+    /** The project's {@code self-deploy}: {@code auto}, {@code ask} or {@code off} (the default). */
+    public String selfDeploy(UUID projectId) {
+        return conventions.resolve(SELF_DEPLOY, projectId, null).map(v -> v.asText("off").strip().toLowerCase(java.util.Locale.ROOT))
+                .filter(v -> v.equals("auto") || v.equals("ask")).orElse("off");
     }
 
     /** The project's {@code worker-image}: an image reference or {@code default}; empty when unset. */

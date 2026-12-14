@@ -317,6 +317,13 @@ class CriticalActionsTest {
     // ── what acts at once ──
 
     @Test
+    void raisingSelfDeployIsCriticalButOffIsNot() {
+        critical("orange_set", "{\"project\":\"x\",\"key\":\"self-deploy\",\"value\":\"auto\"}");
+        critical("orange_set", "{\"project\":\"x\",\"key\":\"self-deploy\",\"value\":\"ask\"}");
+        notCritical("orange_set", "{\"project\":\"x\",\"key\":\"self-deploy\",\"value\":\"off\"}");
+    }
+
+    @Test
     void reviewRiskyIsNotCritical() {
         notCritical("orange_set", "{\"project\":\"x\",\"key\":\"review\",\"value\":\"risky\"}");
         notCritical("orange_set", "{\"project\":\"x\",\"key\":\"review\",\"value\":\"always\"}");

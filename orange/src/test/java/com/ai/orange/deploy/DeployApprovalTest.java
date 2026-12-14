@@ -1,0 +1,56 @@
+package com.ai.orange.deploy;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.ai.orange.deploy.DeployApproval.Decision;
+import com.ai.orange.deploy.DeployApproval.Outcome;
+import java.util.List;
+import java.util.Optional;
+import java.util.function.Predicate;
+import org.junit.jupiter.api.Test;
+
+/** The deploy approval rule (R7 spec §5.2): first match wins. */
+class DeployApprovalTest {
+
+    static final Predicate<String> GUARD = p -> p.startsWith("deploy/");
+    static final String MIGRATION = "orange/src/main/resources/db/migration/V33__x.sql";
+
+    private static Decision decide(String convention, Optional<List<String>> files) {
+        return DeployApproval.decide(convention, files, GUARD);
+    }
+
+    @Test
+    void offDeploysNothingEvenWithMigrations() {
+        assertThat(decide("off", Optional.of(List.of(MIGRATION)))).isEqualTo(new Decision(Outcome.NOTHING, "off"));
+        assertThat(decide("off", Optional.empty())).isEqualTo(new Decision(Outcome.NOTHING, "off"));
+    }
+
+    @Test
+    void anUnreadableDiffAsks() {
+        assertThat(decide("auto", Optional.empty())).isEqualTo(new Decision(Outcome.ASK, "unknown_base"));
+    }
+
+    @Test
+    void aMigrationAsksBeforeTheGuard() {
+        assertThat(decide("auto", Optional.of(List.of("deploy/x.sh", MIGRATION))))
+                .isEqualTo(new Decision(Outcome.ASK, "migration"));
+        assertThat(decide("auto", Optional.of(List.of("other/db/migration/V1__a.sql"))).reason()).isEqualTo("migration");
+    }
+
+    @Test
+    void aGuardPathAsks() {
+        assertThat(decide("auto", Optional.of(List.of("a.txt", "deploy/x.sh"))))
+                .isEqualTo(new Decision(Outcome.ASK, "guard"));
+    }
+
+    @Test
+    void askAsksForHarmlessFiles() {
+        assertThat(decide("ask", Optional.of(List.of("a.txt")))).isEqualTo(new Decision(Outcome.ASK, "ask"));
+    }
+
+    @Test
+    void autoDeploysHarmlessFiles() {
+        assertThat(decide("auto", Optional.of(List.of("a.txt")))).isEqualTo(new Decision(Outcome.DEPLOY, "auto"));
+        assertThat(decide("auto", Optional.of(List.of()))).isEqualTo(new Decision(Outcome.DEPLOY, "auto"));
+    }
+}

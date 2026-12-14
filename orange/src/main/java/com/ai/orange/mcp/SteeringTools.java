@@ -195,6 +195,7 @@ public class SteeringTools {
                 spec("orange_set", "Set a convention for a project (or for one session of it, as an override). "
                         + "Keys include done, integration, evidence, base-branch, remote-push, review (never, risky, always), "
                         + "plan-approval (auto, always, never: whether a plan asks before it dispatches), "
+                        + "self-deploy (auto, ask, off: whether orange deploys its own new head), "
                         + "auto-answer, always-ask, auto-answer-confidence, cadence, "
                         + "worker-image (an image reference, or default: the image the project's runs start from), "
                         + "evidence-docker (true: its evidence commands run with Docker, under sysbox), "
