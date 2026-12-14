@@ -51,6 +51,28 @@ class ImageDetectorTest {
     }
 
     @Test
+    void aFragmentAloneIsBuiltOnTheDefaultBase() throws IOException {
+        write(".orange/worker.Dockerfile", "RUN apt-get install -y python3\n");
+        Detection d = detect();
+        assertThat(d.source()).isEqualTo(Detection.Source.FRAGMENT);
+        assertThat(d.baseRef()).isEqualTo(ImageInputs.DEFAULT_BASE);
+        assertThat(d.refusal()).isEmpty();
+        assertThat(noteText(d)).contains(".orange/worker.Dockerfile");
+    }
+
+    @Test
+    void conventionDefaultIgnoresAFragment() throws IOException {
+        write(".orange/worker.Dockerfile", "RUN exit 3\n");
+        assertThat(ImageDetector.detect(root, "default", List.of()).source()).isEqualTo(Detection.Source.DEFAULT);
+    }
+
+    @Test
+    void otherOrangeFilesAreNoFragment() throws IOException {
+        write(".orange/notes.md", "hi");
+        assertThat(detect().source()).isEqualTo(Detection.Source.DEFAULT);
+    }
+
+    @Test
     void conventionRefused() {
         for (String bad : List.of("-x", "a b", "orange-project-1234:plain-x")) {
             assertThat(ImageDetector.validConvention(bad)).as(bad).isPresent();

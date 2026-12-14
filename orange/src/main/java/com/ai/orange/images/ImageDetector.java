@@ -21,7 +21,8 @@ import java.util.stream.Stream;
 
 /**
  * Says which base image a project's repo asks for (spec §6.2): the user's convention, then a
- * devcontainer, then its build files, else the default. Pure: files in, a {@link Detection} out.
+ * devcontainer, then its build files, then a committed {@code .orange/worker.Dockerfile} on the default base,
+ * else the default. Pure: files in, a {@link Detection} out.
  * Only regular files are read and never through a link, so a repo cannot point it elsewhere.
  */
 public final class ImageDetector {
@@ -82,6 +83,15 @@ public final class ImageDetector {
         if (dev != null) return dev;
         Detection files = buildFiles(root, evidenceCommands == null ? List.of() : evidenceCommands, notes);
         if (files != null) return files;
+        // A committed fragment asks for an image of its own, on the default base (R5 final review I5): ensure,
+        // a task's candidate and the build all read it here, so their inputs agree. (A .orange that is a link is
+        // passed on too, so that the inputs refuse it rather than leave it unsaid.) Only the worker-image
+        // convention's explicit default ignores a fragment: it is the user's way out of one that does not build.
+        if (regular(root, root.resolve(ImageInputs.FRAGMENT)) || Files.isSymbolicLink(root.resolve(".orange"))) {
+            notes.add("no devcontainer and no build files, but " + ImageInputs.FRAGMENT + ": the default base with it");
+            return new Detection(Detection.Source.FRAGMENT, ImageInputs.DEFAULT_BASE, null, null, Map.of(), null,
+                    notes, Optional.empty());
+        }
         notes.add("no devcontainer and no build files: the default image");
         return new Detection(Detection.Source.DEFAULT, null, null, null, Map.of(), null, notes, Optional.empty());
     }

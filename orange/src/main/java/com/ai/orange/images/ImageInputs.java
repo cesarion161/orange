@@ -152,10 +152,13 @@ public final class ImageInputs {
 
         String fragment = null;
         Path fragmentFile = repo.resolve(FRAGMENT);
-        if (Files.isSymbolicLink(repo.resolve(".orange"))) {
+        // The default image takes nothing of the repo's: worker-image default is the way out of a fragment
+        // that does not build (detection says DEFAULT only when there is no fragment at all).
+        boolean withFragment = d.source() != Detection.Source.DEFAULT;
+        if (withFragment && Files.isSymbolicLink(repo.resolve(".orange"))) {
             throw new Refused(".orange is a symbolic link: " + HINT);
         }
-        if (isRegular(fragmentFile) && linkFree(repo, fragmentFile)) {
+        if (withFragment && isRegular(fragmentFile) && linkFree(repo, fragmentFile)) {
             fragment = readString(fragmentFile, c);
             c.count(fragment.length());
             Optional<String> bad = WorkerDockerfile.refusal(fragment);

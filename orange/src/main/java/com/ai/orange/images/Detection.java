@@ -26,5 +26,9 @@ public record Detection(
         List<String> notes,
         Optional<String> refusal) {
 
-    public enum Source { CONVENTION, DEVCONTAINER, BUILD_FILES, DEFAULT }
+    /**
+     * {@link #FRAGMENT}: no devcontainer and no build files, but a {@code .orange/worker.Dockerfile}, built on
+     * {@link ImageInputs#DEFAULT_BASE}. {@link #DEFAULT}: the default image, and no fragment of the repo's.
+     */
+    public enum Source { CONVENTION, DEVCONTAINER, BUILD_FILES, FRAGMENT, DEFAULT }
 }

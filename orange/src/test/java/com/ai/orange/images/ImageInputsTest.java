@@ -53,6 +53,23 @@ class ImageInputsTest {
     }
 
     @Test
+    void theDefaultTakesNoFragmentAndAFragmentDetectionDoes() throws IOException {
+        // R5 final review I5: worker-image default is the way out of a fragment that does not build.
+        Detection dflt = new Detection(Detection.Source.DEFAULT, null, null, null, Map.of(), null, List.of(),
+                Optional.empty());
+        String bare = ImageInputs.of(root, dflt, Variant.DOCKER, layer()).hash();
+        write(".orange/worker.Dockerfile", "RUN exit 3\n");
+        ImageInputs.Inputs withFragment = ImageInputs.of(root, dflt, Variant.DOCKER, layer());
+        assertThat(withFragment.hash()).isEqualTo(bare);
+        assertThat(withFragment.shippedPaths()).doesNotContain(ImageInputs.FRAGMENT);
+        Detection fragment = ImageDetector.detect(root, null, List.of());
+        assertThat(fragment.source()).isEqualTo(Detection.Source.FRAGMENT);
+        ImageInputs.Inputs built = ImageInputs.of(root, fragment, Variant.PLAIN, layer());
+        assertThat(built.refusal()).isEmpty();
+        assertThat(built.shippedPaths()).contains(ImageInputs.FRAGMENT);
+    }
+
+    @Test
     void sameFilesSameHash() throws IOException {
         write(".orange/worker.Dockerfile", "RUN true\n");
         write(".orange/a.txt", "a");
