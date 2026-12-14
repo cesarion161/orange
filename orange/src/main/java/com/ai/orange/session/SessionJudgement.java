@@ -5,7 +5,6 @@ import com.ai.orange.events.EventRepository;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
-import com.ai.orange.project.SpaceItem;
 import com.ai.orange.project.SpaceService;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunOutcome;
@@ -25,8 +24,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * What becomes of a judge's decision (project-space spec §7, decisions 2–4): the verdict the stop
- * hook long-polls for, the attention item when the user must decide, and the record of what
- * orange decided on the user's behalf.
+ * hook long-polls for, and the attention item when the user must decide. The verdicts table is
+ * the record of what orange answered; an answer is never a project decision.
  *
  * <p>The judge proposes; this class holds the lines the judge may not cross. A {@code continue}
  * below the project's confidence threshold becomes an escalation with the judge's answer as the
@@ -130,15 +129,6 @@ public class SessionJudgement {
         sessionService.raise(waiting, project, AttentionItem.SESSION_QUESTION, question, proposedAnswer, urgency);
     }
 
-    /** What orange decided for the user goes into the project's space, so it can be audited (spec §7). */
-    private void recordDecision(Session s, Verdict v) {
-        Project project = sessionService.projectOf(s);
-        if (project == null) return;
-        String text = "orange answered " + SessionService.label(s, project) + ": \"" + SessionService.cut(v.message(), 600)
-                + "\"" + (v.rationale() == null ? "" : " — because " + SessionService.cut(v.rationale(), 600));
-        space.add(project.id(), SpaceItem.DECISION, text, SpaceService.Author.ORANGE, null, s.id(), null);
-    }
-
     static String stopEventId(Run run) {
         try {
             return Json.mapper().readTree(run.input().data()).path("stop_event_id").asText("");
@@ -189,7 +179,7 @@ public class SessionJudgement {
 
     /**
      * The stop hook is about to hand a {@code continue} to its session. True makes it delivered:
-     * the session works again and the answer goes on record as orange's decision. False means the
+     * the session works again; the verdict row is the record of the answer. False means the
      * hook must stay silent: the user spoke first, the session moved on, or the verdict expired.
      */
     @Transactional
@@ -199,8 +189,6 @@ public class SessionJudgement {
         Verdict v = verdicts.find(s.id(), stopEventId).orElse(null);
         if (v == null || !Verdict.CONTINUE.equals(v.kind()) || !verdicts.settle(v.id(), Verdict.DELIVERED)) return false;
         sessions.save(s.waiting(Session.ACTIVE, null, null));
-        // A gap orange found by checking the work carries no confidence: it is a finding, not a decision.
-        if (v.confidence() != null) recordDecision(s, v);
         return true;
     }
 

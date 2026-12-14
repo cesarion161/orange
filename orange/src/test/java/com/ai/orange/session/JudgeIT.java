@@ -190,13 +190,19 @@ class JudgeIT {
                 .satisfies(v -> assertThat(v.status()).isEqualTo(Verdict.DELIVERED));
         assertThat(questions()).isEmpty();
 
-        // What orange decided for the user is on record in the project's space.
-        assertThat(space.current(session().projectId())).singleElement().satisfies(i -> {
-            assertThat(i.kind()).isEqualTo(SpaceItem.DECISION);
-            assertThat(i.authorKind()).isEqualTo(SpaceItem.ORANGE);
-            assertThat(i.status()).isEqualTo(SpaceItem.ACTIVE);
-            assertThat(i.body().data()).contains("Yes, proceed with option 1.").contains("It fits the project's goals.");
-        });
+        // The verdicts table is the record of answers; the project's space gets no decision from it (R7 5.8.1).
+        assertThat(space.current(session().projectId())).as("an acked answer records no decision").isEmpty();
+    }
+
+    @Test
+    void ackedContinueRecordsNoDecision() throws Exception {
+        event("user_prompt", "prompt", "Add retry with backoff");
+        String stop = stop("Two designs.\n\nShould I proceed with option 1?");
+        runJudges();
+        assertThat(ack(stop)).isTrue();
+        assertThat(space.current(session().projectId()))
+                .filteredOn(i -> SpaceItem.DECISION.equals(i.kind()) && SpaceItem.ORANGE.equals(i.authorKind()))
+                .isEmpty();
     }
 
     @Test
