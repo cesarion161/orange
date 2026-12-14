@@ -289,6 +289,23 @@ class SysboxLiveIT {
 
     @Test
     @Order(6)
+    void theReapersLabelPathRemovesARunsSysboxContainer() {
+        Fixture f = fixture();
+        DockerEvidence d = new DockerEvidence(containers, runsProps.workerId());
+        DockerEvidence.Started s = d.start(f.spec(), DockerEvidence.READY);
+        try {
+            assertThat(containersOf(f.runId())).hasSize(1);
+            // What RunReaper (a lost lease, a previous instance's run) and a cancel do: by the run's label.
+            assertThat(containers.removeByRun(f.runId())).isEqualTo(1);
+            assertThat(containersOf(f.runId())).isEmpty();
+            assertThat(d.running(s)).isFalse();
+        } finally {
+            d.remove(s);
+        }
+    }
+
+    @Test
+    @Order(7)
     void nothingRootOwnedIsLeftInTheRunDirectory() throws Exception {
         Fixture f = fixture();
         Files.writeString(f.cloneDir().resolve("README.md"), "the clone\n");
@@ -312,9 +329,13 @@ class SysboxLiveIT {
         }
         assertThat(containersOf(f.runId())).isEmpty();
         assertThat(listing(f.runDir())).isEqualTo(before);
+        // Sysbox maps the container's root to a high uid of the host, never 0: what counts is that every path is
+        // orange's, so orange can read and delete all of it.
+        int orangeUid = Integer.parseInt(uidGid()[0]);
         try (Stream<Path> walk = Files.walk(f.runDir())) {
-            List<String> rootOwned = walk.filter(p -> uid(p) == 0).map(Path::toString).toList();
-            assertThat(rootOwned).isEmpty();
+            List<String> notOrange = walk.filter(p -> uid(p) != orangeUid).map(p -> p + " (uid " + uid(p) + ")")
+                    .toList();
+            assertThat(notOrange).isEmpty();
         }
     }
 

@@ -28,7 +28,8 @@ Nothing host-specific is in this repo: the tailnet name and addresses are read o
   tagged. Project images are built in it, under sysbox; orange never pulls it itself.
 - **`orange.service`** (systemd): `java -jar /opt/orange/orange.jar` with
   `/etc/orange/orange.env`, in container mode. A new jar that does not get healthy is swapped back
-  for the previous one. `OOMScoreAdjust=-800`.
+  for the previous one. `OOMScoreAdjust=-800`, which its children inherit: the runs on the host (judge,
+  brief, chat) and the docker clients; containers are dockerd's children and keep their own.
 - **Postgres 18 and ntfy** (`compose.yaml`, project `orange`), published on 127.0.0.1 only.
   ntfy needs an account for everything: the user `orange` publishes, the user `phone` reads.
   Postgres has `oom_score_adj: -800`: without swap the kernel's OOM killer would otherwise choose
@@ -47,7 +48,8 @@ Nothing host-specific is in this repo: the tailnet name and addresses are read o
   `MemAvailable` with orange, Postgres and ntfy running, less 1.5 GiB (for the runs on the host, judge,
   decide, chat and brief, and orange's heap growth), rounded down to 0.5 GiB: 5 GiB on a host with
   6.5 GiB available. It is kept after that; delete its line from `/etc/orange/orange.env` and rerun
-  `setup.sh` to compute it again. The deploy prints it as `memory-budget`. The per-kind container
+  `setup.sh` to compute it again. The deploy prints it as `memory-budget`, and `MemAvailable` beside it
+  when it computes one; with too little memory it leaves the budget unset (no memory gate) and says so. The per-kind container
   limits stay at orange's defaults (`orange.runner.container.limits`).
 - **The run network** `orange-runs`: a fixed subnet, bridge `orange-runs0`, ICC off. orange listens
   on 127.0.0.1 and on that bridge's gateway, and runs call the gateway `host.docker.internal`.
@@ -82,7 +84,12 @@ Nothing host-specific is in this repo: the tailnet name and addresses are read o
   `SysboxLiveIT` covers what these do not (orange's own entrypoint under sysbox, Testcontainers in
   it, the builder and its smoke checks): on the VPS, as `orange`, from a checkout,
   `cd orange && ./gradlew liveTest --tests '*SysboxLiveIT'`; with `SYSBOX_IT_MIRROR=http://<run
-  gateway>:5000` it pulls through the mirror.
+  gateway>:5000` it pulls through the mirror. Its sysbox containers (the builder at 3g, evidence-docker
+  at 4g) are outside orange's memory budget and sysbox slot: pause orange first (`orange_pause`, or
+  `POST /scheduler/pause`) and resume it after.
+- **A failed setup keeps orange up.** Downloads and checks come before anything is stopped; a step that
+  stops orange (a restart of Docker for `daemon.json`, a sysbox upgrade) is undone on any early exit:
+  compose and orange are started again.
 
 ## Where things are
 
@@ -93,7 +100,7 @@ Nothing host-specific is in this repo: the tailnet name and addresses are read o
 | The API token the plugin needs | `ORANGE_API_TOKEN` in that file |
 | The phone's ntfy login | user `phone`, password `NTFY_PHONE_PASSWORD` in that file |
 | The memory budget | `ORANGE_RUNNER_MEMORY_BUDGET` in that file (computed once, kept) |
-| An optional Docker Hub login for the mirror (200 pulls per 6 hours instead of 100) | put `ORANGE_MIRROR_HUB_USER` and `ORANGE_MIRROR_HUB_TOKEN` (a read-only token) in `/etc/orange/orange.env` and rerun `setup.sh`: it moves them to `/etc/orange/mirror-hub.env` (root, 600), out of orange's environment, and writes them only into the mirror's config, `/etc/orange/mirror.yml` (root:orange, 640) |
+| An optional Docker Hub login for the mirror (200 pulls per 6 hours instead of 100) | put `ORANGE_MIRROR_HUB_USER` and `ORANGE_MIRROR_HUB_TOKEN` (a read-only token) in `/etc/orange/orange.env` and rerun `setup.sh`: it moves them to `/etc/orange/mirror-hub.env` (root, 600), out of orange's environment, and writes them only into the mirror's config, `/etc/orange/mirror.yml` (root:orange, 640). To remove the login, delete `/etc/orange/mirror-hub.env` and rerun `setup.sh` (empty values in `orange.env` are ignored) |
 | The mirror's cache | `/var/lib/orange/mirror` |
 | sysbox's inner stores | `/var/lib/sysbox` |
 | Logs | `journalctl -u orange` and `/var/lib/orange/logs/orange.log` |

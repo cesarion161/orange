@@ -47,6 +47,35 @@ MIRROR_HUB=$ETC/mirror-hub.env
 say() { printf '\n== %s\n' "$*"; }
 fail() { printf 'setup: %s\n' "$*" >&2; exit 1; }
 
+# What an exit, early or not, must undo or put back. A step that stops orange (a restart of Docker, an upgrade
+# of sysbox) says so in ORANGE_STOPPED; until the "orange" step starts it again, any exit brings compose and
+# orange back, so a failed setup never leaves the host without orange.
+ORANGE_STOPPED=0
+DROPIN=
+SYSCHK=
+CHECK_DIR=
+DEB_DIR=
+on_exit() {
+  [ -z "$DROPIN" ] || rm -f "$DROPIN.new"
+  [ -z "$SYSCHK" ] || docker rm -f "$SYSCHK" >/dev/null 2>&1 || true
+  [ -z "$CHECK_DIR" ] || rm -rf "$CHECK_DIR"
+  [ -z "$DEB_DIR" ] || rm -rf "$DEB_DIR"
+  if [ "$ORANGE_STOPPED" = 1 ]; then
+    echo "setup: starting orange again after a failed setup" >&2
+    if [ -f "$ENV_FILE" ] && [ -f "$OPT/deploy/compose.yaml" ]; then
+      docker compose -p orange --env-file "$ENV_FILE" -f "$OPT/deploy/compose.yaml" up -d >/dev/null 2>&1 || true
+    fi
+    systemctl start orange.service 2>/dev/null || true
+  fi
+}
+trap on_exit EXIT
+stop_orange() {
+  if systemctl is-active -q orange.service 2>/dev/null; then
+    ORANGE_STOPPED=1
+    systemctl stop orange.service
+  fi
+}
+
 [ "$(id -u)" = 0 ] || fail "run me as root"
 [ -f "$OPT/orange.jar.new" ] || [ -f "$OPT/orange.jar" ] || fail "no jar under $OPT"
 command -v docker >/dev/null && command -v java >/dev/null && command -v tailscale >/dev/null \
@@ -100,7 +129,7 @@ if [ "$daemon_json" = changed ]; then
   # A bridge address and address pools take a restart of Docker: orange stops first (it comes back below,
   # Postgres and ntfy with compose), so no run dies under it.
   echo "daemon.json changed: restarting Docker"
-  systemctl stop orange.service 2>/dev/null || true
+  stop_orange
   systemctl restart docker.service
   wait_docker
 fi
@@ -111,25 +140,27 @@ sysbox_at_pin() {
     || sysbox-runc --version 2>/dev/null | grep -E "version:[[:space:]]+${SYSBOX_VERSION}([^0-9.]|\$)" >/dev/null
 }
 if ! sysbox_at_pin; then
+  # The package first, checked, and the package lists: nothing is stopped or removed before they are here.
+  DEB_DIR=$(mktemp -d)
+  curl -fsSL -o "$DEB_DIR/$SYSBOX_DEB" "$SYSBOX_URL"
+  echo "$SYSBOX_SHA256  $DEB_DIR/$SYSBOX_DEB" | sha256sum -c --quiet - \
+    || fail "$SYSBOX_DEB does not match its pinned sha256"
+  apt-get update -qq
   case "$(sysbox_package)" in
     "install ok installed "*)
       # An upgrade is a removal and an install, with no sysbox container left: those are orange's runs (and
       # its builds), so orange stops first and its run containers go.
       echo "sysbox: replacing $(sysbox_package | awk '{print $NF}') with $SYSBOX_VERSION"
-      systemctl stop orange.service 2>/dev/null || true
+      stop_orange
       docker ps -aq --filter label=orange.run | xargs -r docker rm -f >/dev/null
       DEBIAN_FRONTEND=noninteractive apt-get remove -y --purge sysbox-ce >/dev/null
       ;;
   esac
-  deb_dir=$(mktemp -d)
-  curl -fsSL -o "$deb_dir/$SYSBOX_DEB" "$SYSBOX_URL"
-  echo "$SYSBOX_SHA256  $deb_dir/$SYSBOX_DEB" | sha256sum -c --quiet - \
-    || { rm -rf "$deb_dir"; fail "$SYSBOX_DEB does not match its pinned sha256"; }
   # The spike: with bip and the pools in place the installer adds its runtime to daemon.json and reloads
   # Docker, without a restart.
-  apt-get update -qq
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$deb_dir/$SYSBOX_DEB" >/dev/null
-  rm -rf "$deb_dir"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$DEB_DIR/$SYSBOX_DEB" >/dev/null
+  rm -rf "$DEB_DIR"
+  DEB_DIR=
   sysbox_at_pin || fail "sysbox is not at $SYSBOX_VERSION after its install"
 fi
 wait_docker
@@ -283,7 +314,7 @@ with os.fdopen(fd, "w") as f:
 os.chown(path + ".tmp", 0, int(os.environ["ORANGE_GID"]))
 os.chmod(path + ".tmp", 0o640)
 os.replace(path + ".tmp", path)
-if old != text:
+if old is not None and old != text:
     print("changed")
 PY
 )
@@ -353,6 +384,8 @@ healthy() {
   return 1
 }
 systemctl restart orange.service
+# From here on orange is this run's to keep up: the jar swap below and the checks say what failed.
+ORANGE_STOPPED=0
 if ! healthy; then
   journalctl -u orange.service -n 40 --no-pager >&2 || true
   if [ -f "$OPT/orange.jar.prev" ]; then
@@ -374,11 +407,15 @@ if [ -z "$(get ORANGE_RUNNER_MEMORY_BUDGET)" ]; then
   sleep 10  # orange settles after its start
   avail_kb=$(sed -n 's/^MemAvailable: *\([0-9]*\) kB$/\1/p' /proc/meminfo)
   budget_mb=$(( (avail_kb / 1024 - 1536) / 512 * 512 ))
-  [ "$budget_mb" -ge 1024 ] \
-    || fail "only $((avail_kb / 1024)) MiB available with orange up: too little for a memory budget"
-  printf 'ORANGE_RUNNER_MEMORY_BUDGET=%sMB\n' "$budget_mb" >> "$ENV_FILE"
-  systemctl restart orange.service
-  healthy || fail "orange is not healthy with its memory budget"
+  echo "MemAvailable with orange up: $((avail_kb / 1024)) MiB"
+  if [ "$budget_mb" -ge 1024 ]; then
+    printf 'ORANGE_RUNNER_MEMORY_BUDGET=%sMB\n' "$budget_mb" >> "$ENV_FILE"
+    systemctl restart orange.service
+    healthy || fail "orange is not healthy with its memory budget"
+  else
+    # Not a reason to leave the firewall and the checks undone: the budget stays unset (no memory gate).
+    echo "setup: warning: too little memory available for a budget; ORANGE_RUNNER_MEMORY_BUDGET is not set" >&2
+  fi
 fi
 
 say "the tailnet entry"
@@ -406,7 +443,6 @@ has_key=0
 for f in $keys; do [ -s "$f" ] && has_key=1; done
 [ "$has_key" = 1 ] || fail "root has no authorized key ($keys); refusing to turn passwords off"
 DROPIN=/etc/ssh/sshd_config.d/00-orange.conf
-trap 'rm -f "$DROPIN.new"' EXIT
 cat > "$DROPIN.new" <<'SSHD'
 # Written by orange's setup.sh: keys only.
 PermitRootLogin prohibit-password
@@ -456,7 +492,6 @@ check "docker info lists sysbox-runc" yes \
 # mirror, a host directory mounted read-only.
 SYSCHK=orange-setup-sysbox
 CHECK_DIR=$(mktemp -d)
-trap 'rm -f "$DROPIN.new"; docker rm -f "$SYSCHK" >/dev/null 2>&1 || true; rm -rf "$CHECK_DIR"' EXIT
 docker rm -f "$SYSCHK" >/dev/null 2>&1 || true
 sysbox_up=no
 if docker run -d --rm --runtime=sysbox-runc --name "$SYSCHK" --network "$RUN_NETWORK" \
