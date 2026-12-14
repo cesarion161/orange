@@ -8,6 +8,7 @@ import com.ai.orange.task.TaskRepository;
 import com.ai.orange.worktree.RepoUnavailableException;
 import com.ai.orange.harness.HarnessProperties;
 import com.ai.orange.harness.claude.ClaudeCodeCommand;
+import com.ai.orange.harness.container.ContainerOutput;
 import com.ai.orange.harness.container.ContainerRuntime;
 import com.ai.orange.harness.container.ContainerSpec;
 import com.ai.orange.harness.container.DockerCommand;
@@ -17,10 +18,7 @@ import com.ai.orange.worktree.Git;
 import com.ai.orange.worktree.WorktreeService;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.Reader;
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -411,8 +409,11 @@ public class EvidenceRunner implements RunExecutor {
         } catch (RuntimeException e) {
             log.warn("verify run {}: could not record the command's pid: {}", run.id(), e.getMessage());
         }
-        Tail tail = new Tail(props.outputTailChars(), s.nonce());
-        Thread reader = Thread.ofVirtual().start(() -> tail.readAll(p.getInputStream()));
+        // In a container stdout and stderr are read apart: the nonce is the first line of stderr alone.
+        ContainerOutput tail = new ContainerOutput(props.outputTailChars(), s.nonce());
+        Thread[] readers = container == null
+                ? new Thread[]{Thread.ofVirtual().start(() -> tail.readStdout(p.getInputStream()))}
+                : tail.readBoth(p, "evidence-" + container);
         long deadline = System.nanoTime() + timeout.toNanos();
         long nextBeat = System.nanoTime() + runsProps.heartbeat().toNanos();
         boolean killed = false;
@@ -422,7 +423,7 @@ public class EvidenceRunner implements RunExecutor {
                 if (now >= deadline) {
                     killed = true;
                     s.kill().run();
-                    reader.join(DRAIN_MILLIS);
+                    ContainerOutput.join(readers, DRAIN_MILLIS);
                     return new CommandResult(-1, tail.withNote("[orange: timed out after " + timeout + "]"));
                 }
                 if (now >= nextBeat) {
@@ -439,7 +440,7 @@ public class EvidenceRunner implements RunExecutor {
                     // Nor is the end of a command whose container the reaper took with the run's lease
                     // (the row was finished first: a database that was away, a laptop that slept).
                     if (container != null && Boolean.FALSE.equals(lifecycle.renewLease(run))) throw new LeaseLost();
-                    reader.join(DRAIN_MILLIS);
+                    ContainerOutput.join(readers, DRAIN_MILLIS);
                     // docker's own exit code for "the container could not be created or started": the
                     // command never ran. 126 and 127 are also what sh says of the user's own command.
                     if (container != null && DockerCommand.dockerFailed(p.exitValue(), tail.nonceSeen())) {
@@ -491,7 +492,7 @@ public class EvidenceRunner implements RunExecutor {
                 DockerCommand.labels(run.id(), run.kind().dbValue(), runsProps.workerId()), dir,
                 List.of(new ContainerSpec.Mount(dir, false)), Map.of("HOME", containers.settings().home()), Map.of(),
                 true, List.of("sh", "-c", command), image, containers.settings().limits("verify"), nonce, false);
-        Process p = containers.command(spec).redirectErrorStream(true).start();
+        Process p = containers.command(spec).start();
         p.getOutputStream().close();
         return new Started(p, () -> {
             containers.remove(name);
@@ -552,88 +553,6 @@ public class EvidenceRunner implements RunExecutor {
     private static final class NoContainer extends RuntimeException {
         NoContainer(String why) {
             super(why, null, false, false);
-        }
-    }
-
-    /** The last {@code max} characters of a stream. */
-    private static final class Tail {
-        private final int max;
-        private final StringBuilder buf = new StringBuilder();
-        private final Nonce.Watch nonce;
-        private final StringBuilder first = new StringBuilder();
-        private boolean firstDone;
-        private static final int FIRST_LINE_MAX = 1024;
-
-        Tail(int max) {
-            this(max, null);
-        }
-
-        /** @param nonce the container's, whose line is the first of the output; null = nothing to look for */
-        Tail(int max, String nonce) {
-            this.max = max;
-            this.nonce = new Nonce.Watch(nonce);
-            this.firstDone = nonce == null; // on the host nothing is printed first
-        }
-
-        boolean nonceSeen() {
-            return nonce.seen();
-        }
-
-        void readAll(java.io.InputStream in) {
-            char[] chunk = new char[8192];
-            try (Reader r = new InputStreamReader(in, StandardCharsets.UTF_8)) {
-                int n;
-                while ((n = r.read(chunk)) != -1) {
-                    synchronized (buf) {
-                        int from = 0;
-                        if (!firstDone) {
-                            // The first line is the entrypoint's nonce, which is orange's, not the command's.
-                            int nl = indexOf(chunk, n, '\n');
-                            first.append(chunk, 0, nl < 0 ? n : nl);
-                            if (nl < 0 && first.length() <= FIRST_LINE_MAX) continue;
-                            firstDone = true;
-                            if (nl < 0) {
-                                buf.append(first); // no line break in sight: output of the command, not a nonce
-                                from = n;
-                            } else {
-                                if (!nonce.accept(first.toString())) buf.append(first).append('\n');
-                                from = nl + 1;
-                            }
-                        }
-                        buf.append(chunk, from, n - from);
-                        if (buf.length() > 2 * max) buf.delete(0, buf.length() - max);
-                    }
-                }
-            } catch (IOException ignored) {
-                // the process went away; keep what was read
-            }
-            synchronized (buf) {
-                // Output that ended inside its first line.
-                if (!firstDone) {
-                    firstDone = true;
-                    if (!nonce.accept(first.toString())) buf.append(first);
-                }
-            }
-        }
-
-        private static int indexOf(char[] chunk, int to, char c) {
-            for (int i = 0; i < to; i++) if (chunk[i] == c) return i;
-            return -1;
-        }
-
-        String text() {
-            synchronized (buf) {
-                return buf.length() <= max ? buf.toString() : buf.substring(buf.length() - max);
-            }
-        }
-
-        /** The tail with {@code note} on its own last line, still within {@code max}. */
-        String withNote(String note) {
-            String suffix = "\n" + note + "\n";
-            String body = text();
-            int room = Math.max(0, max - suffix.length());
-            if (body.length() > room) body = body.substring(body.length() - room);
-            return body + suffix;
         }
     }
 

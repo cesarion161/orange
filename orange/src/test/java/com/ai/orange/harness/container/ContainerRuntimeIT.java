@@ -70,10 +70,29 @@ class ContainerRuntimeIT {
                 Duration.ofSeconds(60));
 
         assertThat(r.exitCode()).as(r.output()).isZero();
-        // stdout and stderr arrive in one stream, in the order they were written.
-        // The runtime read the nonce line and took it out of the output.
+        // The runtime read the nonce line (the first of stderr) and took it out of the output.
         assertThat(r.nonceSeen()).isTrue();
         assertThat(r.output().lines().toList()).containsExactly("out");
+    }
+
+    static final int ITERATIONS = Integer.getInteger("orange.test.nonce-iterations", 20);
+
+    @Test
+    void theNonceIsSeenHoweverMuchTheCommandWritesToStdoutAtOnce() throws Exception {
+        // stdout and stderr reach orange on two streams with no order between them: lots of stdout at once
+        // must never hide the nonce on stderr, nor make the command's 126 look like docker's.
+        for (int i = 0; i < ITERATIONS; i++) {
+            // A short line written the moment the command starts, and a flood of it.
+            String command = i % 2 == 0 ? "id -u; echo out-end; exit 126"
+                    : "yes 0123456789 | head -c 200000; echo out-end; exit 126";
+            ContainerRuntime.Result r = runtime.run(withNonce(spec(false, Map.of(), "sh", "-c", command), "race" + i),
+                    Duration.ofSeconds(60));
+
+            assertThat(r.nonceSeen()).as("iteration %d: %s", i, r.output().lines().limit(3).toList()).isTrue();
+            assertThat(r.exitCode()).isEqualTo(126);
+            assertThat(DockerCommand.dockerFailed(r.exitCode(), r.nonceSeen())).isFalse();
+            assertThat(r.output()).contains("out-end").doesNotContain("orange-entry");
+        }
     }
 
     @Test
