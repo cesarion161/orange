@@ -262,6 +262,8 @@ This replaces PR 6's "one worker image per deployment" and its "orange never bui
 
 ### 7.9 orange deploys itself (the self-improving loop)
 
+> **Amended by R7** (`2026-12-14-orange-r7-self-deploy-design.md`, built; where it and the code differ, `CLAUDE.md` "orange deploys itself" is the code). orange builds the jar itself, as a contained `deploy_build` run, and the supervisor only swaps, checks and rolls back. Every new head of the base branch of the project whose `self-deploy` convention is on deploys, the user's merges included, and only with passing evidence on that exact head. Deploys that change a migration, touch a guard path or cannot be diffed ask the user at deploy time, whatever the plan's approval. Instead of waiting for the integrate slot, orange holds new work and drains running runs for up to 30 minutes. `deploy/vps/` and the worker image still deploy from the laptop.
+
 - **The loop:** a change to orange's own repo goes through the same path as any task: plan, implement, its full suite as evidence under sysbox, then integrate to `orange-e2e-base` and push. Deploying the change is the extra step.
 - **A supervisor outside orange deploys it.** It is a small script with a systemd unit, not part of orange's jar, so a broken orange can't break its own rollback. It runs:
   1. build the jar from the integrated head;
