@@ -40,6 +40,9 @@ public final class CriticalActions {
      * user typing the same command in the chat stands for the tap ({@link TypedCommands}); such a call is
      * also written to the audit log ({@link SteeringAudit}).
      */
+    /** Why an approve of a {@code deploy_approval} item is refused outside the web inbox. */
+    public static final String DEPLOY_TAP_ONLY = "approve a deploy with a tap in the inbox";
+
     public record Verdict(boolean critical, String summary, boolean typable, String refusal) {
         static final Verdict NONE = new Verdict(false, null, false, null);
 
@@ -413,12 +416,9 @@ public final class CriticalActions {
             }
         }
         if (!PlanService.approves(text(args, "answer"))) return Verdict.NONE;
-        // orange replacing itself with a new head (R7 spec §5.2): the user's tap, as a plan's evidence is.
-        Optional<String> deploy = lookups.deployApproval(id);
-        if (deploy.isPresent()) {
-            return Verdict.of("approve the deploy of item " + id + ", " + quote(deploy.get())
-                    + ": orange replaces itself with that head");
-        }
+        // orange replacing itself with a new head (R7 spec §5.2): only the tap in the web inbox approves it, never a
+        // chat, not even its Confirm card.
+        if (lookups.deployApproval(id).isPresent()) return Verdict.refused(DEPLOY_TAP_ONLY);
         Optional<List<String>> proposed = lookups.planApprovalEvidence(id);
         if (proposed.isEmpty()) return Verdict.NONE;
         String what = proposed.get().isEmpty() ? " (its plan could not be read)"

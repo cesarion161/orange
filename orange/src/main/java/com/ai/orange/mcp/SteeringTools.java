@@ -430,6 +430,10 @@ public class SteeringTools {
 
     private CallToolResult resolve(SteeringCaller caller, CallToolRequest req) {
         String answer = string(req, "answer");
+        // A deploy is approved only by a tap in the web inbox: never from a chat or the steering tab (drop is fine).
+        if (PlanService.approves(answer) && lookups.deployApproval(uuid(req, "id")).isPresent()) {
+            return error(CriticalActions.DEPLOY_TAP_ONLY);
+        }
         return attention.resolve(uuid(req, "id"), answer.isEmpty() ? null : answer, caller.by())
                 .map(item -> ok(SpaceViews.of(item)))
                 .orElseGet(() -> error("no such attention item"));
