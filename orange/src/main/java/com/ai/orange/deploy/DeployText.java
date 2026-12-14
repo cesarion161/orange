@@ -13,6 +13,8 @@ public final class DeployText {
     /** The most files of one kind, and commits, an item names. */
     static final int MAX_LINES = 30;
     private static final int MAX_LINE = 200;
+    /** The most lines of a failed command's output an item shows. */
+    static final int MAX_OUTPUT_LINES = 40;
 
     private DeployText() {}
 
@@ -52,6 +54,41 @@ public final class DeployText {
                 .append(" changes files orange does not deploy itself. Its jar deploys here as usual, but these go ")
                 .append("live only when you run deploy/deploy.sh from the laptop:");
         list(s, "Files", files);
+        return s.toString();
+    }
+
+    /** The title of a {@code deploy_failed} item of a deploy whose evidence failed (R7 spec §5.1). */
+    public static String evidenceFailedTitle(String project, String head) {
+        return "Deploy of " + visible(project) + " at " + shortSha(head) + " stopped: its evidence failed";
+    }
+
+    /**
+     * The body of that item: why it stopped, and for a command that failed the command, its exit and the end of its
+     * output, each line as shown ({@link #visible}), at most {@value #MAX_OUTPUT_LINES} lines of output.
+     *
+     * @param why      orange's own words on what happened
+     * @param command  the command that failed; null when none ran (no commands, a run that failed)
+     * @param exitCode its exit code; null when it had none
+     * @param output   the end of its output; null when none
+     */
+    public static String evidenceFailedBody(String project, String head, String why, String command, Integer exitCode,
+                                            String output) {
+        StringBuilder s = new StringBuilder();
+        s.append(visible(project)).append(" at ").append(shortSha(head))
+                .append(" does not deploy: a head deploys only with passing evidence on that exact commit, and ")
+                .append(visible(why)).append('.');
+        if (command != null) {
+            s.append("\n\nFailing command: ").append(visible(command));
+            if (exitCode != null) s.append(" (exit ").append(exitCode).append(')');
+        }
+        if (output != null && !output.isBlank()) {
+            List<String> lines = output.strip().lines().toList();
+            s.append("\n\nEnd of its output:");
+            if (lines.size() > MAX_OUTPUT_LINES) s.append("\n…");
+            lines.stream().skip(Math.max(0, lines.size() - MAX_OUTPUT_LINES))
+                    .forEach(l -> s.append("\n    ").append(visible(l)));
+        }
+        s.append("\n\nNothing was deployed. The next head of the branch is a new deploy.");
         return s.toString();
     }
 

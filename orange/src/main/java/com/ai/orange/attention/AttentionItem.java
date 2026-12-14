@@ -48,6 +48,8 @@ public record AttentionItem(UUID id, UUID projectId, UUID sessionId, UUID taskId
     public static final String DEPLOY_APPROVAL = "deploy_approval";
     /** A deployed head changes files only {@code deploy/deploy.sh} puts live (R7 spec D5): one per head. */
     public static final String DEPLOY_NEEDS_LAPTOP = "deploy_needs_laptop";
+    /** A deploy stopped (R7 spec §5.1, §5.4): its evidence failed, or its build did. One per deploy. */
+    public static final String DEPLOY_FAILED = "deploy_failed";
 
     public boolean critical() {
         return CRITICAL.equals(urgency);

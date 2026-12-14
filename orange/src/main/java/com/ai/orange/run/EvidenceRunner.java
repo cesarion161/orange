@@ -1,5 +1,6 @@
 package com.ai.orange.run;
 
+import com.ai.orange.deploy.DeployEvidence;
 import com.ai.orange.evidence.EvidenceProperties;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.evidence.EvidenceTrials;
@@ -37,6 +38,7 @@ import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
 /**
@@ -65,6 +67,9 @@ import org.springframework.stereotype.Component;
  * <p>It also executes {@code evidence_trial} runs ({@link EvidenceTrials}, inbox spec §5.2): the
  * commands orange detected, on a clone of the project's base head, each in a container of its own, and
  * only in container mode. Their result goes to {@code evidence_trials}, not to {@code evidence}.
+ *
+ * <p>And a deploy's own verify ({@link DeployEvidence}, R7 spec §5.1): a {@code verify} run with neither task nor
+ * session, on a clone of a head nobody verified, its commands run as a session's are; its checks are the deploy's.
  */
 @Component
 public class EvidenceRunner implements RunExecutor {
@@ -100,6 +105,8 @@ public class EvidenceRunner implements RunExecutor {
     /** A task's evidence commands: its project's, or {@code orange.evidence.commands}. */
     private final Function<UUID, List<EvidenceProperties.Command>> taskCommands;
     private final EvidenceTrials trials;
+    /** A deploy's own verify; null in tests that have none. */
+    private final DeployEvidence deployEvidence;
     private final Set<Started> live = ConcurrentHashMap.newKeySet();
     private volatile boolean stopping;
     /**
@@ -117,10 +124,12 @@ public class EvidenceRunner implements RunExecutor {
                           EvidenceProperties props, HarnessProperties harnessProps, RunsProperties runsProps,
                           RunLifecycle lifecycle, SessionChecks sessionChecks, ContainerRuntime containers,
                           RunWorkspaces workspaces, TaskRepository tasks, TaskEvidence taskEvidence,
-                          EvidenceTrials trials, RunImages images, SysboxWatch watch) {
+                          EvidenceTrials trials, RunImages images, SysboxWatch watch,
+                          @Lazy DeployEvidence deployEvidence) {
         this(runs, evidence, worktrees, props, harnessProps, runsProps, lifecycle, System::getenv, sessionChecks,
                 containers, workspaces,
-                id -> tasks.findById(id).map(taskEvidence::commands).orElseGet(props::commands), trials, images, watch);
+                id -> tasks.findById(id).map(taskEvidence::commands).orElseGet(props::commands), trials, images, watch,
+                deployEvidence);
     }
 
     public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
@@ -171,6 +180,17 @@ public class EvidenceRunner implements RunExecutor {
                           SessionChecks sessionChecks, ContainerRuntime containers, RunWorkspaces workspaces,
                           Function<UUID, List<EvidenceProperties.Command>> taskCommands, EvidenceTrials trials,
                           RunImages images, SysboxWatch watch) {
+        this(runs, evidence, worktrees, props, harnessProps, runsProps, lifecycle, hostEnv, sessionChecks, containers,
+                workspaces, taskCommands, trials, images, watch, null);
+    }
+
+    public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
+                          EvidenceProperties props, HarnessProperties harnessProps, RunsProperties runsProps,
+                          RunLifecycle lifecycle, Supplier<Map<String, String>> hostEnv,
+                          SessionChecks sessionChecks, ContainerRuntime containers, RunWorkspaces workspaces,
+                          Function<UUID, List<EvidenceProperties.Command>> taskCommands, EvidenceTrials trials,
+                          RunImages images, SysboxWatch watch, DeployEvidence deployEvidence) {
+        this.deployEvidence = deployEvidence;
         this.images = images == null ? RunImages.DEFAULT : images;
         this.watch = watch;
         this.docker = containers == null ? null : new DockerEvidence(containers, runsProps.workerId(), () -> stopping);
@@ -259,6 +279,7 @@ public class EvidenceRunner implements RunExecutor {
                 }
             }
             if (run.kind() == RunKind.EVIDENCE_TRIAL) return trial(run, image, dockerProject);
+            if (DeployEvidence.deployOf(run) != null) return verifyDeploy(run, image, dockerProject);
             return run.attendedSessionId() != null ? verifySession(run, image, dockerProject)
                     : verify(run, head, image, imageGap, dockerProject);
         } catch (DockerDown e) {
@@ -348,6 +369,31 @@ public class EvidenceRunner implements RunExecutor {
             commands.close();
         }
         log.info("evidence trial run {}: {}", run.id(), outcome.passed() ? "passed" : "failed");
+        return conclude(run, outcome);
+    }
+
+    /**
+     * A deploy's own verify of a head nobody verified (R7 spec §5.1): a clone of the head, and its commands as a
+     * session's run: in container mode each in a container of its own (all in one with a Docker daemon under
+     * {@code evidence-docker}), else on the host.
+     */
+    private RunResult verifyDeploy(Run run, String image, UUID dockerProject) {
+        if (deployEvidence == null) throw new IllegalStateException("this runner does not verify deploys");
+        boolean contained = containers != null && containers.enabled();
+        SessionChecks.Commands commands = dockerProject != null ? new InDocker(run, image, dockerProject)
+                : (dir, n, command, budget) -> {
+                    CommandResult r = runCommand(run, dir, command, budget,
+                            contained ? DockerCommand.runName(run.id()) + "-c" + n : null, image, null);
+                    return new SessionChecks.Commands.Result(r.exitCode(), r.outputTail());
+                };
+        RunOutcome.Verification outcome;
+        try {
+            outcome = deployEvidence.check(run, commands, runsProps.timeout(RunKind.VERIFY));
+        } finally {
+            commands.close();
+        }
+        log.info("verify run {} for a deploy: {}", run.id(), outcome.stale() ? "stale"
+                : outcome.passed() ? "passed" : "failed");
         return conclude(run, outcome);
     }
 

@@ -78,10 +78,14 @@ class DeployServiceIT {
         r.add("orange.deploy.deployed-file", DEPLOYED::toString);
     }
 
-    /** Stands in for the steps of later tasks: approved → building, when switched on. */
+    /**
+     * Stands in for the steps after approval: approved → building, when switched on. It comes first, ahead of the
+     * real verify step ({@link DeployEvidence}), which {@link DeployEvidenceIT} covers.
+     */
     @TestConfiguration
     static class Steps {
         @Bean
+        @org.springframework.core.annotation.Order(org.springframework.core.Ordered.HIGHEST_PRECEDENCE)
         DeployStep testBuild() {
             return new DeployStep() {
                 @Override
