@@ -9,6 +9,7 @@ import { linkProps, navigate } from './router';
 export const QUICK_ANSWERS: Record<string, string[]> = {
   plan_approval: ['approve', 'drop'],
   project_proposed: ['confirm', 'ignore'],
+  deploy_approval: ['approve', 'drop'],
 };
 
 type Card = { kind: 'action'; a: Action } | { kind: 'audit'; e: AuditEntry };

@@ -178,7 +178,7 @@ class StatusTextTest {
         String text = StatusText.text(withDeploys(f));
 
         assertThat(text).contains("deploy 89abcdef: building 4 min ago");
-        assertThat(text).contains("deploy 4567cdef: asking (migration) 2 h ago; approve or drop it in orange_attention");
+        assertThat(text).contains("deploy 4567cdef: asking (migration) 2 h ago; approve it in the orange web app, or drop it");
         assertThat(text.indexOf("deploy 89abcdef")).as("running first").isLessThan(text.indexOf("deploy 4567cdef"));
     }
 

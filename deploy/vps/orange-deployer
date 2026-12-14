@@ -57,7 +57,8 @@ KEEP_JARS=${KEEP_JARS:-5}
 KEEP_DUMPS=${KEEP_DUMPS:-3}
 MAX_JAR_BYTES=$((300 * 1024 * 1024))
 PHASE_FILE=$STATE_DIR/phase
-# The note of a result the tick could not write (marked_<result>), for the next tick to write with it.
+# The note of a rolled_back result the tick could not write (marked_rolled_back), "<deploy id> <note>", for the
+# next tick to write with it.
 MARK_NOTE=$STATE_DIR/mark-note
 # What the last "orange is left stopped" push was about, so it is sent once per incident.
 LEFT_STOPPED_SEEN=$STATE_DIR/left-stopped-pushed
@@ -435,7 +436,13 @@ if [ -n "$stale" ]; then
       outcome=${at#marked_}
       note=
       [ "$outcome" = healthy ] || note="the new version was not healthy; the previous version is back (written by a later tick)"
-      [ ! -s "$MARK_NOTE" ] || note=$(clean "$(cat "$MARK_NOTE")")
+      # Only a rolled_back mark has a note of its own, and only the one written for this deploy (id first).
+      if [ "$outcome" = rolled_back ] && [ -s "$MARK_NOTE" ]; then
+        note_id=
+        note_text=
+        read -r note_id note_text < "$MARK_NOTE" || true
+        [ "$note_id" != "$ID" ] || [ -z "$note_text" ] || note=$(clean "$note_text")
+      fi
       if set_row "$outcome" "$note" deploying; then
         rm -f "$PHASE_FILE" "$MARK_NOTE"
         clear_hold || log "could not clear the deploy hold"
@@ -610,7 +617,7 @@ SQL
         rm -f "$PHASE_FILE"
       else
         log "could not mark the row rolled_back; the next tick writes it"
-        printf '%s\n' "$note" > "$MARK_NOTE"
+        printf '%s %s\n' "$ID" "$note" > "$MARK_NOTE"
         phase marked_rolled_back
       fi
       FINISHED=1

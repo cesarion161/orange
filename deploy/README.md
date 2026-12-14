@@ -148,8 +148,10 @@ it (healthy within 180 s, still healthy after 120 s more). A version that is not
 migration or touches a guard path (the project's `risk-paths`), or whose diff cannot be read, asks you
 first with one `deploy_approval` item; under `ask` every deploy does, and so does `auto` while the
 project has no `risk-paths` convention of its own in force (the global defaults and
-`orange.routing.risk.paths` do not count: "no risk-paths set: every deploy asks until they are"). A deploy is approved only with a tap in the web
-inbox, never from a chat or the steering tab (they may drop one). orange is
+`orange.routing.risk.paths` do not count: "no risk-paths set: every deploy asks until they are"). A deploy is approved in the orange web app:
+the item opens a chat, and approving there (its `approve` chip, or saying so) always shows a Confirm card that
+you tap; typing it alone never approves. The steering tab (Claude Code) cannot approve one, only drop it. With
+the API token, `POST /attention/{id}/resolve` answers it like any item (the operator API's own trust). orange is
 down for about a minute per deploy.
 
 The supervisor is root and orange is not, but `orange` is in the `docker` group (it always was: it starts

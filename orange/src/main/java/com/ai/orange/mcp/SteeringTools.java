@@ -281,8 +281,8 @@ public class SteeringTools {
                         this::deploys),
                 spec("orange_deploy_now", "Deploy orange's own base head now instead of at the next poll, when the "
                         + "user asks for it. The same rule decides as for every head: it deploys, or it asks the user "
-                        + "first with one attention item that only the user's tap approves. It never approves anything "
-                        + "itself; self-deploy must be on for orange's own project.",
+                        + "first with one attention item that only the Confirm card of a chat in the orange web app "
+                        + "approves. It never approves anything itself; self-deploy must be on for orange's own project.",
                         "{\"type\":\"object\",\"properties\":{}}", this::deployNow),
                 spec("orange_project_create", "Start a new project when the user asks for one (\"start a project X "
                         + "on owner/repo\", \"new project X with a new repo\"). With repo owner/name orange checks it "
@@ -430,9 +430,11 @@ public class SteeringTools {
 
     private CallToolResult resolve(SteeringCaller caller, CallToolRequest req) {
         String answer = string(req, "answer");
-        // A deploy is approved only by a tap in the web inbox: never from a chat or the steering tab (drop is fine).
-        if (PlanService.approves(answer) && lookups.deployApproval(uuid(req, "id")).isPresent()) {
-            return error(CriticalActions.DEPLOY_TAP_ONLY);
+        // A deploy is approved only by the Confirm card of a web chat (a confirmed action carries its id): never
+        // from the steering tab, nor typed in a chat (CriticalActions sends that to the card). Drop is fine anywhere.
+        if (caller.actionId() == null && PlanService.approves(answer)
+                && lookups.deployApproval(uuid(req, "id")).isPresent()) {
+            return error(CriticalActions.DEPLOY_IN_WEB_APP);
         }
         return attention.resolve(uuid(req, "id"), answer.isEmpty() ? null : answer, caller.by())
                 .map(item -> ok(SpaceViews.of(item)))
@@ -643,7 +645,8 @@ public class SteeringTools {
         Map<String, Object> out = deployView(d, new HashMap<>());
         out.put("hint", switch (d.status()) {
             case Deploy.ASKING -> "It asks first: the deploy_approval item waits for the user's own approval "
-                    + "(orange_attention lists it). Approving it from a chat needs the user's tap.";
+                    + "(orange_attention lists it). Approve it in the orange web app: its chat asks the user to confirm; "
+                    + "the steering tab can only drop it.";
             case Deploy.REQUESTED -> "It waits for a decision; orange_deploys shows where it is.";
             default -> Deploy.FAILED.contains(d.status()) || Deploy.DROPPED.equals(d.status())
                     || Deploy.SUPERSEDED.equals(d.status())

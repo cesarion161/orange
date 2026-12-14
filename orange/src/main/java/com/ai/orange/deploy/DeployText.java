@@ -36,7 +36,8 @@ public final class DeployText {
         list(s, "Migrations", f.migrations());
         list(s, "Guard files", f.guards());
         list(s, f.from() == null ? "Latest commits" : "Commits", f.commits());
-        s.append("\n\nAnswer approve to deploy it, drop to leave it, or a note to drop it with that note.");
+        s.append("\n\nAnswer approve in the orange web app to deploy it (it asks you to confirm), drop to leave it,"
+                + " or a note to drop it with that note.");
         return s.toString();
     }
 
@@ -130,7 +131,7 @@ public final class DeployText {
             boolean asking = Deploy.ASKING.equals(o.status());
             if (asking && o.reason() != null) l.append(" (").append(visible(o.reason())).append(')');
             l.append(age(o.at(), now)).append(note(o.note()));
-            if (asking) l.append("; approve or drop it in orange_attention");
+            if (asking) l.append("; approve it in the orange web app, or drop it");
             out.add(l.toString());
         }
         DeployFacts.Line x = f.failed();

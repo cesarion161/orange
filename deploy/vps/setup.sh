@@ -551,7 +551,7 @@ SQL
   { (umask 022 && printf '%s\n' "$LAPTOP_HEAD" > "$OPT/DEPLOYED.new") && chown root:root "$OPT/DEPLOYED.new" \
       && chmod 0644 "$OPT/DEPLOYED.new" && mv -f "$OPT/DEPLOYED.new" "$OPT/DEPLOYED"; } \
     || fail "orange runs ${LAPTOP_HEAD:0:7}, but $OPT/DEPLOYED could not be written"
-  rm -f "$DEPLOYER_STATE/phase"
+  rm -f "$DEPLOYER_STATE/phase" "$DEPLOYER_STATE/mark-note"
 fi
 
 say "the memory budget"

@@ -50,6 +50,13 @@ describe('ChatView', () => {
     expect(screen.getByRole('button', { name: 'ignore' })).toBeTruthy();
   });
 
+  it('a deploy approval offers approve and drop (approve still asks for the Confirm card)', () => {
+    render(<ChatView id="c1" thread={thread('deploy_approval')} row={undefined} reload={async () => {}} add={() => {}} />);
+
+    expect(screen.getByRole('button', { name: 'approve' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'drop' })).toBeTruthy();
+  });
+
   it('an action card follows the messages written before it', () => {
     const m = (id: string, at: string): Message => ({ id, chat_id: 'c1', author: 'user', body: id, status: 'complete', created_at: at });
     const a = { id: 'a1', chat_id: 'c1', tool: 'orange_set', summary: 's', status: 'pending', result: null, created_at: '2026-12-11T10:00:01.5Z' };

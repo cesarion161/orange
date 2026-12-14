@@ -215,8 +215,10 @@ class CriticalActionsTest {
             CriticalActions.Verdict v = check("orange_resolve",
                     "{\"id\":\"" + DEPLOY_APPROVAL + "\",\"answer\":\"" + answer + "\"}");
             assertThat(v.critical()).isTrue();
-            assertThat(v.refusal()).as("only a tap in the web inbox approves a deploy, never a chat's card")
-                    .isEqualTo(CriticalActions.DEPLOY_TAP_ONLY);
+            assertThat(v.refusal()).as("a chat's Confirm card approves a deploy").isNull();
+            assertThat(v.typable()).as("never typed: always the card").isFalse();
+            assertThat(v.summary()).contains("approve the deploy of item " + DEPLOY_APPROVAL)
+                    .contains("orange replaces itself with that head");
         }
         notCritical("orange_resolve", "{\"id\":\"" + DEPLOY_APPROVAL + "\",\"answer\":\"drop\"}");
         notCritical("orange_resolve", "{\"id\":\"" + DEPLOY_APPROVAL + "\",\"answer\":\"after Monday\"}");

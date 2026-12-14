@@ -370,6 +370,7 @@ test_rolled_back_mark_retried_next_tick() {
   eq "exit" 0 "$RC"
   eq "the row could not be written" deploying "$(status)"
   eq "the phase keeps the result" "$ID marked_rolled_back" "$(cat "$T/state/phase" 2>/dev/null || true)"
+  has "the note is the deploy's own" "$ID the new version was not healthy" "$(cat "$T/state/mark-note" 2>/dev/null || true)"
   eq "one push" 1 "$(push_count)"
   : > "$SERVER_STATE/calls"
   : > "$SERVER_STATE/pushes"
@@ -382,6 +383,7 @@ test_rolled_back_mark_retried_next_tick() {
   eq "next tick: no rollback_failed item" "" "$(item "rollback_failed:$ID")"
   eq "next tick: no push" 0 "$(push_count)"
   eq "next tick: no phase left" no "$(exists "$T/state/phase")"
+  eq "next tick: no note left" no "$(exists "$T/state/mark-note")"
 }
 
 test_dead_tick_before_the_swap() {

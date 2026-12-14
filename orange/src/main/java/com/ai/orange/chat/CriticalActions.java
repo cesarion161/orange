@@ -36,13 +36,16 @@ import java.util.UUID;
 public final class CriticalActions {
 
     /**
+     * Why the steering tab (Claude Code) may not approve a {@code deploy_approval} item: only a web chat's
+     * Confirm card does.
+     */
+    public static final String DEPLOY_IN_WEB_APP = "approve it in the orange web app; it asks you to confirm";
+
+    /**
      * Whether a call is critical, and what it would do in a line for the Confirm card. {@code typable}: the
      * user typing the same command in the chat stands for the tap ({@link TypedCommands}); such a call is
      * also written to the audit log ({@link SteeringAudit}).
      */
-    /** Why an approve of a {@code deploy_approval} item is refused outside the web inbox. */
-    public static final String DEPLOY_TAP_ONLY = "approve a deploy with a tap in the inbox";
-
     public record Verdict(boolean critical, String summary, boolean typable, String refusal) {
         static final Verdict NONE = new Verdict(false, null, false, null);
 
@@ -416,9 +419,13 @@ public final class CriticalActions {
             }
         }
         if (!PlanService.approves(text(args, "answer"))) return Verdict.NONE;
-        // orange replacing itself with a new head (R7 spec §5.2): only the tap in the web inbox approves it, never a
-        // chat, not even its Confirm card.
-        if (lookups.deployApproval(id).isPresent()) return Verdict.refused(DEPLOY_TAP_ONLY);
+        // orange replacing itself with a new head (R7 spec §5.2): always the Confirm card's tap, never typed
+        // (Verdict.of is not typable), so the chat run cannot approve it on a line the user wrote.
+        Optional<String> deploy = lookups.deployApproval(id);
+        if (deploy.isPresent()) {
+            return Verdict.of("approve the deploy of item " + id + ", " + quote(deploy.get())
+                    + ": orange replaces itself with that head");
+        }
         Optional<List<String>> proposed = lookups.planApprovalEvidence(id);
         if (proposed.isEmpty()) return Verdict.NONE;
         String what = proposed.get().isEmpty() ? " (its plan could not be read)"

@@ -143,6 +143,7 @@ class DeployServiceIT {
     @Autowired AttentionService attention;
     @Autowired AttentionRepository items;
     @Autowired ChatRepository chats;
+    @Autowired com.ai.orange.chat.ChatActions chatActions;
     @Autowired RunRepository runs;
     @Autowired DSLContext dsl;
     @Autowired DeployHold hold;
@@ -371,13 +372,25 @@ class DeployServiceIT {
     }
 
     @Test
-    void onlyTheInboxTapApprovesADeploy() throws Exception {
+    void aChatsConfirmCardApprovesADeployAndTheSteeringTabCannot() throws Exception {
         Self s = self("auto", true);
         GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
         Deploy asked = service.check(s.project().id()).orElseThrow();
         AttentionItem item = openItems(s).getFirst();
         Chat chat = chats.create("deploy-chat-" + UUID.randomUUID(), Chat.USER, null, null, null);
         try {
+            ObjectNode args = Json.mapper().createObjectNode().put("id", item.id().toString()).put("answer", "approve");
+
+            McpTestClient terminal = new McpTestClient(url(), "t0ken");
+            terminal.initialize();
+            JsonNode direct = terminal.callTool("orange_resolve", args);
+            assertThat(McpTestClient.failed(direct)).as("the steering tab is refused").isTrue();
+            assertThat(McpTestClient.text(direct)).contains(com.ai.orange.chat.CriticalActions.DEPLOY_IN_WEB_APP);
+            assertThat(fresh(asked).status()).isEqualTo(Deploy.ASKING);
+
+            // The user typed it (the chip's word): a typed approve still needs the card.
+            chats.addMessage(chat.id(), com.ai.orange.chat.ChatMessage.USER, "approve", null,
+                    com.ai.orange.chat.ChatMessage.COMPLETE);
             String token = RunTokens.newToken();
             Run run = runs.insertRunning(RunKind.CHAT, "chat", null, "w", Duration.ofMinutes(5),
                     JSONB.valueOf("{\"chat_id\":\"" + chat.id() + "\"}"));
@@ -386,24 +399,19 @@ class DeployServiceIT {
                     new BigDecimal("4"), null, RunTokens.hash(token), null);
             McpTestClient fromChat = new McpTestClient(url(), token);
             fromChat.initialize();
-            ObjectNode args = Json.mapper().createObjectNode().put("id", item.id().toString()).put("answer", "approve");
 
             JsonNode res = fromChat.callTool("orange_resolve", args);
 
-            assertThat(McpTestClient.failed(res)).as("a chat is refused: no card to confirm").isTrue();
-            assertThat(McpTestClient.text(res)).contains(com.ai.orange.chat.CriticalActions.DEPLOY_TAP_ONLY);
-            assertThat(fresh(asked).status()).as("nothing acted").isEqualTo(Deploy.ASKING);
-            assertThat(dsl.selectFrom(CHAT_ACTIONS).where(CHAT_ACTIONS.CHAT_ID.eq(chat.id())).fetch()).isEmpty();
+            assertThat(McpTestClient.failed(res)).isFalse();
+            assertThat(McpTestClient.text(res)).as("a Confirm card, never acted on the typed line")
+                    .contains("needs_confirmation");
+            assertThat(fresh(asked).status()).as("nothing acted yet").isEqualTo(Deploy.ASKING);
+            List<ChatAction> pending = dsl.selectFrom(CHAT_ACTIONS).where(CHAT_ACTIONS.CHAT_ID.eq(chat.id()))
+                    .fetch(r -> chats.findAction(r.getId()).orElseThrow());
+            assertThat(pending).hasSize(1);
 
-            McpTestClient terminal = new McpTestClient(url(), "t0ken");
-            terminal.initialize();
-            JsonNode direct = terminal.callTool("orange_resolve", args);
-            assertThat(McpTestClient.failed(direct)).as("the steering tab is refused too").isTrue();
-            assertThat(McpTestClient.text(direct)).contains(com.ai.orange.chat.CriticalActions.DEPLOY_TAP_ONLY);
-            assertThat(fresh(asked).status()).isEqualTo(Deploy.ASKING);
-
-            // The web inbox's tap (POST /attention/{id}/resolve) approves it.
-            attention.resolve(item.id(), "approve", "user");
+            // The user's tap on the card approves it.
+            assertThat(chatActions.confirm(pending.getFirst().id()).done()).isTrue();
             assertThat(fresh(asked).status()).isEqualTo(Deploy.APPROVED);
         } finally {
             dsl.deleteFrom(CHATS).where(CHATS.ID.eq(chat.id())).execute();
