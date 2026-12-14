@@ -15,7 +15,7 @@ import com.ai.orange.project.SpaceService;
 import com.ai.orange.project.WorkConventions;
 import com.ai.orange.repo.Mirrors;
 import com.ai.orange.repo.Repo;
-import com.ai.orange.run.SchedulerPause;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.worktree.Git;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
@@ -86,7 +86,7 @@ public class PlanService implements AttentionResolver {
     private final WorkConventions work;
     private final Mirrors mirrors;
     private final AttentionService attention;
-    private final SchedulerPause pause;
+    private final RunGate gate;
     private final ObjectProvider<EvidenceTrials> trials;
     private final ObjectProvider<InboxDecisions> decisions;
     private final TransactionTemplate tx;
@@ -101,7 +101,7 @@ public class PlanService implements AttentionResolver {
 
     public PlanService(PlanRepository plans, PlannerService planner, PlannerProperties props, PlanGraphService graph,
                        ProjectService projects, SpaceService space, Conventions conventions, WorkConventions work,
-                       Mirrors mirrors, AttentionService attention, SchedulerPause pause,
+                       Mirrors mirrors, AttentionService attention, RunGate gate,
                        ObjectProvider<EvidenceTrials> trials, ObjectProvider<InboxDecisions> decisions,
                        PlatformTransactionManager txManager) {
         this.trials = trials;
@@ -116,7 +116,7 @@ public class PlanService implements AttentionResolver {
         this.work = work;
         this.mirrors = mirrors;
         this.attention = attention;
-        this.pause = pause;
+        this.gate = gate;
         this.tx = new TransactionTemplate(txManager);
         this.ownTx = new TransactionTemplate(txManager);
         this.ownTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -130,7 +130,7 @@ public class PlanService implements AttentionResolver {
      * @param milestoneRef an active milestone of the project, by id or by its text; null or blank for none
      * @throws IllegalArgumentException when the request is blank, the project is unknown, not active or has
      *                                  no GitHub repo, the milestone is not an active one of the project, or
-     *                                  the scheduler is paused; nothing is planned then
+     *                                  the scheduler is paused or a deploy holds it; nothing is planned then
      */
     public Plan start(String projectRef, String request, String milestoneRef) {
         if (request == null || request.isBlank()) {
@@ -245,13 +245,13 @@ public class PlanService implements AttentionResolver {
 
     /**
      * Does what {@code decision} says with {@code plan} (planning, or deciding while it waited for a trial):
-     * dispatches it, asks the user, queues orange's decide run, or waits for the trial. A paused scheduler,
+     * dispatches it, asks the user, queues orange's decide run, or waits for the trial. A paused (or deploy-held) scheduler,
      * and a plan orange revised itself already, ask instead of deciding again.
      */
     private void route(Plan plan, PlanJson pj, PlanApproval.Decision decision, boolean inForce, String refused) {
         String name = projects.find(plan.projectId().toString()).map(Project::name).orElse("a project");
         PlanApproval.Outcome outcome = decision.outcome();
-        if (outcome == PlanApproval.Outcome.DECIDE && (pause.current().isPresent() || revisedByOrange(plan))) {
+        if (outcome == PlanApproval.Outcome.DECIDE && (gate.blocked() || revisedByOrange(plan))) {
             outcome = PlanApproval.Outcome.ASK;
         }
         switch (outcome) {
@@ -403,7 +403,7 @@ public class PlanService implements AttentionResolver {
      * any other text drops it and plans the request again with that text as the revision note. A plan
      * that no longer asks is left as it is. A {@code plan_failed} item only resolves.
      *
-     * @throws IllegalArgumentException for a blank answer, or a revision while the scheduler is paused
+     * @throws IllegalArgumentException for a blank answer, or a revision while the scheduler is paused or held
      */
     @Override
     public void onResolve(AttentionItem item, String answer) {
@@ -594,7 +594,7 @@ public class PlanService implements AttentionResolver {
     /**
      * The plan fails with {@code failure} (when it is still planning). The first failure of a request is
      * planned once more by orange, with the failure as the revision's note (inbox spec §5.6); a second one,
-     * a restart, a shutdown or a paused scheduler files a normal {@code plan_failed} item.
+     * a restart, a shutdown, a paused scheduler or a deploy hold files a normal {@code plan_failed} item.
      */
     private void fail(UUID planId, String failure, UUID runId) {
         try {
@@ -603,7 +603,7 @@ public class PlanService implements AttentionResolver {
                 if (plan == null || !Plan.PLANNING.equals(plan.status())) return;
                 plans.finishPlanning(planId, Plan.FAILED, null, null, null, null, failure, runId, plan.milestoneId());
                 boolean retry = !RESTARTED.equals(failure) && !"interrupted".equals(failure)
-                        && pause.current().isEmpty() && !retriedByOrange(plan);
+                        && !gate.blocked() && !retriedByOrange(plan);
                 if (retry) {
                     Plan next = plans.insert(plan.projectId(), plan.request(), RETRIED + failure, planId,
                             plan.milestoneId());
@@ -631,9 +631,13 @@ public class PlanService implements AttentionResolver {
     }
 
     private void refuseWhilePaused() {
-        pause.current().ifPresent(p -> {
+        gate.pause().ifPresent(p -> {
             throw new IllegalArgumentException("the scheduler is paused (" + p.reason()
                     + "): orange plans nothing until it is resumed");
+        });
+        gate.hold().ifPresent(h -> {
+            throw new IllegalArgumentException(RunGate.words(h)
+                    + ": orange plans nothing until the new version is up; ask again in a few minutes");
         });
     }
 

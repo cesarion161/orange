@@ -11,6 +11,8 @@ import com.ai.orange.mcp.RunTokens;
 import com.ai.orange.notify.NotifyProperties;
 import com.ai.orange.notify.QuietHours;
 import com.ai.orange.project.Conventions;
+import com.ai.orange.run.DeployHold;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunOutcome;
 import com.ai.orange.run.RunRepository;
@@ -119,7 +121,7 @@ public class BriefService {
     private final WorkerRunner runner;
     private final RunRepository runs;
     private final RunsProperties runsProps;
-    private final SchedulerPause pause;
+    private final RunGate gate;
     private final AttentionService attention;
     private final AttentionRepository attentionItems;
     private final Conventions conventions;
@@ -134,7 +136,7 @@ public class BriefService {
     final ReentrantLock lock = new ReentrantLock();
 
     public BriefService(BriefRepository briefs, BriefSnapshots snapshots, WorkerRunner runner, RunRepository runs,
-                        RunsProperties runsProps, SchedulerPause pause, AttentionService attention,
+                        RunsProperties runsProps, RunGate gate, AttentionService attention,
                         AttentionRepository attentionItems, Conventions conventions, BriefProperties props,
                         NotifyProperties notify, HarnessProperties harness, PlatformTransactionManager txManager,
                         ObjectProvider<ChatInbox> inbox) {
@@ -144,7 +146,7 @@ public class BriefService {
         this.runner = runner;
         this.runs = runs;
         this.runsProps = runsProps;
-        this.pause = pause;
+        this.gate = gate;
         this.attention = attention;
         this.attentionItems = attentionItems;
         this.conventions = conventions;
@@ -288,8 +290,10 @@ public class BriefService {
     /** Whether the model is asked, and what it said. */
     private Words words(ZonedDateTime slot, BriefSnapshot snapshot, boolean news, ZoneId zone) {
         if (!news) return Words.none(NOTHING_NEW);
-        Optional<SchedulerPause.Pause> paused = pause.current();
+        Optional<SchedulerPause.Pause> paused = gate.pause();
         if (paused.isPresent()) return Words.none(pausedNote(paused.get(), zone));
+        Optional<DeployHold.Hold> held = gate.hold();
+        if (held.isPresent()) return Words.none(heldNote(held.get()));
         String slotKey = slot == null ? null : slotKey(slot);
         // One model attempt per brief time: a run that was started for it and left no brief (a
         // crash, a restart) is not started again.
@@ -384,6 +388,10 @@ public class BriefService {
     static String pausedNote(SchedulerPause.Pause paused, ZoneId zone) {
         String until = paused.until() == null ? "" : " until " + CLOCK.format(paused.until().atZoneSameInstant(zone));
         return "orange is paused (" + paused.reason() + until + "): facts only";
+    }
+
+    static String heldNote(DeployHold.Hold held) {
+        return RunGate.words(held) + ": facts only";
     }
 
     static String noLines(String reason) {

@@ -15,6 +15,7 @@ import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunOutcome;
 import com.ai.orange.run.RunRepository;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.run.RunResult;
 import com.ai.orange.run.RunsProperties;
 import com.ai.orange.run.SchedulerPause;
@@ -100,6 +101,7 @@ public class InboxDecisions {
     private final AttentionRepository items;
     private final Conventions conventions;
     private final SchedulerPause pause;
+    private final RunGate gate;
     private final InboxProperties props;
     private final RunsProperties runProps;
     private final EvidenceTrialRepository trials;
@@ -108,7 +110,7 @@ public class InboxDecisions {
     public InboxDecisions(RunRepository runs, PlanRepository plans, PlanService planService, TaskRepository tasks,
                           TaskEventRepository events, TaskAttention taskAttention, StuckBranches branches,
                           AttentionService attention, AttentionRepository items, Conventions conventions,
-                          SchedulerPause pause, InboxProperties props, RunsProperties runProps,
+                          SchedulerPause pause, RunGate gate, InboxProperties props, RunsProperties runProps,
                           EvidenceTrialRepository trials, PlatformTransactionManager txManager) {
         this.runs = runs;
         this.plans = plans;
@@ -121,6 +123,7 @@ public class InboxDecisions {
         this.items = items;
         this.conventions = conventions;
         this.pause = pause;
+        this.gate = gate;
         this.props = props;
         this.runProps = runProps;
         this.trials = trials;
@@ -185,12 +188,12 @@ public class InboxDecisions {
     /**
      * Takes a task that has just gone {@code needs_human} to a decide run, when orange may: the episode's
      * event was recorded, the reason is one orange can fix ({@link #fixable}), the task is under its cap
-     * ({@code orange.inbox.unstick-max}, counted over its life) and the scheduler is not paused.
+     * ({@code orange.inbox.unstick-max}, counted over its life) and the scheduler is neither paused nor held by a deploy.
      *
      * @return true when a decide run was queued; false means the caller files the item now
      */
     public boolean decideTask(Task task, String why, long eventId) {
-        if (eventId < 0 || props.unstickMax() <= 0 || pause.current().isPresent()) return false;
+        if (eventId < 0 || props.unstickMax() <= 0 || gate.blocked()) return false;
         TaskEvent event = events.findLatestOfType(task.id(), "needs_human").filter(e -> e.id() == eventId)
                 .orElse(null);
         if (event == null) return false;

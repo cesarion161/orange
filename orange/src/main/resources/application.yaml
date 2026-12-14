@@ -262,6 +262,9 @@ orange:
     build-memory: 2g
     # Where a built jar is kept, as <head>.jar, for the supervisor to take (orange's own directory).
     releases-dir: ${ORANGE_DEPLOY_RELEASES_DIR:/var/lib/orange/releases}
+    # A built deploy holds new work and waits this long for running runs (R7 spec §5.5, D3); then it is ready
+    # all the same, and the restart reaps what still runs.
+    drain-max: 30m
   integration:
     # Merge mode: rebase, re-verify if that changed the head, fast-forward the base. Push the base
     # when the base repo has an origin remote, unless this is false.

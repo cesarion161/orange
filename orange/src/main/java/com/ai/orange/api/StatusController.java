@@ -74,6 +74,7 @@ public class StatusController {
         body.put("queues", queues);
         body.put("runs", scheduler.runs());
         body.put("paused", scheduler.paused());
+        body.put("deploy_hold", scheduler.deployHold());
 
         // Spend across every run, plan runs included.
         BigDecimal allTime = (BigDecimal) dsl.fetchValue("SELECT COALESCE(SUM(cost_usd), 0)::numeric FROM runs");

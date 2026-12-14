@@ -4,6 +4,7 @@ import com.ai.orange.brief.BriefSnapshot.Milestone;
 import com.ai.orange.brief.MilestoneTracks;
 import com.ai.orange.brief.OnTrack;
 import com.ai.orange.planner.Plan;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.status.StatusReport.ImageLine;
 import com.ai.orange.status.StatusReport.PlanLine;
 import com.ai.orange.status.StatusReport.ProjectStatus;
@@ -35,6 +36,7 @@ public final class StatusText {
     public static String startContext(StatusReport r) {
         List<String> head = new ArrayList<>();
         if (r.pause() != null) head.add(pauseLine(r));
+        if (r.hold() != null) head.add(holdLine(r));
         List<String> body = new ArrayList<>();
         for (ProjectStatus p : r.projects()) body.add(cut(p.name(), NAME) + ": " + projectWords(p));
         if (!r.unplacedByState().isEmpty()) body.add("no project: " + unplacedWords(r.unplacedByState()));
@@ -74,7 +76,9 @@ public final class StatusText {
     public static String text(StatusReport r) {
         StringBuilder out = new StringBuilder();
         out.append("orange status at ").append(r.at()).append('\n');
-        out.append(r.pause() == null ? "Scheduler: running." : pauseLine(r)).append('\n');
+        if (r.pause() == null && r.hold() == null) out.append("Scheduler: running.\n");
+        if (r.pause() != null) out.append(pauseLine(r)).append('\n');
+        if (r.hold() != null) out.append(holdLine(r)).append('\n');
         out.append("Runs running: ").append(r.runningRuns()).append(". ").append(waitingLine(r)).append('\n');
         if (r.projects().isEmpty()) out.append("\nNo active project.\n");
         for (ProjectStatus p : r.projects()) {
@@ -137,6 +141,13 @@ public final class StatusText {
     private static String pauseLine(StatusReport r) {
         String until = r.pause().until() == null ? "until resumed (orange_resume)" : "until " + r.pause().until();
         return "orange is paused (" + cut(r.pause().reason(), NAME) + "), " + until + ": nothing new starts.";
+    }
+
+    /** {@code deploy hold: 0000cafe since …}: the deploy drains, or the supervisor puts it live. */
+    private static String holdLine(StatusReport r) {
+        String id = r.hold().deployId() == null ? "?" : RunGate.short8(r.hold().deployId());
+        return "deploy hold: " + id + " since " + one(r.hold().since())
+                + ": orange is deploying itself; nothing new starts until the new version is up.";
     }
 
     private static String waitingLine(StatusReport r) {

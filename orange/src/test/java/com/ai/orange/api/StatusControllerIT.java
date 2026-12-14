@@ -50,6 +50,7 @@ class StatusControllerIT {
     @Autowired RunEventRepository runEvents;
     @Autowired RunsProperties props;
     @Autowired SchedulerPause pause;
+    @Autowired com.ai.orange.run.DeployHold hold;
 
     final RestTemplate http = new RestTemplate();
     final ParameterizedTypeReference<List<Map<String, Object>>> LIST_OF_MAPS = new ParameterizedTypeReference<>() {};
@@ -133,6 +134,30 @@ class StatusControllerIT {
         } finally {
             pause.resume();
         }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theDeployHoldShowsApartFromThePause() {
+        UUID deployId = dsl.insertInto(com.ai.orange.db.jooq.Tables.DEPLOYS)
+                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.HEAD_SHA, "b".repeat(40))
+                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.STATUS, "draining")
+                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.REASON, "auto")
+                .returning(com.ai.orange.db.jooq.Tables.DEPLOYS.ID).fetchOne(com.ai.orange.db.jooq.Tables.DEPLOYS.ID);
+        hold.set(deployId);
+        try {
+            Map<String, Object> body = http.getForObject(url("/scheduler"), Map.class);
+            assertThat(body.get("paused")).as("a hold is not a pause").isNull();
+            assertThat((Map<String, Object>) body.get("deploy_hold")).containsEntry("deploy_id", deployId.toString())
+                    .containsKey("since");
+            Map<String, Object> health = http.getForObject(url("/health/aggregate"), Map.class);
+            assertThat((Map<String, Object>) health.get("deploy_hold")).containsEntry("deploy_id", deployId.toString());
+        } finally {
+            hold.clear(deployId);
+            dsl.deleteFrom(com.ai.orange.db.jooq.Tables.DEPLOYS)
+                    .where(com.ai.orange.db.jooq.Tables.DEPLOYS.ID.eq(deployId)).execute();
+        }
+        assertThat(http.getForObject(url("/scheduler"), Map.class).get("deploy_hold")).isNull();
     }
 
     @Test

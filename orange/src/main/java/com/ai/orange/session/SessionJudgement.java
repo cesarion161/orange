@@ -9,8 +9,8 @@ import com.ai.orange.run.Run;
 import com.ai.orange.run.RunOutcome;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunResult;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.run.RunStatus;
-import com.ai.orange.run.SchedulerPause;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
@@ -43,13 +43,13 @@ public class SessionJudgement {
     private final Conventions conventions;
     private final EventRepository inbox;
     private final RunRepository runs;
-    private final SchedulerPause pause;
+    private final RunGate gate;
     private final JudgeProperties props;
     private final SessionClosing closing;
 
     public SessionJudgement(SessionRepository sessions, SessionService sessionService, VerdictRepository verdicts,
                             Conventions conventions, EventRepository inbox, RunRepository runs,
-                            SchedulerPause pause, JudgeProperties props, SessionClosing closing) {
+                            RunGate gate, JudgeProperties props, SessionClosing closing) {
         this.closing = closing;
         this.sessions = sessions;
         this.sessionService = sessionService;
@@ -57,7 +57,7 @@ public class SessionJudgement {
         this.conventions = conventions;
         this.inbox = inbox;
         this.runs = runs;
-        this.pause = pause;
+        this.gate = gate;
         this.props = props;
     }
 
@@ -206,7 +206,7 @@ public class SessionJudgement {
      * pickup grace goes to the inbox as a question with that answer proposed, so it is not lost.
      * A session still being judged or verified falls back to the rules when nothing will decide it: its
      * run is gone (reaped, or its result could not be applied), has not started within the start
-     * grace, the scheduler is paused, or the hook has given up. Returns how many sessions it moved.
+     * grace, the scheduler is paused or a deploy holds it, or the hook has given up. Returns how many sessions it moved.
      */
     @Transactional
     public int sweep() {
@@ -227,7 +227,7 @@ public class SessionJudgement {
                 moved++;
             }
         }
-        boolean paused = pause.current().isPresent();
+        boolean paused = gate.blocked();
         for (Session seen : sessions.findJudging()) {
             Session s = sessions.lock(seen.id()).orElse(null);
             if (s == null || !deciding(s) || s.waitingSince() == null) continue;

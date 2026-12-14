@@ -3,6 +3,7 @@ package com.ai.orange.deploy;
 import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
 import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
+import static com.ai.orange.db.jooq.Tables.SETTINGS;
 import static com.ai.orange.db.jooq.Tables.TASKS;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -24,6 +25,7 @@ import com.ai.orange.project.ProjectService;
 import com.ai.orange.project.SpaceService;
 import com.ai.orange.repo.FakeGithub;
 import com.ai.orange.repo.RepoKey;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunFootprints;
 import com.ai.orange.run.RunKind;
@@ -112,6 +114,7 @@ class DeployBuilderIT {
             projects.update(p.id(), null, Project.ARCHIVED, null);
         }
         dsl.deleteFrom(TASKS).where(TASKS.ID.in(taskIds)).execute();
+        dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
     }
 
     record Self(Project project, RepoKey key) {}
@@ -202,7 +205,8 @@ class DeployBuilderIT {
 
         assertThat(result.status()).as(String.valueOf(result.resultText())).isEqualTo(RunStatus.SUCCEEDED);
         Deploy built = fresh(d);
-        assertThat(built.status()).as(built.note()).isEqualTo(Deploy.BUILT);
+        assertThat(built.status()).as("built, then drained by the step after it (R7 §5.5); " + built.note())
+                .isIn(Deploy.DRAINING, Deploy.READY);
         Path jar = RELEASES.resolve(head + "-" + run.id().toString().substring(0, 8) + ".jar");
         assertThat(built.jarPath()).isEqualTo(jar.toString());
         assertThat(jar).isRegularFile();

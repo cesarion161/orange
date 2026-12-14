@@ -77,6 +77,7 @@ class JudgeIT {
     @Autowired WorkerRunner runner;
     @Autowired com.ai.orange.run.RunExecutors executors;
     @Autowired SchedulerPause pause;
+    @Autowired com.ai.orange.run.DeployHold hold;
     @Autowired JudgeProperties judgeProps;
     @Autowired DSLContext dsl;
     final HttpClient http = HttpClient.newHttpClient();
@@ -471,6 +472,38 @@ class JudgeIT {
             assertThat(runJudges()).isZero();
         } finally {
             pause.resume();
+        }
+    }
+
+    @Test
+    void aDeployHoldMeansRulesToo() throws Exception {
+        UUID deployId = dsl.insertInto(com.ai.orange.db.jooq.Tables.DEPLOYS)
+                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.HEAD_SHA, "c".repeat(40))
+                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.STATUS, "draining")
+                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.REASON, "auto")
+                .returning(com.ai.orange.db.jooq.Tables.DEPLOYS.ID).fetchOne(com.ai.orange.db.jooq.Tables.DEPLOYS.ID);
+        hold.set(deployId);
+        try {
+            String stop = stop("Should I proceed?");
+            assertThat(session().status()).as("no judge is queued while a deploy drains").isEqualTo(Session.STOPPED);
+            assertThat(poll(stop).state()).isEqualTo(Poll.State.NONE);
+            assertThat(runJudges()).isZero();
+            assertThat(questions()).hasSize(1);
+
+            // Held after the stop was handed over: the sweeper takes it back.
+            hold.clear(deployId);
+            event("user_prompt", "prompt", "go on");
+            String again = stop("Should I proceed, then?");
+            assertThat(session().status()).isEqualTo(Session.JUDGING);
+            hold.set(deployId);
+            judgement.sweep();
+            assertThat(session().status()).isEqualTo(Session.STOPPED);
+            assertThat(poll(again).state()).isEqualTo(Poll.State.NONE);
+            assertThat(runJudges()).isZero();
+        } finally {
+            hold.clear(deployId);
+            dsl.deleteFrom(com.ai.orange.db.jooq.Tables.DEPLOYS)
+                    .where(com.ai.orange.db.jooq.Tables.DEPLOYS.ID.eq(deployId)).execute();
         }
     }
 

@@ -20,6 +20,7 @@ import com.ai.orange.planner.PlanRepository;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.WorkConventions;
 import com.ai.orange.run.RunStatus;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.SchedulerPause;
 import com.ai.orange.status.StatusReport.ImageLine;
 import com.ai.orange.status.StatusReport.Pause;
@@ -65,6 +66,7 @@ public class StatusService {
 
     private final DSLContext dsl;
     private final SchedulerPause pause;
+    private final DeployHold hold;
     private final PlanRepository plans;
     private final MilestoneTracks tracks;
     private final BriefProperties brief;
@@ -73,7 +75,7 @@ public class StatusService {
     private final WorkConventions work;
     private final ContainerRuntime containers;
 
-    public StatusService(DSLContext dsl, SchedulerPause pause, PlanRepository plans, MilestoneTracks tracks,
+    public StatusService(DSLContext dsl, SchedulerPause pause, DeployHold hold, PlanRepository plans, MilestoneTracks tracks,
                          BriefProperties brief, NotifyProperties notify, WorkerImageRepository images,
                          WorkConventions work, ContainerRuntime containers) {
         this.images = images;
@@ -81,6 +83,7 @@ public class StatusService {
         this.containers = containers;
         this.dsl = dsl;
         this.pause = pause;
+        this.hold = hold;
         this.plans = plans;
         this.tracks = tracks;
         this.brief = brief;
@@ -136,6 +139,9 @@ public class StatusService {
         OffsetDateTime at = now.toOffsetDateTime();
         Pause paused = pause.current()
                 .map(p -> new Pause(p.reason(), text(p.until()), text(p.since())))
+                .orElse(null);
+        StatusReport.Hold held = hold.current()
+                .map(h -> new StatusReport.Hold(h.deployId().toString(), text(h.since())))
                 .orElse(null);
 
         Map<UUID, String> active = new LinkedHashMap<>();
@@ -213,7 +219,7 @@ public class StatusService {
                 .thenComparing(ProjectStatus::name, String.CASE_INSENSITIVE_ORDER));
 
         return new StatusReport(at.toString(), paused, projects, open[0], urgent[0], runningRuns,
-                lines(unplaced, t -> Optional.empty()), counts(unplaced), decided(now));
+                lines(unplaced, t -> Optional.empty()), counts(unplaced), decided(now), held);
     }
 
     /** Items orange resolved itself in the last day, and since when that counts. */

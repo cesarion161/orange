@@ -115,6 +115,22 @@ class StatusTextTest {
     }
 
     @Test
+    void theDeployHoldShowsApartFromThePause() {
+        StatusReport held = new StatusReport("2026-11-16T10:00Z", null, List.of(project("quiet", 0, 0, null)), 0, 0, 1,
+                List.of(), Map.of(), null, new StatusReport.Hold("0123abcd-0000-7000-8000-00000000cafe",
+                "2026-11-16T09:55Z"));
+
+        String text = StatusText.text(held);
+        assertThat(text).contains("deploy hold: 0000cafe since 2026-11-16T09:55Z").doesNotContain("paused");
+        assertThat(text).as("a hold is not a pause, and the scheduler line says so").doesNotContain("Scheduler: running.");
+        assertThat(StatusText.startContext(held)).contains("deploy hold: 0000cafe since 2026-11-16T09:55Z");
+
+        StatusReport both = new StatusReport("2026-11-16T10:00Z", new Pause("user: lunch", null, "2026-11-16T09:00Z"),
+                List.of(), 0, 0, 0, List.of(), Map.of(), null, held.hold());
+        assertThat(StatusText.text(both)).contains("orange is paused (user: lunch)").contains("deploy hold: 0000cafe");
+    }
+
+    @Test
     void startContextWithoutProjectsSaysHowToStartOne() {
         String context = StatusText.startContext(new StatusReport("2026-11-16T10:00Z", null, List.of(), 0, 0, 0, List.of()));
 

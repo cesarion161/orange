@@ -23,11 +23,12 @@ public class SchedulerController {
         this.view = view;
     }
 
-    /** {@code {paused: {reason, until, since} | null, runs: {<kind>: {queued, running, slots}}, max_concurrent}} */
+    /** {@code {paused: {reason, until, since} | null, deploy_hold: {deploy_id, since} | null, runs: {<kind>: {queued, running, slots}}, max_concurrent}} */
     @GetMapping
     public Map<String, Object> status() {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("paused", view.paused());
+        body.put("deploy_hold", view.deployHold());
         body.put("runs", view.runs());
         body.put("max_concurrent", view.maxConcurrent());
         return body;

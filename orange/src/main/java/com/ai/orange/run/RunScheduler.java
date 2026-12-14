@@ -40,6 +40,7 @@ public class RunScheduler {
     private final RunExecutors executors;
     private final RunsProperties props;
     private final SchedulerPause pause;
+    private final RunGate gate;
     private final RunFootprints footprints;
     private final RunHolds holds;
     private final WorkConventions work;
@@ -50,12 +51,13 @@ public class RunScheduler {
     /** Why each held queued run waits, as last logged. */
     private final Map<UUID, String> holdReasons = new ConcurrentHashMap<>();
 
-    public RunScheduler(RunRepository runs, RunExecutors executors, RunsProperties props, SchedulerPause pause,
+    public RunScheduler(RunRepository runs, RunExecutors executors, RunsProperties props, SchedulerPause pause, RunGate gate,
                         RunFootprints footprints, RunHolds holds, WorkConventions work) {
         this.runs = runs;
         this.executors = executors;
         this.props = props;
         this.pause = pause;
+        this.gate = gate;
         this.footprints = footprints;
         this.holds = holds;
         this.work = work;
@@ -63,7 +65,7 @@ public class RunScheduler {
 
     /** Claims and starts the queued runs {@link Admission} picks. */
     public synchronized void fillSlots() {
-        if (pause.current().isPresent()) return;
+        if (gate.blocked()) return;
         // One pass admits one sysbox run; another pass only when there are more sysbox slots.
         while (fillOnce()) {
             if (sysboxInFlight() >= props.sysboxSlots()) break;

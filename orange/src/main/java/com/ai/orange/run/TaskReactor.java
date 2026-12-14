@@ -55,7 +55,7 @@ public class TaskReactor {
     private final RunRepository runs;
     private final EvidenceRepository evidence;
     private final TaskEventRepository taskEvents;
-    private final SchedulerPause pause;
+    private final RunGate gate;
     private final WorktreeService worktrees;
     private final RoutingProperties routing;
     private final WorkConventions conventions;
@@ -70,7 +70,7 @@ public class TaskReactor {
     private final TransactionTemplate tx;
 
     public TaskReactor(TaskRepository tasks, RunRepository runs, EvidenceRepository evidence,
-                       TaskEventRepository taskEvents, SchedulerPause pause, WorktreeService worktrees,
+                       TaskEventRepository taskEvents, RunGate gate, WorktreeService worktrees,
                        RoutingProperties routing, WorkConventions conventions, RiskPaths riskPaths,
                        RunsProperties props, TaskEvidence taskEvidence, EvidenceAsk evidenceAsk,
                        ProjectRepository projects, IntegrationProperties integration,
@@ -86,7 +86,7 @@ public class TaskReactor {
         this.runs = runs;
         this.evidence = evidence;
         this.taskEvents = taskEvents;
-        this.pause = pause;
+        this.gate = gate;
         this.worktrees = worktrees;
         this.routing = routing;
         this.conventions = conventions;
@@ -164,7 +164,7 @@ public class TaskReactor {
 
     TaskSnapshot snapshot(Task t) {
         boolean active = runs.findActiveByTask(t.id()).isPresent();
-        boolean paused = pause.current().isPresent();
+        boolean paused = gate.blocked();
         // Implement and fix runs need the task's worktree: it exists, or there is a slot for it.
         boolean needsWorktree = t.status() == TaskStatus.READY || t.status() == TaskStatus.RUNNING;
         boolean workspace = !needsWorktree || Files.exists(worktrees.resolve(t.id())) || worktrees.hasCapacity();
