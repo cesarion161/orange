@@ -46,6 +46,8 @@ public record AttentionItem(UUID id, UUID projectId, UUID sessionId, UUID taskId
 
     /** A new head of orange's own project waits for the user's tap before orange deploys it (R7 spec §5.2). */
     public static final String DEPLOY_APPROVAL = "deploy_approval";
+    /** A deployed head changes files only {@code deploy/deploy.sh} puts live (R7 spec D5): one per head. */
+    public static final String DEPLOY_NEEDS_LAPTOP = "deploy_needs_laptop";
 
     public boolean critical() {
         return CRITICAL.equals(urgency);

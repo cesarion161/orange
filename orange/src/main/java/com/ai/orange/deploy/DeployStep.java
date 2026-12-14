@@ -14,8 +14,16 @@ public interface DeployStep {
     String from();
 
     /**
-     * Starts the step for {@code deploy}, which is in {@link #from()}: queues what it needs in the caller's
-     * transaction and returns the status the deploy enters; empty leaves it where it is, for the next advance.
+     * Starts the step for {@code deploy}, which is in {@link #from()}: it only queues what the step needs (a run, a
+     * hold), in the caller's transaction, and does none of the work itself; it returns the status the deploy
+     * enters, or empty to leave it where it is, for the next advance. It may run inside the user's answer to the
+     * approval item: an exception rolls back only the step's own writes (a savepoint), and the deploy then enters
+     * {@link #failedStatus()}.
      */
     Optional<String> start(Deploy deploy);
+
+    /** The status a deploy enters when {@link #start} throws; null leaves it where it was, with a note. */
+    default String failedStatus() {
+        return null;
+    }
 }

@@ -21,12 +21,12 @@ public final class DeployText {
                         List<String> migrations, List<String> guards, List<String> commits) {}
 
     public static String title(Facts f) {
-        return "Deploy " + f.project() + " at " + shortSha(f.head()) + "? " + why(f.reasons().iterator().next());
+        return "Deploy " + visible(f.project()) + " at " + shortSha(f.head()) + "? " + why(f.reasons().iterator().next());
     }
 
     public static String body(Facts f) {
         StringBuilder s = new StringBuilder();
-        s.append("orange would replace itself with ").append(f.project()).append("'s ").append(f.branch())
+        s.append("orange would replace itself with ").append(visible(f.project())).append("'s ").append(visible(f.branch()))
                 .append(" at ").append(shortSha(f.head())).append(".\n");
         s.append("Deployed now: ").append(f.from() == null ? "unknown" : shortSha(f.from())).append(".\n");
         s.append("\nIt asks because:");
@@ -35,6 +35,23 @@ public final class DeployText {
         list(s, "Guard files", f.guards());
         list(s, f.from() == null ? "Latest commits" : "Commits", f.commits());
         s.append("\n\nAnswer approve to deploy it, drop to leave it, or a note to drop it with that note.");
+        return s.toString();
+    }
+
+    /**
+     * The words of a {@code deploy_needs_laptop} item (R7 spec D5): the jar of {@code head} deploys here, but the
+     * files named go live only through {@code deploy/deploy.sh} from the laptop.
+     */
+    public static String laptopTitle(String project, String head) {
+        return "Run deploy/deploy.sh for " + visible(project) + " at " + shortSha(head);
+    }
+
+    public static String laptopBody(String project, String head, List<String> files) {
+        StringBuilder s = new StringBuilder();
+        s.append(visible(project)).append(" at ").append(shortSha(head))
+                .append(" changes files orange does not deploy itself. Its jar deploys here as usual, but these go ")
+                .append("live only when you run deploy/deploy.sh from the laptop:");
+        list(s, "Files", files);
         return s.toString();
     }
 

@@ -50,6 +50,9 @@ public class DeployService implements AttentionResolver {
     /** The most commits an item lists. */
     private static final int MAX_COMMITS = 30;
     private static final int MAX_TITLE = 200;
+    private static final String LAPTOP_KEY = AttentionItem.DEPLOY_NEEDS_LAPTOP + ":";
+    /** What the supervisor never deploys: the VPS setup and the worker image go live from the laptop (D5). */
+    private static final List<String> LAPTOP_PATHS = List.of("deploy/vps/", "orange/worker/");
 
     private final DeployRepository deploys;
     private final DeployProperties props;
@@ -61,6 +64,7 @@ public class DeployService implements AttentionResolver {
     private final AttentionService attention;
     private final ObjectProvider<DeployStep> steps;
     private final TransactionTemplate tx;
+    private final TransactionTemplate savepoint;
 
     public DeployService(DeployRepository deploys, DeployProperties props, ProjectRepository projects,
                          ProjectService projectService, WorkConventions work, Mirrors mirrors, RiskPaths riskPaths,
@@ -76,6 +80,8 @@ public class DeployService implements AttentionResolver {
         this.attention = attention;
         this.steps = steps;
         this.tx = new TransactionTemplate(txManager);
+        this.savepoint = new TransactionTemplate(txManager);
+        this.savepoint.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_NESTED);
     }
 
     // ─────────────────────────── the sweep ───────────────────────────
@@ -173,6 +179,14 @@ public class DeployService implements AttentionResolver {
                 attention.resolveByKey(APPROVAL_KEY + waiting.id(), InboxDecisions.ORANGE, why);
                 log.info("deploy {}: {}", waiting.id(), why);
             }
+            String name = projects.findById(projectId).map(Project::name).orElse("orange");
+            List<String> laptopFiles = files.map(fs -> fs.stream().filter(DeployService::needsLaptop).toList())
+                    .orElse(List.of());
+            if (!laptopFiles.isEmpty()) {
+                attention.raise(AttentionItem.DEPLOY_NEEDS_LAPTOP, LAPTOP_KEY + headSha, AttentionItem.NORMAL,
+                        projectId, null, clip(DeployText.laptopTitle(name, headSha)),
+                        DeployText.laptopBody(name, headSha, laptopFiles));
+            }
             if (decision.outcome() == DeployApproval.Outcome.DEPLOY) {
                 Deploy d = deploys.insert(projectId, headSha, from, Deploy.APPROVED, decision.reason(), hasMigration,
                         Deploy.BY_RULE);
@@ -182,9 +196,8 @@ public class DeployService implements AttentionResolver {
                 return deploys.findById(d.id()).orElseThrow();
             }
             Deploy d = deploys.insert(projectId, headSha, from, Deploy.ASKING, decision.reason(), hasMigration, null);
-            String name = projects.findById(projectId).map(Project::name).orElse("orange");
             DeployText.Facts facts = new DeployText.Facts(name, t.branch(), headSha, from,
-                    reasons(convention, files, migrations, guards), migrations, guards,
+                    reasons(normalized(convention), files, migrations, guards), migrations, guards,
                     mirrors.subjects(t.key(), from, headSha, MAX_COMMITS));
             AttentionItem item = attention.raise(AttentionItem.DEPLOY_APPROVAL, APPROVAL_KEY + d.id(),
                     AttentionItem.URGENT, projectId, null, clip(DeployText.title(facts)), DeployText.body(facts));
@@ -206,7 +219,7 @@ public class DeployService implements AttentionResolver {
         try {
             String text = Files.readString(file).strip();
             String head = text.isEmpty() ? "" : text.split("\\s+")[0];
-            if (head.matches("[0-9a-f]{7,64}")) return Optional.of(head);
+            if (head.matches("[0-9a-f]{40}|[0-9a-f]{64}")) return Optional.of(head);
             log.warn("deploy: {} does not hold a commit", file);
         } catch (IOException e) {
             log.warn("deploy: could not read {}: {}", file, e.toString());
@@ -225,15 +238,35 @@ public class DeployService implements AttentionResolver {
             deploys.lockAll();
             Deploy d = deploys.lock(deployId).orElse(null);
             if (d == null) return Optional.<Deploy>empty();
-            if (Deploy.APPROVED.equals(d.status()) && !deploys.inStatus(Deploy.IN_FLIGHT).isEmpty()) {
-                log.info("deploy {}: waits for the deploy in flight", d.id());
-                return Optional.of(d);
+            if (Deploy.APPROVED.equals(d.status())) {
+                String stale = stale(d);
+                if (stale != null) {
+                    deploys.move(d.id(), Deploy.APPROVED, Deploy.SUPERSEDED, stale);
+                    log.info("deploy {}: {}", d.id(), stale);
+                    return deploys.findById(d.id());
+                }
+                if (!deploys.inStatus(Deploy.IN_FLIGHT).isEmpty()) {
+                    log.info("deploy {}: waits for the deploy in flight", d.id());
+                    return Optional.of(d);
+                }
             }
             DeployStep step = steps.orderedStream().filter(st -> d.status().equals(st.from())).findFirst().orElse(null);
             if (step == null) return Optional.of(d);
-            step.start(d).ifPresent(next -> {
-                deploys.move(d.id(), d.status(), next);
-                log.info("deploy {}: {} → {}", d.id(), d.status(), next);
+            Optional<String> next;
+            try {
+                // In a savepoint: a step that fails rolls back only its own writes, never the approval around it.
+                next = savepoint.execute(x -> step.start(d));
+            } catch (RuntimeException e) {
+                String failed = step.failedStatus();
+                String note = "could not start the step after " + d.status() + ": " + oneLine(e.getMessage());
+                log.error("deploy {}: {}", d.id(), note, e);
+                if (failed != null) deploys.move(d.id(), d.status(), failed, note);
+                else deploys.note(d.id(), note);
+                return deploys.findById(d.id());
+            }
+            next.ifPresent(n -> {
+                deploys.move(d.id(), d.status(), n);
+                log.info("deploy {}: {} → {}", d.id(), d.status(), n);
             });
             return deploys.findById(d.id());
         });
@@ -287,6 +320,37 @@ public class DeployService implements AttentionResolver {
 
     // ─────────────────────────── helpers ───────────────────────────
 
+    /**
+     * Why an approved deploy is no longer worth starting, or null: its head is the deployed one or behind it (a
+     * later deploy, a laptop one say, already holds it), or a newer approved deploy of the project will deploy
+     * past it.
+     */
+    private String stale(Deploy d) {
+        if (d.projectId() == null) return null;
+        String deployed = deployedHead(d.projectId()).orElse(null);
+        if (deployed != null) {
+            if (deployed.equals(d.headSha())) return "its head is deployed already";
+            Target t = target(d.projectId()).orElse(null);
+            if (t != null && mirrors.isAncestor(t.key(), d.headSha(), deployed)) {
+                return "the deployed head " + DeployText.shortSha(deployed) + " already holds it";
+            }
+        }
+        return deploys.inStatus(d.projectId(), List.of(Deploy.APPROVED)).stream()
+                .filter(o -> !o.id().equals(d.id()) && newer(o, d)).findFirst()
+                .map(o -> "superseded by the newer approved " + DeployText.shortSha(o.headSha())).orElse(null);
+    }
+
+    private static boolean newer(Deploy a, Deploy b) {
+        int c = a.createdAt().compareTo(b.createdAt());
+        return c != 0 ? c > 0 : a.id().compareTo(b.id()) > 0;
+    }
+
+    private static String oneLine(String s) {
+        if (s == null) return "";
+        String t = s.replaceAll("\\s+", " ").strip();
+        return t.length() > 300 ? t.substring(0, 299) + "…" : t;
+    }
+
     /** The repo and branch a self-deploy project deploys from. */
     private record Target(RepoKey key, String branch) {}
 
@@ -315,6 +379,15 @@ public class DeployService implements AttentionResolver {
         if ("ask".equals(convention)) out.add("ask");
         if (out.isEmpty()) out.add("auto");
         return out;
+    }
+
+    private static String normalized(String convention) {
+        return convention == null ? DeployApproval.OFF : convention.strip().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** Whether a changed path goes live only through {@code deploy/deploy.sh} (R7 spec D5). */
+    static boolean needsLaptop(String path) {
+        return path != null && LAPTOP_PATHS.stream().anyMatch(path::startsWith);
     }
 
     private static Set<String> openStatuses() {

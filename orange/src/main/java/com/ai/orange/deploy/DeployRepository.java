@@ -123,6 +123,11 @@ public class DeployRepository {
                 .execute() > 0;
     }
 
+    /** Records why a deploy is where it is. */
+    public void note(UUID id, String note) {
+        dsl.update(DEPLOYS).set(DEPLOYS.NOTE, note).where(DEPLOYS.ID.eq(id)).execute();
+    }
+
     public void setAttention(UUID id, UUID attentionId) {
         dsl.update(DEPLOYS).set(DEPLOYS.ATTENTION_ID, attentionId).where(DEPLOYS.ID.eq(id)).execute();
     }

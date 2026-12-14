@@ -39,7 +39,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.jooq.DSLContext;
 import org.jooq.JSONB;
 import org.junit.jupiter.api.AfterEach;
@@ -66,8 +66,8 @@ class DeployServiceIT {
     static final FakeGithub GITHUB = new FakeGithub(RunTestSupport.tempDir("deploy-gh-"));
     static final Path DEPLOYED = RunTestSupport.tempDir("deploy-file-").resolve("DEPLOYED");
     static final String MIGRATION = "orange/src/main/resources/db/migration/V99__x.sql";
-    /** Whether the test step takes an approved deploy on to building. */
-    static final AtomicBoolean BUILDS = new AtomicBoolean();
+    /** What the test step does with an approved deploy: nothing ("off"), build, or throw. */
+    static final AtomicReference<String> STEP = new AtomicReference<>("off");
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) {
@@ -91,7 +91,11 @@ class DeployServiceIT {
 
                 @Override
                 public Optional<String> start(Deploy deploy) {
-                    return BUILDS.get() ? Optional.of(Deploy.BUILDING) : Optional.empty();
+                    return switch (STEP.get()) {
+                        case "build" -> Optional.of(Deploy.BUILDING);
+                        case "throw" -> throw new IllegalStateException("the build queue is broken");
+                        default -> Optional.empty();
+                    };
                 }
             };
         }
@@ -100,6 +104,7 @@ class DeployServiceIT {
     @LocalServerPort int port;
     @Autowired DeployService service;
     @Autowired DeployRepository deploys;
+    @Autowired com.ai.orange.repo.Mirrors mirrors;
     @Autowired ProjectService projects;
     @Autowired SpaceService space;
     @Autowired AttentionService attention;
@@ -113,7 +118,7 @@ class DeployServiceIT {
 
     @AfterEach
     void clean() throws Exception {
-        BUILDS.set(false);
+        STEP.set("off");
         Files.deleteIfExists(DEPLOYED);
         for (Project p : made) {
             dsl.deleteFrom(DEPLOYS).where(DEPLOYS.PROJECT_ID.eq(p.id())).execute();
@@ -261,7 +266,7 @@ class DeployServiceIT {
         GITHUB.commit(s.key(), "main", "a.txt", "a\n");
         Deploy first = service.check(s.project().id()).orElseThrow();
         assertThat(first.status()).isEqualTo(Deploy.APPROVED);
-        BUILDS.set(true);
+        STEP.set("build");
         service.advance(first.id());
         assertThat(fresh(first).status()).isEqualTo(Deploy.BUILDING);
 
@@ -357,6 +362,93 @@ class DeployServiceIT {
 
         assertThat(fresh(asked).status()).isEqualTo(Deploy.ASKING);
         assertThat(items.findById(item.id()).orElseThrow().status()).isNotEqualTo(AttentionItem.RESOLVED);
+    }
+
+    @Test
+    void approvedBehindTheDeployedHeadIsSuperseded() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", "a.txt", "a\n");
+        Deploy behind = service.check(s.project().id()).orElseThrow();
+        assertThat(behind.status()).isEqualTo(Deploy.APPROVED);
+        String later = GITHUB.commit(s.key(), "main", "b.txt", "b\n");
+        mirrors.fetch(s.key());
+        laptop(s.project(), later);
+        STEP.set("build");
+
+        service.advance(behind.id());
+
+        assertThat(fresh(behind).status()).as("nothing started").isEqualTo(Deploy.SUPERSEDED);
+        assertThat(fresh(behind).note()).contains(later.substring(0, 12));
+    }
+
+    @Test
+    void theOlderOfTwoApprovedIsSuperseded() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", "a.txt", "a\n");
+        Deploy older = service.check(s.project().id()).orElseThrow();
+        GITHUB.commit(s.key(), "main", "b.txt", "b\n");
+        Deploy newer = service.check(s.project().id()).orElseThrow();
+        assertThat(newer.status()).isEqualTo(Deploy.APPROVED);
+        STEP.set("build");
+
+        service.sweep();
+
+        assertThat(fresh(older).status()).isEqualTo(Deploy.SUPERSEDED);
+        assertThat(fresh(newer).status()).isEqualTo(Deploy.BUILDING);
+    }
+
+    @Test
+    void aFailingStepKeepsTheApproval() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
+        Deploy asked = service.check(s.project().id()).orElseThrow();
+        AttentionItem item = openItems(s).getFirst();
+        STEP.set("throw");
+
+        attention.resolve(item.id(), "approve", "user");
+
+        assertThat(items.findById(item.id()).orElseThrow().status()).isEqualTo(AttentionItem.RESOLVED);
+        Deploy after = fresh(asked);
+        assertThat(after.status()).isEqualTo(Deploy.APPROVED);
+        assertThat(after.approvedBy()).isEqualTo(Deploy.BY_ITEM);
+        assertThat(after.note()).contains("the build queue is broken");
+    }
+
+    @Test
+    void workerAndVpsChangesNeedTheLaptop() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", "orange/worker/Dockerfile", "FROM debian\n");
+        String head = GITHUB.commit(s.key(), "main", "a.txt", "a\n");
+
+        Deploy d = service.check(s.project().id()).orElseThrow();
+
+        assertThat(d.status()).as("the jar still deploys").isEqualTo(Deploy.APPROVED);
+        AttentionItem laptop = items.findByKey(AttentionItem.DEPLOY_NEEDS_LAPTOP + ":" + head).orElseThrow();
+        assertThat(laptop.urgency()).isEqualTo(AttentionItem.NORMAL);
+        assertThat(laptop.projectId()).isEqualTo(s.project().id());
+        assertThat(laptop.body()).contains("orange/worker/Dockerfile").contains("deploy/deploy.sh")
+                .doesNotContain("a.txt");
+        assertThat(InboxDecisions.decides(AttentionItem.DEPLOY_NEEDS_LAPTOP)).isFalse();
+
+        Self t = self("auto", true);
+        GITHUB.commit(t.key(), "main", "deploy/vps/setup.sh", "echo\n");
+        Deploy asked = service.check(t.project().id()).orElseThrow();
+        assertThat(asked.status()).isEqualTo(Deploy.ASKING);
+        assertThat(items.findByKey(AttentionItem.DEPLOY_NEEDS_LAPTOP + ":" + asked.headSha()).orElseThrow().body())
+                .contains("deploy/vps/setup.sh");
+    }
+
+    @Test
+    void aDeployedFileThatIsNoFullShaIsUnknown() throws Exception {
+        Self s = self("auto", false);
+        Files.writeString(DEPLOYED, s.deployed().substring(0, 7) + "\n");
+        assertThat(service.deployedHead(s.project().id())).isEmpty();
+        GITHUB.commit(s.key(), "main", "README.md", "# changed\n");
+
+        Deploy d = service.check(s.project().id()).orElseThrow();
+
+        assertThat(d.status()).isEqualTo(Deploy.ASKING);
+        assertThat(d.reason()).isEqualTo("unknown_base");
     }
 
     private String url() {

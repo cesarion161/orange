@@ -144,6 +144,13 @@ public class Mirrors {
         return out.lines().filter(l -> !l.isBlank()).toList();
     }
 
+    /** Whether the commit {@code ancestor} is {@code descendant} or one of its ancestors; false when either is unknown. */
+    public boolean isAncestor(RepoKey key, String ancestor, String descendant) {
+        Path mirror = path(key);
+        if (!isMirror(mirror) || !hasCommit(mirror, ancestor) || !hasCommit(mirror, descendant)) return false;
+        return Git.exitCode(mirror, Git.QUICK, "merge-base", "--is-ancestor", ancestor, descendant) == 0;
+    }
+
     /** Whether {@code sha} is a full or short hex object name of a commit in {@code mirror}. */
     private static boolean hasCommit(Path mirror, String sha) {
         return sha != null && sha.matches("[0-9a-f]{7,64}")
