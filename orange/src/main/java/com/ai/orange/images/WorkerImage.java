@@ -8,6 +8,7 @@ import java.util.UUID;
  * A worker image of a project: what it was built from ({@code inputsHash}), where it stands and why.
  * {@code taskId} is set while the image is only a task's candidate; once the base wants it too it is null.
  *
+ * @param currentAt  when the base last asked for these inputs; null for a candidate that never was the base's
  * @param tag         the image's tag in the local Docker
  * @param baseDigest  the digest of the base image it was built on, once it is built
  * @param failureKind {@link #TRANSIENT}, {@link #DETERMINISTIC} or {@link #UNKNOWN}; null when nothing failed
@@ -15,7 +16,8 @@ import java.util.UUID;
 public record WorkerImage(UUID id, UUID projectId, UUID taskId, String inputsHash, Variant variant, String tag,
                           String source, String baseRef, String baseDigest, String headSha, List<String> notes,
                           String status, int attempts, OffsetDateTime nextAttemptAt, String failureKind,
-                          String logTail, UUID runId, OffsetDateTime lastUsedAt, OffsetDateTime createdAt,
+                          String logTail, UUID runId, OffsetDateTime lastUsedAt, OffsetDateTime currentAt,
+                          OffsetDateTime createdAt,
                           OffsetDateTime updatedAt) {
 
     public static final String BUILDING = "building";

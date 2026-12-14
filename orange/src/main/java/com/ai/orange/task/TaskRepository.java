@@ -118,6 +118,14 @@ public class TaskRepository {
                 .fetch(TASKS.ID);
     }
 
+    /** Every task that is not integrated, failed or cancelled. */
+    public java.util.Set<UUID> openIds() {
+        return new java.util.HashSet<>(dsl.select(TASKS.ID).from(TASKS)
+                .where(TASKS.STATUS.notIn(TaskStatus.INTEGRATED.dbValue(), TaskStatus.FAILED.dbValue(),
+                        TaskStatus.CANCELLED.dbValue()))
+                .fetch(TASKS.ID));
+    }
+
     /** The project's tasks of these statuses, oldest first. */
     public List<Task> findByProjectAndStatus(UUID projectId, TaskStatus... statuses) {
         return dsl.selectFrom(TASKS)

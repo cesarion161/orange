@@ -479,6 +479,6 @@ public class WorkerImageRepository {
         return new WorkerImage(r.getId(), r.getProjectId(), r.getTaskId(), r.getInputsHash(),
                 Variant.fromDb(r.getVariant()), r.getTag(), r.getSource(), r.getBaseRef(), r.getBaseDigest(),
                 r.getHeadSha(), notes, r.getStatus(), r.getAttempts(), r.getNextAttemptAt(), r.getFailureKind(),
-                r.getLogTail(), r.getRunId(), r.getLastUsedAt(), r.getCreatedAt(), r.getUpdatedAt());
+                r.getLogTail(), r.getRunId(), r.getLastUsedAt(), r.getCurrentAt(), r.getCreatedAt(), r.getUpdatedAt());
     }
 }

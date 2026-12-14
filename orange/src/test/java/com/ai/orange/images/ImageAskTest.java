@@ -23,7 +23,7 @@ class ImageAskTest {
                 "orange-project-12345678:plain-abababababababab", "devcontainer", "mcr.example/devcontainers/java:21",
                 null, "0123456789abcdef0123456789abcdef01234567", List.of("features left out: docker-in-docker"),
                 WorkerImage.FAILED, 1, null, WorkerImage.DETERMINISTIC, log, UUID.randomUUID(), null,
-                OffsetDateTime.now(), OffsetDateTime.now());
+                null, OffsetDateTime.now(), OffsetDateTime.now());
     }
 
     @Test
@@ -46,7 +46,7 @@ class ImageAskTest {
     void meanwhileNamesTheImageStillInUse() {
         WorkerImage ready = new WorkerImage(UUID.randomUUID(), PROJECT.id(), null, "cd".repeat(32), Variant.PLAIN,
                 "orange-project-12345678:plain-cdcdcdcdcdcdcdcd", "convention", "debian:bookworm-slim", null, "x",
-                List.of(), WorkerImage.READY, 1, null, null, null, null, null,
+                List.of(), WorkerImage.READY, 1, null, null, null, null, null, null,
                 OffsetDateTime.parse("2026-12-01T09:30:00Z"), OffsetDateTime.now());
 
         assertThat(ImageAsk.meanwhile(Optional.of(ready))).isEqualTo("still the image from 1 Dec 2026 09:30 UTC");
