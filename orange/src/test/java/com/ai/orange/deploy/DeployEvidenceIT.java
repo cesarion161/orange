@@ -37,13 +37,18 @@ import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -54,8 +59,32 @@ import org.springframework.test.context.DynamicPropertySource;
  * host, on a clone of the head. A directory of bare repositories stands in for GitHub.
  */
 @SpringBootTest
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, DeployEvidenceIT.Steps.class})
 class DeployEvidenceIT {
+
+    /**
+     * Holds a deploy in {@code building}: it comes ahead of the real build step ({@link DeployBuilder}, which
+     * refuses in process mode and which {@link DeployBuilderIT} covers), so these tests see where the evidence left
+     * the deploy.
+     */
+    @TestConfiguration
+    static class Steps {
+        @Bean
+        @Order(Ordered.HIGHEST_PRECEDENCE)
+        DeployStep holdBuilding() {
+            return new DeployStep() {
+                @Override
+                public String from() {
+                    return Deploy.BUILDING;
+                }
+
+                @Override
+                public Optional<String> start(Deploy deploy) {
+                    return Optional.empty();
+                }
+            };
+        }
+    }
 
     static final FakeGithub GITHUB = new FakeGithub(RunTestSupport.tempDir("deploy-ev-gh-"));
 

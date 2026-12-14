@@ -171,6 +171,22 @@ class DeployServiceIT {
     }
 
     @Test
+    void inProcessModeABuildIsRefused() throws Exception {
+        Self s = self("auto", true);
+        String head = GITHUB.commit(s.key(), "main", "README.md", "# changed\n");
+        UUID id = dsl.insertInto(DEPLOYS).set(DEPLOYS.PROJECT_ID, s.project().id()).set(DEPLOYS.HEAD_SHA, head)
+                .set(DEPLOYS.STATUS, Deploy.BUILDING).returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+
+        Deploy d = service.advance(id).orElseThrow();
+
+        assertThat(d.status()).isEqualTo(Deploy.BUILD_FAILED);
+        assertThat(d.note()).contains("container mode only");
+        assertThat(runs.findDetached(RunKind.DEPLOY_BUILD, DeployBuilder.INPUT_KEY, id)).as("no run").isEmpty();
+        assertThat(items.findUnresolved(List.of(AttentionItem.DEPLOY_FAILED)).stream()
+                .filter(i -> s.project().id().equals(i.projectId()))).hasSize(1);
+    }
+
+    @Test
     void newHeadHarmlessDeploysByRule() throws Exception {
         Self s = self("auto", false);
         Files.writeString(DEPLOYED, s.deployed() + "\n");

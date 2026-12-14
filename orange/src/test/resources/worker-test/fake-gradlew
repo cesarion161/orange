@@ -1,0 +1,23 @@
+#!/bin/sh
+# A stand-in for orange's gradlew (DeployBuilderIT commits it to a test repo as orange/gradlew): it writes a
+# minimal boot jar to build/libs, as `gradlew bootJar` does, and a plain jar beside it, which orange must not
+# take. The boot jar carries what the build saw: its arguments and its container's memory limit. A file
+# fail-build next to it makes the build fail with that file's text.
+set -e
+if [ -f fail-build ]; then
+  echo "> Task :compileJava FAILED"
+  cat fail-build
+  echo "BUILD FAILED"
+  exit 1
+fi
+work=build/fake
+rm -rf "$work"
+mkdir -p build/libs "$work/boot/BOOT-INF/classes" "$work/plain/com"
+printf '%s\n' "$*" > "$work/boot/BOOT-INF/classes/args.txt"
+cat /sys/fs/cgroup/memory.max > "$work/boot/BOOT-INF/classes/memory.txt" 2>/dev/null \
+  || echo unknown > "$work/boot/BOOT-INF/classes/memory.txt"
+printf 'Main-Class: org.springframework.boot.loader.launch.JarLauncher\n' > "$work/manifest.txt"
+jar cfm build/libs/orange-0.0.1-SNAPSHOT.jar "$work/manifest.txt" -C "$work/boot" BOOT-INF
+echo plain > "$work/plain/com/A.txt"
+jar cf build/libs/orange-0.0.1-SNAPSHOT-plain.jar -C "$work/plain" com
+echo "BUILD SUCCESSFUL"

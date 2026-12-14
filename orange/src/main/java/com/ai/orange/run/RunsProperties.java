@@ -40,14 +40,15 @@ public record RunsProperties(
             Map.entry(RunKind.PLAN, 1), Map.entry(RunKind.IMPLEMENT, 4), Map.entry(RunKind.CI_FIX, 2),
             Map.entry(RunKind.VERIFY, 2), Map.entry(RunKind.DIFF_REVIEW, 2), Map.entry(RunKind.INTEGRATE, 1),
             Map.entry(RunKind.JUDGE, 2), Map.entry(RunKind.BRIEF, 0), Map.entry(RunKind.CHAT, 0),
-            Map.entry(RunKind.DECIDE, 1), Map.entry(RunKind.IMAGE_BUILD, 1));
+            Map.entry(RunKind.DECIDE, 1), Map.entry(RunKind.IMAGE_BUILD, 1),
+            Map.entry(RunKind.DEPLOY_BUILD, 1));
     static final Map<RunKind, Duration> DEFAULT_TIMEOUTS = Map.ofEntries(
             Map.entry(RunKind.PLAN, Duration.ofMinutes(30)), Map.entry(RunKind.IMPLEMENT, Duration.ofMinutes(60)),
             Map.entry(RunKind.CI_FIX, Duration.ofMinutes(40)), Map.entry(RunKind.VERIFY, Duration.ofMinutes(30)),
             Map.entry(RunKind.DIFF_REVIEW, Duration.ofMinutes(20)), Map.entry(RunKind.INTEGRATE, Duration.ofMinutes(10)),
             Map.entry(RunKind.JUDGE, Duration.ofMinutes(5)), Map.entry(RunKind.BRIEF, Duration.ofMinutes(5)),
             Map.entry(RunKind.CHAT, Duration.ofMinutes(5)), Map.entry(RunKind.DECIDE, Duration.ofMinutes(3)),
-            Map.entry(RunKind.IMAGE_BUILD, Duration.ofMinutes(30)));
+            Map.entry(RunKind.IMAGE_BUILD, Duration.ofMinutes(30)), Map.entry(RunKind.DEPLOY_BUILD, Duration.ofMinutes(20)));
 
     public RunsProperties {
         if (workerId == null || workerId.isBlank()) workerId = generatedWorkerId();

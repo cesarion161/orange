@@ -114,8 +114,8 @@ orange:
     max-concurrent: 6
     # Concurrent runs per kind. brief stays 0: brief runs start directly, like plans, and take no slot.
     # sysbox: containers under sysbox-runc at once (image builds first, then evidence-docker runs).
-    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0, decide: 1, sysbox: 1 }
-    timeouts: { plan: 30m, implement: 60m, ci_fix: 40m, verify: 30m, diff_review: 20m, integrate: 10m, judge: 5m, brief: 5m, chat: 5m, decide: 3m }
+    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0, decide: 1, deploy_build: 1, sysbox: 1 }
+    timeouts: { plan: 30m, implement: 60m, ci_fix: 40m, verify: 30m, diff_review: 20m, integrate: 10m, judge: 5m, brief: 5m, chat: 5m, decide: 3m, deploy_build: 20m }
     # A run's lease is renewed every heartbeat; one not renewed within lease-ttl is reaped.
     lease-ttl: 5m
     heartbeat: 60s
@@ -258,6 +258,10 @@ orange:
     poll: 2m
     # The deployed head, as deploy.sh and the supervisor write it; read when no deploy row says.
     deployed-file: ${ORANGE_DEPLOY_DEPLOYED_FILE:/opt/orange/DEPLOYED}
+    # The deploy_build run's container (R7 spec §5.4): its --memory, counted in orange.runner.memory-budget.
+    build-memory: 2g
+    # Where a built jar is kept, as <head>.jar, for the supervisor to take (orange's own directory).
+    releases-dir: ${ORANGE_DEPLOY_RELEASES_DIR:/var/lib/orange/releases}
   integration:
     # Merge mode: rebase, re-verify if that changed the head, fast-forward the base. Push the base
     # when the base repo has an origin remote, unless this is false.

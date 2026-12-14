@@ -2,6 +2,7 @@ package com.ai.orange.run;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.ai.orange.deploy.DeployProperties;
 import com.ai.orange.harness.container.RunnerProperties;
 import com.ai.orange.images.ImagesProperties;
 import com.ai.orange.run.RunFootprints.Footprint;
@@ -20,7 +21,9 @@ class RunFootprintsTest {
                 DataSize.ofGigabytes(5));
         ImagesProperties images = new ImagesProperties(builder, "worker/orange-layer.Dockerfile", "2.1.322",
                 DataSize.ofGigabytes(30), DataSize.ofGigabytes(15), null, null, Duration.ofDays(7));
-        return new RunFootprints(runner, images);
+        DeployProperties deploy = new DeployProperties(false, Duration.ofMinutes(2), "/opt/orange/DEPLOYED", "2g",
+                "/var/lib/orange/releases");
+        return new RunFootprints(runner, images, deploy);
     }
 
     @Test
@@ -43,6 +46,8 @@ class RunFootprintsTest {
         assertThat(f.of(RunKind.IMAGE_BUILD, false)).isEqualTo(new Footprint(3 * GIB, true));
         assertThat(f.of(RunKind.DIFF_REVIEW, false)).isEqualTo(new Footprint(GIB, false));
         assertThat(f.of(RunKind.PLAN, false)).isEqualTo(new Footprint(GIB, false));
+        assertThat(f.of(RunKind.DEPLOY_BUILD, false)).as("orange.deploy.build-memory")
+                .isEqualTo(new Footprint(2 * GIB, false));
         for (RunKind kind : new RunKind[]{RunKind.INTEGRATE, RunKind.JUDGE, RunKind.BRIEF, RunKind.CHAT, RunKind.DECIDE}) {
             assertThat(f.of(kind, true)).as(kind.dbValue()).isEqualTo(new Footprint(0, false));
         }

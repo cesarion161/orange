@@ -115,6 +115,14 @@ public class DeployRepository {
                 .execute() > 0;
     }
 
+    /** A {@code building} deploy whose jar is built: {@code built}, with the jar, its SHA-256 and the build run. */
+    public boolean built(UUID id, String jarPath, String jarSha256, UUID runId) {
+        return dsl.update(DEPLOYS).set(DEPLOYS.STATUS, Deploy.BUILT).set(DEPLOYS.JAR_PATH, jarPath)
+                .set(DEPLOYS.JAR_SHA256, jarSha256).set(DEPLOYS.RUN_ID, runId).set(DEPLOYS.NOTE, (String) null)
+                .where(DEPLOYS.ID.eq(id).and(DEPLOYS.STATUS.eq(Deploy.BUILDING)))
+                .execute() > 0;
+    }
+
     /** Approves a deploy that is {@code from}: by the rule or by the user's answer to its item. */
     public boolean approve(UUID id, String from, String by) {
         return dsl.update(DEPLOYS).set(DEPLOYS.STATUS, Deploy.APPROVED).set(DEPLOYS.APPROVED_BY, by)

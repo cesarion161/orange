@@ -81,15 +81,39 @@ public final class DeployText {
             s.append("\n\nFailing command: ").append(visible(command));
             if (exitCode != null) s.append(" (exit ").append(exitCode).append(')');
         }
-        if (output != null && !output.isBlank()) {
-            List<String> lines = output.strip().lines().toList();
-            s.append("\n\nEnd of its output:");
-            if (lines.size() > MAX_OUTPUT_LINES) s.append("\n…");
-            lines.stream().skip(Math.max(0, lines.size() - MAX_OUTPUT_LINES))
-                    .forEach(l -> s.append("\n    ").append(visible(l)));
-        }
+        output(s, output);
         s.append("\n\nNothing was deployed. The next head of the branch is a new deploy.");
         return s.toString();
+    }
+
+    /** The title of a deploy's {@code deploy_failed} item when its build failed. */
+    public static String buildFailedTitle(String project, String head) {
+        return "Deploy of " + visible(project) + " at " + shortSha(head) + " stopped: its build failed";
+    }
+
+    /**
+     * The body of that item: why the build failed and the end of its output, each line as shown ({@link #visible}),
+     * at most {@value #MAX_OUTPUT_LINES} lines of output.
+     *
+     * @param why    orange's own words on what happened
+     * @param output the end of the build's output; null when none
+     */
+    public static String buildFailedBody(String project, String head, String why, String output) {
+        StringBuilder s = new StringBuilder();
+        s.append(visible(project)).append(" at ").append(shortSha(head))
+                .append(" does not deploy: orange could not build its jar, and ").append(visible(why)).append('.');
+        output(s, output);
+        s.append("\n\nNothing was deployed. The next head of the branch is a new deploy.");
+        return s.toString();
+    }
+
+    private static void output(StringBuilder s, String output) {
+        if (output == null || output.isBlank()) return;
+        List<String> lines = output.strip().lines().toList();
+        s.append("\n\nEnd of its output:");
+        if (lines.size() > MAX_OUTPUT_LINES) s.append("\n…");
+        lines.stream().skip(Math.max(0, lines.size() - MAX_OUTPUT_LINES))
+                .forEach(l -> s.append("\n    ").append(visible(l)));
     }
 
     /** One line for the user on why a deploy asks. */

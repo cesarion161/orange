@@ -61,3 +61,8 @@ ALTER TABLE evidence ADD COLUMN deploy_id uuid REFERENCES deploys (id) ON DELETE
 ALTER TABLE evidence DROP CONSTRAINT evidence_owner;
 ALTER TABLE evidence ADD CONSTRAINT evidence_owner CHECK (num_nonnulls(task_id, session_id, deploy_id) = 1);
 CREATE INDEX idx_evidence_deploy ON evidence (deploy_id) WHERE deploy_id IS NOT NULL;
+
+-- The deploy's build (R7 spec §5.4): a run kind of its own.
+ALTER TABLE runs DROP CONSTRAINT runs_kind_check;
+ALTER TABLE runs ADD CONSTRAINT runs_kind_check CHECK (kind IN ('plan', 'implement', 'ci_fix', 'verify',
+    'diff_review', 'integrate', 'judge', 'brief', 'chat', 'decide', 'evidence_trial', 'image_build', 'deploy_build'));

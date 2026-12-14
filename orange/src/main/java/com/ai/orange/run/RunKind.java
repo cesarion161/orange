@@ -31,7 +31,9 @@ public enum RunKind {
     /** A repo's suggested evidence commands tried once on its head. Orange's own code, not an agent. */
     EVIDENCE_TRIAL("evidence_trial"),
     /** Builds a project's worker image (R5 images spec). Orange's own code, not an agent. */
-    IMAGE_BUILD("image_build");
+    IMAGE_BUILD("image_build"),
+    /** Builds orange's own jar for a deploy (R7 spec §5.4). Orange's own code, not an agent; in a container. */
+    DEPLOY_BUILD("deploy_build");
 
     private final String dbValue;
 
