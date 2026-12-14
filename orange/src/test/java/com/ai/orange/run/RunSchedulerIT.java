@@ -276,6 +276,7 @@ class RunSchedulerIT {
         @Autowired WorkerImageRepository images;
         @Autowired SpaceService space;
         @MockitoSpyBean ContainerRuntime containers;
+        @MockitoSpyBean com.ai.orange.images.ProjectImages projectImages;
 
         Run queueFor(UUID projectId, RunKind kind) {
             Task t = task();
@@ -331,6 +332,39 @@ class RunSchedulerIT {
             scheduler.fillSlots();
             await(() -> status(ofA) == RunStatus.RUNNING);
             await(() -> executing.get() == 2);
+        }
+
+        /**
+         * R5 final re-review N1: two verifies of one held project, only one of which starts from its task's own
+         * candidate. Whichever is queued first, the one with a candidate runs and the other waits.
+         */
+        @Test
+        void aVerifysHoldIsItsOwnWhicheverIsQueuedFirst() throws Exception {
+            for (boolean mendingFirst : new boolean[] {true, false}) {
+                UUID p = projects.create("sched-v-" + UUID.randomUUID().toString().substring(0, 8), null).id();
+                String id = p.toString().replace("-", "");
+                images.ensure(p, null, "v".repeat(64), WorkerImage.Variant.PLAIN,
+                        "orange-project-" + id.substring(id.length() - 8) + ":plain-" + "v".repeat(16), "dockerfile",
+                        "debian:bookworm-slim", "abc", List.of());
+                Run first = queueFor(p, RunKind.VERIFY);
+                Run second = queueFor(p, RunKind.VERIFY);
+                Run mending = mendingFirst ? first : second;
+                Run plain = mendingFirst ? second : first;
+                doReturn(false).when(projectImages).verifiesItsOwnImage(any());
+                doReturn(true).when(projectImages).verifiesItsOwnImage(mending.id());
+
+                scheduler.fillSlots();
+                await(() -> status(mending) == RunStatus.RUNNING);
+                scheduler.fillSlots();
+                Thread.sleep(200);
+                assertThat(status(plain)).as("mending first: " + mendingFirst + "; the project has no ready image")
+                        .isEqualTo(RunStatus.QUEUED);
+
+                end(mending);
+                dsl.update(RUNS).set(RUNS.STATUS, RunStatus.CANCELLED.dbValue()).where(RUNS.ID.eq(plain.id()))
+                        .execute();
+                await(() -> scheduler.inFlight(RunKind.VERIFY) == 0);
+            }
         }
 
         @Test

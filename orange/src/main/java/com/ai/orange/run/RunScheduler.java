@@ -84,7 +84,10 @@ public class RunScheduler {
                     && footprints.contained()
                     && evidenceDocker.computeIfAbsent(r.projectId(), work::evidenceDocker);
             Footprint f = footprints.of(r.kind(), docker);
-            Optional<String> why = held.computeIfAbsent(new HoldKey(r.projectId(), r.kind(), f),
+            // A verify's hold is its own (R5 final re-review N1): one that starts from its task's candidate image
+            // is not held where the project's other verifies are, so no verify decides for another.
+            Optional<String> why = held.computeIfAbsent(
+                    new HoldKey(r.projectId(), r.kind(), f, r.kind() == RunKind.VERIFY ? r.id() : null),
                     k -> holds.held(r, f));
             noteHold(r, why);
             byId.put(r.id(), f);
@@ -115,7 +118,8 @@ public class RunScheduler {
         }
     }
 
-    private record HoldKey(UUID projectId, RunKind kind, Footprint f) {}
+    /** What decides a hold: per project, kind and footprint; per run for a verify ({@code runId}, else null). */
+    private record HoldKey(UUID projectId, RunKind kind, Footprint f, UUID runId) {}
 
     /** What is free now: slots per pool, the total, the sysbox slot and the memory budget. */
     private Admission.State state() {
