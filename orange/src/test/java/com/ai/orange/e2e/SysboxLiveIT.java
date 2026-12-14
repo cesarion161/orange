@@ -189,7 +189,7 @@ class SysboxLiveIT {
             assertThat(asRoot(s, "cat /proc/1/comm").strip()).isEqualTo("docker-init");
             // setpriv: what the container idles in runs as the agent; the clone was copied to /work as the agent.
             assertThat(asRoot(s, "for p in /proc/[0-9]*; do [ \"$(cat $p/comm 2>/dev/null)\" = sleep ]"
-                    + " && stat -c %u $p; done").strip()).isEqualTo(uidGid[0]);
+                    + " && stat -c %u $p; done; true").strip()).isEqualTo(uidGid[0]);
             assertThat(asRoot(s, "stat -c %u:%g /work /work/from-the-clone.txt").strip().lines())
                     .containsOnly(uidGid[0] + ":" + uidGid[1]);
             // The agent reaches the daemon through its socket's group.
