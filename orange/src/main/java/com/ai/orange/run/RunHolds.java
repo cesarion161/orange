@@ -39,7 +39,8 @@ public class RunHolds {
     /**
      * The reason {@code r} waits, if it does. Agent kinds that start from their project's image need its
      * {@code plain} image; verifies and trials the variant their convention asks for ({@code docker} under
-     * {@code evidence-docker}, which is what makes their footprint sysbox). Plans never wait. A sysbox run held
+     * {@code evidence-docker}, which is what makes their footprint sysbox), except a verify that starts from its
+     * task's own candidate image ({@link ProjectImages#verifiesItsOwnImage}). Plans never wait. A sysbox run held
      * for sysbox files the deployment's item ({@link SysboxWatch#sysboxHeld}).
      */
     public Optional<String> held(QueuedRun r, Footprint f) {
@@ -58,7 +59,10 @@ public class RunHolds {
             case VERIFY, EVIDENCE_TRIAL -> f.sysbox() ? Variant.DOCKER : Variant.PLAIN;
             default -> null;
         };
-        if (variant == null) return Optional.empty();
-        return images.held(r.projectId(), variant) ? Optional.of(NO_IMAGE) : Optional.empty();
+        if (variant == null || !images.held(r.projectId(), variant)) return Optional.empty();
+        // A task's verify of a head with an image of its own (ready, or one that does not build: its gap) does not
+        // wait for the project's: it may be the very task that mends it (R5 final review I2).
+        if (r.kind() == RunKind.VERIFY && images.verifiesItsOwnImage(r.id())) return Optional.empty();
+        return Optional.of(NO_IMAGE);
     }
 }

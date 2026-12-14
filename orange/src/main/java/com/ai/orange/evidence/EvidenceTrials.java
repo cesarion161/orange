@@ -5,14 +5,13 @@ import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.harness.HarnessProperties;
 import com.ai.orange.harness.container.ContainerRuntime;
+import com.ai.orange.images.ImagesDerived;
 import com.ai.orange.images.ProjectImages;
 import com.ai.orange.images.WorkerImage.Variant;
 import com.ai.orange.json.Json;
 import com.ai.orange.listener.PgNotificationEvent;
 import com.ai.orange.planner.PlanApproval;
-import com.ai.orange.project.ConventionChanged;
 import com.ai.orange.project.Project;
-import com.ai.orange.project.ProjectActivated;
 import com.ai.orange.project.ProjectRepository;
 import com.ai.orange.project.SpaceItem;
 import com.ai.orange.project.SpaceRepository;
@@ -79,12 +78,14 @@ import org.springframework.transaction.support.TransactionTemplate;
  * model), only in container mode, one trial per project, repo, head and image (R5 spec §7.1: the
  * project's image of the variant its {@code evidence-docker} asks for, null for the default image), and
  * never for a project where the user dropped an evidence convention. While that image is not ready, no
- * trial starts; a change of the project's images ({@code image_changed}) or of its {@code worker-image} or
- * {@code evidence-docker} convention asks again, so a head that failed on one image is tried on the next.
+ * trial starts; a change of the project's images ({@code image_changed}), or their derivation after its
+ * {@code worker-image} or {@code evidence-docker} convention changed ({@link ImagesDerived}), asks again, so a
+ * head that failed on one image is tried on the next.
  * A trial is an {@code evidence_trial} run that {@code EvidenceRunner} executes on a verify slot; it has
  * neither task nor session, and its {@code input} names the project, repo, head and base.
  *
- * <p>Started when a project becomes active ({@link ProjectActivated}), when a plan needs one (the
+ * <p>Started once a project's images are derived ({@link ImagesDerived}: after it became active, and never
+ * before, so no trial runs on an image the project is about to leave), when a plan needs one (the
  * planner's caller asks {@link #request}), and by {@link #sweep} (called from the attention sweep,
  * {@code SessionSweeper}) when the base has moved since the last trial.
  */
@@ -313,17 +314,15 @@ public class EvidenceTrials {
         return detections.get();
     }
 
+    /**
+     * The project's images were derived: after it became active, after its {@code worker-image} or
+     * {@code evidence-docker} changed, or for the first time since start. Never sooner: until then its image is
+     * not known, and a trial on the default image would blame the repo for a tool the image will have (R5 final
+     * review I1).
+     */
     @EventListener
-    void onActivated(ProjectActivated event) {
-        if (!containers.enabled()) return;
-        // A fetch and a clone: not in the thread that activated the project.
-        Thread.ofVirtual().name("evidence-trial-" + event.projectId()).start(() -> {
-            try {
-                request(event.projectId());
-            } catch (RuntimeException e) {
-                log.warn("could not start an evidence trial for project {}: {}", event.projectId(), e.toString());
-            }
-        });
+    void onImagesDerived(ImagesDerived event) {
+        askAgain(event.projectId());
     }
 
     /** A project's image changed (built, failed, retired): a trial may wait for it, or may now run on another. */
@@ -334,14 +333,6 @@ public class EvidenceTrials {
             askAgain(UUID.fromString(event.payload().strip()));
         } catch (IllegalArgumentException e) {
             // not a project id
-        }
-    }
-
-    /** The image the project's evidence runs on is the user's to change: its head is tried on the new one. */
-    @EventListener
-    void onConventionChanged(ConventionChanged event) {
-        if (WorkConventions.WORKER_IMAGE.equals(event.key()) || WorkConventions.EVIDENCE_DOCKER.equals(event.key())) {
-            askAgain(event.projectId());
         }
     }
 

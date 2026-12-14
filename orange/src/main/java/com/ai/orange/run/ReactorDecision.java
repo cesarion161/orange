@@ -51,11 +51,22 @@ public final class ReactorDecision {
      *                           a mirror has no other base to integrate onto, so the work stays verified
      * @param image              what the head asks of the worker image ({@link HeadImage}); read only for a
      *                           verifying task whose head has not passed its checks, else {@link HeadImage#SAME}
+     * @param imageBackoff       the task's last run ended {@code image_unavailable} a moment ago: no run is
+     *                           queued until a while has passed (an image docker cannot start is never a hot loop)
      */
     public record TaskSnapshot(TaskStatus status, int failures, boolean hasActiveRun, boolean paused,
                                boolean workspaceAvailable, String headSha, LastRun lastRun, boolean verifyPassed,
                                boolean reviewRequired, boolean reviewPassed, boolean evidenceMissing,
-                               boolean integrationHeld, HeadImage image) {}
+                               boolean integrationHeld, HeadImage image, boolean imageBackoff) {
+
+        public TaskSnapshot(TaskStatus status, int failures, boolean hasActiveRun, boolean paused,
+                            boolean workspaceAvailable, String headSha, LastRun lastRun, boolean verifyPassed,
+                            boolean reviewRequired, boolean reviewPassed, boolean evidenceMissing,
+                            boolean integrationHeld, HeadImage image) {
+            this(status, failures, hasActiveRun, paused, workspaceAvailable, headSha, lastRun, verifyPassed,
+                    reviewRequired, reviewPassed, evidenceMissing, integrationHeld, image, false);
+        }
+    }
 
     public sealed interface Action {
         /** @param feedback a JSON array of {@code {source, summary, detail}}, or null */
@@ -91,6 +102,8 @@ public final class ReactorDecision {
         if (s.failures() >= needsHumanAfter && GIVE_UP_FROM.contains(s.status())) {
             return new Action.NeedsHuman("failures");
         }
+        // Its image is being built again, or could not be looked up: the sweep asks again later (R5 final review I3).
+        if (s.imageBackoff()) return new Action.None();
         RunOutcome last = s.lastRun() == null ? null : RunOutcome.parse(s.lastRun().outcome()).orElse(null);
         return switch (s.status()) {
             case READY -> s.workspaceAvailable() ? new Action.QueueImplement(null) : new Action.None();

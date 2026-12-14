@@ -147,6 +147,13 @@ public class WorkerImageRepository {
                 .returning().fetchOptional().map(WorkerImageRepository::toDomain);
     }
 
+    /** Whether the base has an image of this variant that is not {@code removed}. */
+    public boolean hasBase(UUID projectId, Variant v) {
+        return dsl.fetchExists(WORKER_IMAGES, WORKER_IMAGES.PROJECT_ID.eq(projectId)
+                .and(WORKER_IMAGES.VARIANT.eq(v.dbValue())).and(WORKER_IMAGES.TASK_ID.isNull())
+                .and(WORKER_IMAGES.STATUS.ne(WorkerImage.REMOVED)));
+    }
+
     /** Whether the base has images, none of them {@code ready} and not all gone: work waits for one. */
     public boolean held(UUID projectId, Variant v) {
         Condition base = WORKER_IMAGES.PROJECT_ID.eq(projectId).and(WORKER_IMAGES.VARIANT.eq(v.dbValue()))
@@ -417,11 +424,11 @@ public class WorkerImageRepository {
                 .fetch(r -> toDomain(r.into(WORKER_IMAGES)));
     }
 
-    /** The project's base image (no task) of this tag that is {@code ready}. */
+    /** The project's image of this tag that is {@code ready}: the base's, or a task's candidate. */
     public Optional<WorkerImage> readyByTag(UUID projectId, String tag) {
         return dsl.selectFrom(WORKER_IMAGES)
                 .where(WORKER_IMAGES.PROJECT_ID.eq(projectId).and(WORKER_IMAGES.TAG.eq(tag))
-                        .and(WORKER_IMAGES.TASK_ID.isNull()).and(WORKER_IMAGES.STATUS.eq(WorkerImage.READY)))
+                        .and(WORKER_IMAGES.STATUS.eq(WorkerImage.READY)))
                 .limit(1).fetchOptional().map(WorkerImageRepository::toDomain);
     }
 

@@ -24,6 +24,8 @@ import com.ai.orange.worktree.WorktreeService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Files;
+import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -166,9 +168,9 @@ public class TaskReactor {
         // Implement and fix runs need the task's worktree: it exists, or there is a slot for it.
         boolean needsWorktree = t.status() == TaskStatus.READY || t.status() == TaskStatus.RUNNING;
         boolean workspace = !needsWorktree || Files.exists(worktrees.resolve(t.id())) || worktrees.hasCapacity();
-        LastRun last = runs.findLastFinished(t.id())
-                .map(r -> new LastRun(r.kind(), r.status(), r.outcome(), r.input()))
-                .orElse(null);
+        Optional<Run> lastFinished = runs.findLastFinished(t.id());
+        LastRun last = lastFinished.map(r -> new LastRun(r.kind(), r.status(), r.outcome(), r.input())).orElse(null);
+        boolean imageBackoff = lastFinished.map(r -> imageBackoff(r, OffsetDateTime.now())).orElse(false);
         String head = t.headSha();
         boolean verifyPassed = head != null && runs.hasSucceeded(t.id(), RunKind.VERIFY, head);
         boolean reviewPassed = head != null && evidence.hasPassingDiffReview(t.id(), head);
@@ -184,7 +186,19 @@ public class TaskReactor {
                 reviewRequired, reviewPassed, evidenceMissing,
                 t.status() == TaskStatus.VERIFIED && t.repoId() != null
                         && !(integration.remotePush() && conventions.remotePush(t.projectId(), null)),
-                image);
+                image, imageBackoff);
+    }
+
+    /** How long a task waits after a run of it ended {@code image_unavailable}. */
+    static final Duration IMAGE_BACKOFF = Duration.ofMinutes(2);
+
+    /**
+     * Whether {@code last} ended {@code image_unavailable} less than {@link #IMAGE_BACKOFF} before {@code now}: the
+     * image it needed is being built again, or could not even be looked up; neither is worth a run every sweep.
+     */
+    static boolean imageBackoff(Run last, OffsetDateTime now) {
+        return "image_unavailable".equals(last.error()) && last.finishedAt() != null
+                && last.finishedAt().plus(IMAGE_BACKOFF).isAfter(now);
     }
 
     /**

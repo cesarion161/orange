@@ -70,6 +70,22 @@ class RunHoldsTest {
     }
 
     @Test
+    void aVerifyOnItsTasksOwnImageDoesNotWaitForTheProjects() {
+        when(containers.enabled()).thenReturn(true);
+        when(containers.sysboxAvailable()).thenReturn(true);
+        when(images.held(project, Variant.PLAIN)).thenReturn(true);
+        QueuedRun ownImage = run(RunKind.VERIFY, project);
+        QueuedRun other = run(RunKind.VERIFY, project);
+        when(images.verifiesItsOwnImage(ownImage.id())).thenReturn(true);
+
+        assertThat(holds.held(ownImage, new Footprint(0, false))).as("R5 final review I2").isEmpty();
+        assertThat(holds.held(other, new Footprint(0, false))).hasValue(RunHolds.NO_IMAGE);
+        QueuedRun implement = run(RunKind.IMPLEMENT, project);
+        assertThat(holds.held(implement, new Footprint(0, false))).hasValue(RunHolds.NO_IMAGE);
+        verify(images, never()).verifiesItsOwnImage(implement.id());
+    }
+
+    @Test
     void aPlainRunOnAHostWithoutSysboxFilesNothing() {
         when(containers.enabled()).thenReturn(true);
         when(containers.sysboxAvailable()).thenReturn(false);

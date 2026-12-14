@@ -107,6 +107,7 @@ class CandidateIT {
     @Autowired AttentionRepository attention;
     @Autowired SchedulerPause pause;
     @Autowired DSLContext dsl;
+    @Autowired com.ai.orange.project.ProjectEvents projectEvents;
 
     /** The specs the runner started, by run. */
     final Map<UUID, RunSpec> started = new ConcurrentHashMap<>();
@@ -388,5 +389,41 @@ class CandidateIT {
 
         assertThat(images.findById(candidateOf(f, t).orElseThrow().id()).orElseThrow().status())
                 .isEqualTo(WorkerImage.REMOVED);
+    }
+
+    // ── R5 final review I1: an activated project's first trial ──
+
+    @Test
+    void anActivatedProjectsTrialRunsOnItsImageNeverOnTheDefault() throws Exception {
+        String name = UUID.randomUUID().toString().substring(0, 8);
+        RepoKey key = GITHUB.create("candidates/a" + name);
+        GITHUB.commit(key, "main", "Makefile", "test:\n\ttrue\n");
+        // Proposed while its worker-image is set: nothing of it runs yet.
+        Project p = projects.insert("activated-" + name, Project.PROPOSED, null);
+        repos.insertIfAbsent(p.id(), key, "main");
+        space.setConvention(p.id(), null, WorkConventions.WORKER_IMAGE, TextNode.valueOf(ContainerTestSupport.image()),
+                SpaceService.Author.USER);
+        Thread.sleep(500);
+        projects.update(p.id(), p.name(), Project.ACTIVE, null);
+
+        projectEvents.activated(p.id());
+
+        org.jooq.Field<String> tag = DSL.field("image_tag", String.class);
+        org.jooq.Table<?> trials = DSL.table("evidence_trials");
+        org.jooq.Condition ofProject = DSL.field("project_id", UUID.class).eq(p.id());
+        await("a trial is queued", () -> dsl.fetchCount(trials, ofProject) > 0);
+        assertThat(dsl.select(tag).from(trials).where(ofProject).fetch(tag))
+                .as("its trials run on its image, never the default one").doesNotContainNull()
+                .allSatisfy(t -> assertThat(t).isEqualTo(images.current(p.id(), Variant.PLAIN).orElseThrow().tag()));
+        projects.update(p.id(), p.name(), Project.ARCHIVED, null);
+    }
+
+    @Test
+    void afterARestartAProjectNotYetDerivedWaits() {
+        // Nothing is pending in memory after a restart: a project with no image rows that orange has not derived
+        // since it started (here: one whose base cannot be read, it has no repo) holds its runs.
+        Project p = projects.insert("underived-" + UUID.randomUUID().toString().substring(0, 8), Project.ACTIVE, null);
+        assertThat(projectImages.held(p.id(), Variant.PLAIN)).isTrue();
+        projects.update(p.id(), p.name(), Project.ARCHIVED, null);
     }
 }

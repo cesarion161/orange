@@ -34,6 +34,7 @@ class ReactorDecisionTest {
         boolean evidenceMissing;
         boolean integrationHeld;
         HeadImage image = HeadImage.SAME;
+        boolean imageBackoff;
 
         S(TaskStatus status) {
             this.status = status;
@@ -51,10 +52,12 @@ class ReactorDecisionTest {
         S evidenceMissing() { evidenceMissing = true; return this; }
         S integrationHeld() { integrationHeld = true; return this; }
         S image(HeadImage i) { image = i; return this; }
+        S imageBackoff() { imageBackoff = true; return this; }
 
         Action decide() {
             return ReactorDecision.decide(new TaskSnapshot(status, failures, active, paused, workspace, head, last,
-                    verify, reviewRequired, review, evidenceMissing, integrationHeld, image), NEEDS_HUMAN_AFTER);
+                    verify, reviewRequired, review, evidenceMissing, integrationHeld, image, imageBackoff),
+                    NEEDS_HUMAN_AFTER);
         }
     }
 
@@ -298,5 +301,30 @@ class ReactorDecisionTest {
         // Once its checks passed, the image is not asked again.
         assertThat(task(TaskStatus.VERIFYING).head(HEAD).verifyPassed().image(HeadImage.NEEDED).decide())
                 .isEqualTo(new Action.MarkVerified());
+    }
+
+    // ── R5 final review I3: an image docker could not start is no hot loop ──
+
+    @Test
+    void aMomentAfterAnImageUnavailableRunNothingIsQueued() {
+        assertThat(task(TaskStatus.VERIFYING).head("abc").imageBackoff().decide()).isEqualTo(new Action.None());
+        assertThat(task(TaskStatus.RUNNING).imageBackoff().decide()).isEqualTo(new Action.None());
+        assertThat(task(TaskStatus.VERIFYING).head("abc").decide()).isEqualTo(new Action.QueueVerify("abc"));
+    }
+
+    @Test
+    void theBackoffLastsAWhileAfterTheRunEnded() {
+        java.time.OffsetDateTime now = java.time.OffsetDateTime.now();
+        assertThat(TaskReactor.imageBackoff(ended("image_unavailable", now.minusSeconds(10)), now)).isTrue();
+        assertThat(TaskReactor.imageBackoff(ended("image_unavailable", now.minus(TaskReactor.IMAGE_BACKOFF)
+                .minusSeconds(1)), now)).as("its time has come").isFalse();
+        assertThat(TaskReactor.imageBackoff(ended("container_unavailable", now.minusSeconds(10)), now)).isFalse();
+        assertThat(TaskReactor.imageBackoff(ended(null, now.minusSeconds(10)), now)).isFalse();
+    }
+
+    static Run ended(String error, java.time.OffsetDateTime finishedAt) {
+        return new Run(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(), RunKind.VERIFY, RunStatus.FAILED,
+                "verify", 100, 1, null, null, null, null, null, null, null, null, null, null, null, error, finishedAt,
+                finishedAt, finishedAt, null, null);
     }
 }

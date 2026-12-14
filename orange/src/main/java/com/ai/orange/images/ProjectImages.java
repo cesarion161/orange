@@ -12,6 +12,7 @@ import com.ai.orange.run.BaseCheckouts;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunImages;
 import com.ai.orange.run.RunKind;
+import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunResult;
 import com.ai.orange.run.RunsProperties;
 import com.ai.orange.session.Session;
@@ -31,6 +32,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.Collection;
@@ -46,9 +48,12 @@ import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Each project's worker image (R5 spec §6.1, §6.4): what its repo asks for, read from the head of its base, the
@@ -85,16 +90,47 @@ public class ProjectImages implements RunImages {
     private final ContainerRuntime containers;
     private final WorktreeService worktrees;
     private final RunsProperties runsProps;
+    private final RunRepository runs;
+    private final ApplicationEventPublisher events;
+    private final TransactionTemplate tx;
     private final Duration recheck;
     /** One {@link #ensure} per project at a time. */
     private final Map<UUID, ReentrantLock> locks = new ConcurrentHashMap<>();
     /** When {@link #sweep} last looked at a project's base. */
     private final Map<UUID, Instant> looked = new ConcurrentHashMap<>();
+    /**
+     * Projects whose images are to be derived again (it became active, or its {@code worker-image} or
+     * {@code evidence-docker} changed): until {@link #ensure} has, their runs and trials wait ({@link #held}).
+     */
+    private final Map<UUID, Pending> pending = new ConcurrentHashMap<>();
+    /** Projects whose images were derived since orange started. */
+    private final Set<UUID> derivedSinceStart = ConcurrentHashMap.newKeySet();
+
+    /**
+     * A derivation asked for; {@code retire}: the project's images go first (its {@code worker-image} changed). A
+     * class, not a record: each ask is its own, and only the one a derivation started from is released by it.
+     */
+    private static final class Pending {
+        private final boolean retire;
+
+        Pending(boolean retire) {
+            this.retire = retire;
+        }
+
+        boolean retire() {
+            return retire;
+        }
+    }
 
     public ProjectImages(WorkerImageRepository images, ImageBuilder builder, ImageAsk ask, ProjectRepository projects,
                          TaskRepository tasks, SessionRepository sessions, BaseCheckouts checkouts,
                          WorkConventions work, ContainerRuntime containers, WorktreeService worktrees,
-                         RunsProperties runsProps, @Value("${orange.evidence.trial-recheck:10m}") Duration recheck) {
+                         RunsProperties runsProps, RunRepository runs, ApplicationEventPublisher events,
+                         PlatformTransactionManager txManager,
+                         @Value("${orange.evidence.trial-recheck:10m}") Duration recheck) {
+        this.runs = runs;
+        this.events = events;
+        this.tx = new TransactionTemplate(txManager);
         this.worktrees = worktrees;
         this.images = images;
         this.builder = builder;
@@ -117,72 +153,124 @@ public class ProjectImages implements RunImages {
      * image is recorded and, unless a build of it is under way, waiting or failed for good, queues its build. A
      * repo that asks for the default image retires the project's images. Only in container mode, for an active
      * project.
+     *
+     * <p>The base is read first, and only then are the rows changed, in one transaction (R5 final review I1): a
+     * run claimed meanwhile finds the project's images as they were, or as they are now, never none. A
+     * derivation that was asked for ({@link #pending}) holds the project's runs until it has happened.
      */
     public void ensure(UUID projectId) {
-        ensure(projectId, false);
-    }
-
-    /** @param retire the user changed {@code worker-image}: the project's images go first */
-    private void ensure(UUID projectId, boolean retire) {
         if (!containers.enabled()) return;
         ReentrantLock lock = locks.computeIfAbsent(projectId, id -> new ReentrantLock());
         lock.lock();
         try {
-            Project p = projects.findById(projectId).orElse(null);
-            if (p == null || !Project.ACTIVE.equals(p.status())) return;
+            Pending asked = pending.get(projectId);
+            if (deriveOnce(projectId, asked != null && asked.retire())) {
+                boolean first = derivedSinceStart.add(projectId);
+                // Only the derivation asked for: one asked for meanwhile runs next (its thread waits on the lock).
+                boolean released = asked != null && pending.remove(projectId, asked);
+                if (first || released) events.publishEvent(new ImagesDerived(projectId));
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /** One derivation; whether it happened (false: not active, or the base could not be read). */
+    private boolean deriveOnce(UUID projectId, boolean retire) {
+        Project p = projects.findById(projectId).orElse(null);
+        if (p == null || !Project.ACTIVE.equals(p.status())) {
+            // Nothing of an inactive project runs: nothing waits for its images either.
+            pending.remove(projectId);
+            return false;
+        }
+        Optional<BaseCheckouts.BaseHead> head = checkouts.head(projectId,
+                why -> log.info("no worker image for {}: {}", p.name(), why));
+        if (head.isEmpty()) return false;
+        boolean evidenceDocker = work.evidenceDocker(projectId);
+        Set<Variant> variants = evidenceDocker ? EnumSet.allOf(Variant.class) : EnumSet.of(Variant.PLAIN);
+        Derived derived;
+        try {
+            derived = checkouts.read(head.get(), "image-detect", clone -> derive(projectId, clone, variants));
+        } catch (IOException | RuntimeException e) {
+            log.warn("could not read {} of {} to detect its worker image: {}", head.get().ref(), p.name(),
+                    e.toString());
+            return false;
+        }
+        Detection d = derived.detection();
+        boolean dflt = d.source() == Detection.Source.DEFAULT;
+        boolean docker = variants.contains(Variant.DOCKER);
+        // The plain image is the default one. Under evidence-docker the docker variant is still built, on the
+        // default base: the default image has no Docker daemon to give evidence-docker runs.
+        Set<Variant> toBuild = dflt ? (docker ? EnumSet.of(Variant.DOCKER) : EnumSet.noneOf(Variant.class)) : variants;
+        List<Recorded> recorded = tx.execute(s -> {
             if (retire) {
                 int n = images.retire(projectId);
                 if (n > 0) log.info("worker-image of {} changed: {} image(s) retired", p.name(), n);
             }
-            Optional<BaseCheckouts.BaseHead> head = checkouts.head(projectId,
-                    why -> log.info("no worker image for {}: {}", p.name(), why));
-            if (head.isEmpty()) return;
-            Set<Variant> variants = work.evidenceDocker(projectId) ? EnumSet.allOf(Variant.class)
-                    : EnumSet.of(Variant.PLAIN);
-            Derived derived;
-            try {
-                derived = checkouts.read(head.get(), "image-detect", clone -> derive(projectId, clone, variants));
-            } catch (IOException | RuntimeException e) {
-                log.warn("could not read {} of {} to detect its worker image: {}", head.get().ref(), p.name(),
-                        e.toString());
-                return;
-            }
-            Detection d = derived.detection();
-            Set<Variant> toBuild = variants;
-            if (d.source() == Detection.Source.DEFAULT) {
-                // The plain image is the default one. Under evidence-docker the docker variant is still built, on
-                // the default base: the default image has no Docker daemon to give evidence-docker runs.
-                boolean docker = variants.contains(Variant.DOCKER);
+            if (dflt) {
                 int n = docker ? images.retire(projectId, Variant.PLAIN) : images.retire(projectId);
                 if (n > 0) log.info("{} asks for the default image: {} image(s) retired", p.name(), n);
-                if (docker) ask.resolve(projectId, Variant.PLAIN, "the project uses the default image");
-                else if (ask.open(projectId)) ask.resolve(projectId, "the project uses the default image");
-                if (!docker) return;
-                toBuild = EnumSet.of(Variant.DOCKER);
             }
-            for (Variant v : toBuild) {
-                ImageInputs.Inputs inputs = derived.inputs().get(v);
-                if (inputs.refusal().isPresent()) {
-                    refused(p, d, v, head.get(), inputs.refusal().get());
-                    continue;
-                }
-                String tag = inputs.tag(projectId, v);
-                Optional<UUID> before = images.wanted(projectId, v).map(WorkerImage::id);
-                WorkerImage row = images.ensure(projectId, null, inputs.hash(), v, tag, ImageBuilder.source(d),
-                        ImageBuilder.baseRef(d), head.get().sha(), d.notes());
-                // A failed image is never built again; a retrying one waits for its time (the sweep).
-                if (WorkerImage.BUILDING.equals(row.status())) {
-                    builder.queue(projectId, null, head.get().sha(), row);
-                } else if (WorkerImage.READY.equals(row.status()) && ask.open(projectId, v) && isWanted(row)) {
-                    // The base went back to inputs that are built: that image is current again.
-                    ask.built(projectId, v, row.tag());
-                } else if (WorkerImage.FAILED.equals(row.status()) && !before.equals(Optional.of(row.id()))) {
-                    // The base went back to inputs known not to build: said again, once.
-                    ask.failed(p, row, ImageAsk.meanwhile(images.current(projectId, v)));
-                }
+            List<Recorded> out = new ArrayList<>();
+            for (Variant v : toBuild) out.add(recordRow(p, d, v, head.get(), derived.inputs().get(v)));
+            return out;
+        });
+        if (dflt) {
+            if (docker) ask.resolve(projectId, Variant.PLAIN, "the project uses the default image");
+            else if (ask.open(projectId)) ask.resolve(projectId, "the project uses the default image");
+        }
+        if (!docker && ask.open(projectId, Variant.DOCKER)) {
+            // Its builds stopped with evidence-docker: its item says nothing of what runs now.
+            ask.resolve(projectId, Variant.DOCKER, "evidence-docker is off");
+        }
+        for (Recorded r : recorded) told(p, head.get(), r);
+        return true;
+    }
+
+    /**
+     * What one variant's derivation recorded: its row, the row the base wanted before, and whether the inputs
+     * were refused ({@code fresh}: the refusal is new).
+     */
+    private record Recorded(Variant v, WorkerImage row, Optional<UUID> before, boolean refused, boolean fresh) {}
+
+    /** The row of one variant's inputs, in the derivation's transaction; nothing queued or said yet. */
+    private Recorded recordRow(Project p, Detection d, Variant v, BaseCheckouts.BaseHead head, ImageInputs.Inputs inputs) {
+        Optional<UUID> before = images.wanted(p.id(), v).map(WorkerImage::id);
+        if (inputs.refusal().isPresent()) {
+            String why = inputs.refusal().get();
+            log.warn("the worker image of {} ({}) cannot be built from {}: {}", p.name(), v.dbValue(), head.sha(), why);
+            String hash = refusedHash(d, v, why);
+            Optional<WorkerImage> fresh = images.refused(p.id(), hash, v, tagOf(p.id(), v, hash), ImageBuilder.source(d),
+                    ImageBuilder.baseRef(d), head.sha(), d.notes(), "orange: the inputs are refused: " + why);
+            WorkerImage row = fresh.or(() -> images.want(p.id(), hash, v)).orElse(null);
+            return new Recorded(v, row, before, true, fresh.isPresent());
+        }
+        WorkerImage row = images.ensure(p.id(), null, inputs.hash(), v, inputs.tag(p.id(), v), ImageBuilder.source(d),
+                ImageBuilder.baseRef(d), head.sha(), d.notes());
+        return new Recorded(v, row, before, false, false);
+    }
+
+    /** After the derivation's commit: a build queued, or the variant's item said or resolved. */
+    private void told(Project p, BaseCheckouts.BaseHead head, Recorded r) {
+        WorkerImage row = r.row();
+        if (row == null) return;
+        Variant v = r.v();
+        if (r.refused()) {
+            // Said when new, and again (once) when the base goes back to these inputs.
+            if (r.fresh() || !r.before().equals(Optional.of(row.id()))) {
+                ask.failed(p, row, ImageAsk.meanwhile(images.current(p.id(), v)));
             }
-        } finally {
-            lock.unlock();
+            return;
+        }
+        // A failed image is never built again; a retrying one waits for its time (the sweep).
+        if (WorkerImage.BUILDING.equals(row.status())) {
+            builder.queue(p.id(), null, head.sha(), row);
+        } else if (WorkerImage.READY.equals(row.status()) && ask.open(p.id(), v) && isWanted(row)) {
+            // The base went back to inputs that are built: that image is current again.
+            ask.built(p.id(), v, row.tag());
+        } else if (WorkerImage.FAILED.equals(row.status()) && !r.before().equals(Optional.of(row.id()))) {
+            // The base went back to inputs known not to build: said again, once.
+            ask.failed(p, row, ImageAsk.meanwhile(images.current(p.id(), v)));
         }
     }
 
@@ -199,25 +287,6 @@ public class ProjectImages implements RunImages {
             inputs.put(Variant.DOCKER, ImageInputs.of(clone, d, Variant.DOCKER, builder.layer()));
         }
         return new Derived(d, inputs);
-    }
-
-    /**
-     * Inputs no image can be built from: recorded as an image that failed for good (deterministic, the refusal
-     * as its log), so the project's runs wait or keep its last ready image, and said once in the project's item.
-     */
-    private void refused(Project p, Detection d, Variant v, BaseCheckouts.BaseHead head, String why) {
-        log.warn("the worker image of {} ({}) cannot be built from {}: {}", p.name(), v.dbValue(), head.sha(), why);
-        String hash = refusedHash(d, v, why);
-        String id = p.id().toString().replace("-", "");
-        String tag = "orange-project-" + id.substring(id.length() - 8) + ":" + v.dbValue() + "-" + hash.substring(0, 16);
-        Optional<UUID> before = images.wanted(p.id(), v).map(WorkerImage::id);
-        Optional<WorkerImage> fresh = images.refused(p.id(), hash, v, tag, ImageBuilder.source(d),
-                ImageBuilder.baseRef(d), head.sha(), d.notes(), "orange: the inputs are refused: " + why);
-        WorkerImage row = fresh.or(() -> images.want(p.id(), hash, v)).orElse(null);
-        // Said when new, and again (once) when the base goes back to these inputs.
-        if (row != null && (fresh.isPresent() || !before.equals(Optional.of(row.id())))) {
-            ask.failed(p, row, ImageAsk.meanwhile(images.current(p.id(), v)));
-        }
     }
 
     /** What keys refused inputs: what was detected and why it was refused. */
@@ -257,20 +326,45 @@ public class ProjectImages implements RunImages {
         return images.current(projectIdOrNull, v).map(WorkerImage::tag);
     }
 
-    /** Whether the project's runs of this variant wait for an image (see {@link WorkerImageRepository#held}). */
+    /**
+     * Whether the project's runs of this variant wait for an image: a derivation of its images was asked for and
+     * has not happened yet (R5 final review I1), it has no image of the variant and has not been derived since
+     * orange started (with the run loop on), or it has images and none of them is ready
+     * ({@link WorkerImageRepository#held}).
+     */
     public boolean held(UUID projectId, Variant v) {
+        if (containers.enabled() && pending.containsKey(projectId)) return true;
+        // After a restart nothing is pending in memory: a project with no image of this variant waits until the
+        // sweep has derived it once (a default project, which has none, for at most a sweep or two).
+        if (containers.enabled() && runsProps.loopEnabled() && !derivedSinceStart.contains(projectId)
+                && !images.hasBase(projectId, v)) {
+            return true;
+        }
         return images.held(projectId, v);
     }
 
     /**
-     * Docker could not start {@code tag}, a ready image of the project, while docker itself answers: it is gone
-     * from this host. Its record is {@code building} again and its build queued; meanwhile the project's runs wait.
+     * Whether a queued verify starts from an image of its task's own (R5 final review I2): its head asks for
+     * inputs other than the project's current image, and their image is {@code ready} (its evidence runs on it),
+     * or does not build (the verify records the head's gap). Such a verify does not wait for the project's image:
+     * it may be the very task that mends it.
+     */
+    public boolean verifiesItsOwnImage(UUID runId) {
+        if (!containers.enabled()) return false;
+        return runs.findById(runId).flatMap(this::headRow)
+                .filter(r -> WorkerImage.READY.equals(r.status()) || isGap(r)).isPresent();
+    }
+
+    /**
+     * Docker could not start {@code tag}, a ready image of the project (the base's, or a task's candidate), while
+     * docker itself answers: it is gone from this host. Its record is {@code building} again and its build queued;
+     * meanwhile the project's runs wait, or the candidate's task does (R5 final review I3).
      */
     public void unavailable(UUID projectId, String tag) {
         Optional<WorkerImage> row = images.readyByTag(projectId, tag);
         if (row.isEmpty() || !images.backToBuilding(row.get().id())) return;
         log.warn("the image {} is gone from docker: building it again", tag);
-        images.findById(row.get().id()).ifPresent(r -> builder.queue(projectId, null, r.headSha(), r));
+        images.findById(row.get().id()).ifPresent(r -> builder.queue(projectId, r.taskId(), r.headSha(), r));
     }
 
     // ─────────────────────────── a task's head (R5 spec §6.5) ───────────────────────────
@@ -674,7 +768,8 @@ public class ProjectImages implements RunImages {
         for (Project p : projects.findAll()) {
             if (!Project.ACTIVE.equals(p.status())) continue;
             Instant last = looked.get(p.id());
-            if (last != null && last.plus(recheck).isAfter(at)) continue;
+            // A derivation asked for and not yet done (its base could not be read) is tried at every sweep.
+            if (last != null && last.plus(recheck).isAfter(at) && !pending.containsKey(p.id())) continue;
             looked.put(p.id(), at);
             try {
                 ensure(p.id());
@@ -697,21 +792,32 @@ public class ProjectImages implements RunImages {
         else if (WorkConventions.EVIDENCE_DOCKER.equals(event.key())) react(event.projectId(), false);
     }
 
-    /** A fetch and a clone: not on the thread that changed the project. */
+    /**
+     * A fetch and a clone: not on the thread that changed the project. The project's runs wait from now until
+     * its images are derived ({@link #held}).
+     */
     private void react(UUID projectId, boolean retire) {
         if (!containers.enabled() || !runsProps.loopEnabled()) return;
+        askToDerive(projectId, retire);
         Thread.ofVirtual().name("worker-image-" + projectId).start(() -> {
             try {
-                ensure(projectId, retire);
+                ensure(projectId);
             } catch (RuntimeException e) {
                 log.warn("worker image of project {}: {}", projectId, e.toString());
             }
         });
     }
 
+    /** A derivation is asked for: a retire asked for earlier and not yet done is kept. */
+    void askToDerive(UUID projectId, boolean retire) {
+        pending.merge(projectId, new Pending(retire), (a, b) -> new Pending(a.retire() || b.retire()));
+    }
+
     /** What {@link #onConventionChanged} does, here and now; for tests, which run with the loop off. */
     void changed(ConventionChanged event) {
-        if (WorkConventions.WORKER_IMAGE.equals(event.key())) ensure(event.projectId(), true);
-        else if (WorkConventions.EVIDENCE_DOCKER.equals(event.key())) ensure(event.projectId(), false);
+        if (WorkConventions.WORKER_IMAGE.equals(event.key())) askToDerive(event.projectId(), true);
+        else if (WorkConventions.EVIDENCE_DOCKER.equals(event.key())) askToDerive(event.projectId(), false);
+        else return;
+        ensure(event.projectId());
     }
 }

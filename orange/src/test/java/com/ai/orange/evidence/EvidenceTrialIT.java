@@ -473,8 +473,16 @@ class EvidenceTrialIT {
         GITHUB.commit(key, "main", "test.sh", "exit 0\n");
 
         Project p = creation.create("trial-a" + tag, null, key.toString(), false, null);
-
         Repo repo = repos.findByKey(key).orElseThrow();
+        // R5 final review I1: the activation itself starts nothing; the trial waits for the project's images.
+        assertThat(trialRows.latest(p.id(), repo.id())).isEmpty();
+
+        // What the activation's derivation does with the run loop on (it is off in tests).
+        projectImages.ensure(p.id());
+
+        assertThat(events.stream(com.ai.orange.images.ImagesDerived.class))
+                .extracting(com.ai.orange.images.ImagesDerived::projectId).contains(p.id());
+        trials.request(p.id());
         EvidenceTrial trial = await(() -> trialRows.latest(p.id(), repo.id()));
         assertThat(trial.commands()).containsExactly("make test");
         assertThat(trial.headSha()).isEqualTo(GITHUB.head(key, "main"));

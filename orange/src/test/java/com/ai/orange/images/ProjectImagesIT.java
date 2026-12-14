@@ -115,6 +115,7 @@ class ProjectImagesIT {
     @Autowired SchedulerPause pause;
     @Autowired DSLContext dsl;
     @Autowired ContainerRuntime containers;
+    @Autowired com.ai.orange.run.RunHolds holds;
 
     /** The specs the runner started, by run. */
     final Map<UUID, RunSpec> started = new ConcurrentHashMap<>();
@@ -590,5 +591,181 @@ class ProjectImagesIT {
         });
         assertThat(projectImages.held(f.id(), Variant.DOCKER)).as("evidence-docker runs wait for it").isTrue();
         assertThat(projectImages.held(f.id(), Variant.PLAIN)).isFalse();
+    }
+
+    // ── R5 final review I5: a fragment without build files ──
+
+    /** An active project with no worker-image convention and no build files, only {@code fragment}. */
+    Fixture fragmentOnly(String fragment) {
+        String name = UUID.randomUUID().toString().substring(0, 8);
+        RepoKey key = GITHUB.create("images/f" + name);
+        GITHUB.commit(key, "main", ImageInputs.FRAGMENT, fragment + "\n");
+        Project p = projects.insert("fragment-only-" + name, Project.ACTIVE, null);
+        Repo repo = repos.insertIfAbsent(p.id(), key, "main");
+        return new Fixture(p, key, repo);
+    }
+
+    /** Commits {@code fragment} on the task's branch; its head. */
+    String commitFragment(Task t, String fragment) throws Exception {
+        Path wt = worktrees.ensure(t.id());
+        Files.createDirectories(wt.resolve(".orange"));
+        Files.writeString(wt.resolve(ImageInputs.FRAGMENT), fragment + "\n");
+        git(wt, "add", "-A");
+        git(wt, "-c", "user.email=t@e", "-c", "user.name=T", "commit", "-q", "-m", "the image changes");
+        return git(wt, "rev-parse", "HEAD").strip();
+    }
+
+    @Test
+    void aFragmentWithoutBuildFilesIsBuiltOnTheDefaultBaseAndItsChangesGetCandidates() throws Exception {
+        Fixture f = fragmentOnly("RUN echo one");
+
+        projectImages.ensure(f.id());
+
+        WorkerImage plain = wanted(f);
+        assertThat(plain.source()).isEqualTo("fragment");
+        assertThat(plain.baseRef()).isEqualTo(ImageInputs.DEFAULT_BASE);
+        assertThat(plain.status()).isEqualTo(WorkerImage.BUILDING);
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).as("its runs wait for it").isTrue();
+
+        Task t = task(f, "change the image");
+        String head = commitFragment(t, "RUN echo two");
+        assertThat(projectImages.forHead(t, head, Variant.PLAIN)).as("a fragment change is a candidate")
+                .isEqualTo(HeadImage.NEEDED);
+        assertThat(projectImages.forHead(t, head, Variant.DOCKER)).as("so it is under evidence-docker")
+                .isEqualTo(HeadImage.NEEDED);
+    }
+
+    @Test
+    void underEvidenceDockerAFragmentChangeOfADefaultProjectGetsACandidate() throws Exception {
+        // The docker variant was built with the fragment while a head's change of it read as the same image.
+        Fixture f = fragmentOnly("RUN echo one");
+        space.setConvention(f.id(), null, WorkConventions.EVIDENCE_DOCKER, Json.mapper().readTree("true"),
+                SpaceService.Author.USER);
+        projectImages.ensure(f.id());
+        WorkerImage docker = images.wanted(f.id(), Variant.DOCKER).orElseThrow();
+        assertThat(docker.source()).isEqualTo("fragment");
+
+        Task t = task(f, "change the image");
+        String head = commitFragment(t, "RUN exit 3");
+        assertThat(projectImages.forHead(t, head, Variant.DOCKER)).isEqualTo(HeadImage.NEEDED);
+        projectImages.buildCandidate(t, head, Variant.DOCKER);
+        assertThat(projectImages.candidateFor(t.id(), head, Variant.DOCKER)).map(WorkerImage::taskId)
+                .contains(t.id());
+    }
+
+    // ── R5 final review I1: no window on the default image ──
+
+    @Test
+    void aChangedWorkerImageKeepsTheImageAndHoldsTheRunsUntilTheBaseIsRead() throws Exception {
+        Fixture f = project(MARKED);
+        projectImages.ensure(f.id());
+        WorkerImage ready = build(f);
+        assertThat(ready.status()).as(ready.logTail()).isEqualTo(WorkerImage.READY);
+        // GitHub cannot be reached: the base cannot be read again.
+        Path bare = GITHUB.bare(f.key());
+        Path aside = bare.resolveSibling(bare.getFileName() + ".away");
+        Files.move(bare, aside);
+        try {
+            projectImages.changed(new ConventionChanged(f.id(), WorkConventions.WORKER_IMAGE));
+
+            assertThat(images.findById(ready.id()).orElseThrow().status()).as("nothing retired before the base is read")
+                    .isEqualTo(WorkerImage.READY);
+            assertThat(projectImages.held(f.id(), Variant.PLAIN)).as("its runs wait: never the default image")
+                    .isTrue();
+            assertThat(projectImages.held(f.id(), Variant.DOCKER)).isTrue();
+        } finally {
+            Files.move(aside, bare);
+        }
+        projectImages.ensure(f.id());
+
+        assertThat(images.findById(ready.id()).orElseThrow().status()).as("retired and asked for again: rebuilt")
+                .isEqualTo(WorkerImage.BUILDING);
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).isTrue();
+        assertThat(build(f).status()).isEqualTo(WorkerImage.READY);
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).isFalse();
+    }
+
+    @Test
+    void anActivatedProjectsRunsWaitForItsFirstDerivation() {
+        Fixture f = project(MARKED);
+        projectImages.askToDerive(f.id(), false);
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).as("no rows yet, but not derived either").isTrue();
+
+        projectImages.ensure(f.id());
+
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).as("now its row holds it").isTrue();
+        assertThat(build(f).status()).isEqualTo(WorkerImage.READY);
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).isFalse();
+    }
+
+    // ── R5 final review I2: the task that mends the image is verified ──
+
+    @Test
+    void aVerifyOfAHeadWhoseCandidateMendsTheImageIsNotHeld() throws Exception {
+        Fixture f = project("RUN exit 3");
+        projectImages.ensure(f.id());
+        assertThat(build(f).status()).isEqualTo(WorkerImage.FAILED);
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).as("no ready image: the project waits").isTrue();
+
+        Task t = task(f, "mend the image");
+        String head = commitFragment(t, MARKED);
+        projectImages.buildCandidate(t, head, Variant.PLAIN);
+        WorkerImage candidate = projectImages.candidateFor(t.id(), head, Variant.PLAIN).orElseThrow();
+        assertThat(build(candidate).status()).isEqualTo(WorkerImage.READY);
+        Run verify = runs.queue(t.id(), RunKind.VERIFY, "verify", 100, org.jooq.JSONB.valueOf(headInput(head)))
+                .orElseThrow();
+        Run implement = runs.queueDetached(RunKind.IMPLEMENT, "implementer", 100, org.jooq.JSONB.valueOf("{}"));
+
+        assertThat(projectImages.verifiesItsOwnImage(verify.id())).isTrue();
+        assertThat(holds.held(new com.ai.orange.run.RunRepository.QueuedRun(verify.id(), RunKind.VERIFY, 100,
+                OffsetDateTime.now(), f.id()), new com.ai.orange.run.RunFootprints.Footprint(0, false)))
+                .as("its verify runs on its candidate").isEmpty();
+        assertThat(holds.held(new com.ai.orange.run.RunRepository.QueuedRun(implement.id(), RunKind.IMPLEMENT, 100,
+                OffsetDateTime.now(), f.id()), new com.ai.orange.run.RunFootprints.Footprint(0, false)))
+                .as("agent runs still wait for the project's image").hasValue(com.ai.orange.run.RunHolds.NO_IMAGE);
+        assertThat(projectImages.imageFor(verify)).isEqualTo(candidate.tag());
+        dsl.deleteFrom(RUNS).where(RUNS.ID.in(verify.id(), implement.id())).execute();
+    }
+
+    // ── R5 final review I3: a candidate docker lost is built again ──
+
+    @Test
+    void aMissingReadyCandidateIsBuiltAgainAndItsTaskWaits() throws Exception {
+        Fixture f = project(MARKED);
+        projectImages.ensure(f.id());
+        assertThat(build(f).status()).isEqualTo(WorkerImage.READY);
+        Task t = task(f, "change the image");
+        String head = commitFragment(t, MARKED + " && touch /opt/orange/second");
+        projectImages.buildCandidate(t, head, Variant.PLAIN);
+        WorkerImage candidate = build(projectImages.candidateFor(t.id(), head, Variant.PLAIN).orElseThrow());
+        assertThat(candidate.status()).as(candidate.logTail()).isEqualTo(WorkerImage.READY);
+        docker("rmi", "-f", candidate.tag());
+
+        projectImages.unavailable(f.id(), candidate.tag());
+
+        WorkerImage after = images.findById(candidate.id()).orElseThrow();
+        assertThat(after.status()).isEqualTo(WorkerImage.BUILDING);
+        assertThat(after.taskId()).isEqualTo(t.id());
+        Run rebuild = runs.findById(after.runId()).orElseThrow();
+        assertThat(rebuild.status()).isEqualTo(RunStatus.QUEUED);
+        assertThat(rebuild.input().data()).contains(t.id().toString());
+        assertThat(projectImages.forHead(t, head, Variant.PLAIN)).as("the reactor waits for it")
+                .isEqualTo(HeadImage.PENDING);
+    }
+
+    @Test
+    void droppingEvidenceDockerResolvesTheDockerVariantsItem() {
+        Fixture f = project("RUN true");
+        Run docker = building(f, Variant.DOCKER, "9");
+        images.failed(images.findByRun(docker.id()).orElseThrow().id(), docker.id(), WorkerImage.DETERMINISTIC,
+                "the docker variant does not build");
+        projectImages.after(docker, new RunResult(docker.id(), RunStatus.FAILED, "image_failed", null, null, null,
+                BigDecimal.ZERO));
+        assertThat(unresolved(f)).hasSize(1);
+
+        // evidence-docker is off (it never was set here): the next derivation says the item is over.
+        projectImages.ensure(f.id());
+
+        assertThat(unresolved(f)).isEmpty();
     }
 }
