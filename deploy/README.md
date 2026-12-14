@@ -85,9 +85,14 @@ Nothing host-specific is in this repo: the tailnet name and addresses are read o
   stays disabled across setup.
 - **A laptop deploy's record**: once the uploaded jar is healthy, still with the supervisor held, every
   deploy orange had between `approved` and `ready` is superseded ("a laptop deploy replaced it"; an
-  older jar would otherwise go over this one), their deploy hold is deleted (never a failed rollback's),
-  a `laptop` row goes into `deploys` and the head into `/opt/orange/DEPLOYED`. orange then counts that
-  head as deployed and does not deploy it again.
+  older jar would otherwise go over this one), and so is a `deploying` row a dead tick left (setup holds
+  the supervisor's lock, so no tick is under way; the tick's phase file is removed too). Their deploy
+  hold is deleted (never a failed rollback's), a `laptop` row goes into `deploys` and the head into
+  `/opt/orange/DEPLOYED`. orange then counts that head as deployed and does not deploy it again. After a
+  laptop deploy of a head older than the base branch's, `orange_deploy_now` asks for the base head again.
+- **setup refuses** while the supervisor's phase file (`/var/lib/orange-deployer/phase`) says
+  `restoring` or `leave_stopped`, or `/var/lib/orange-deployer/restoring` exists: the database or the
+  version must be checked first (see "When a deploy goes wrong" below).
 - **The tailnet entry**: `tailscale serve` gives HTTPS on the host's MagicDNS name: port 443 is
   orange, port 8443 is ntfy.
 - **Firewall and SSH**: ufw denies everything incoming but SSH, Tailscale (the `tailscale0`
@@ -141,8 +146,13 @@ orange, dumps the database when the change touches a migration, swaps the jar, s
 it (healthy within 180 s, still healthy after 120 s more). A version that is not healthy is rolled back
 (the previous jar, and the database from the dump) with a push. Under `auto` a change that adds a
 migration or touches a guard path (the project's `risk-paths`), or whose diff cannot be read, asks you
-first with one `deploy_approval` item; under `ask` every deploy does. orange is down for about a minute
-per deploy.
+first with one `deploy_approval` item; under `ask` every deploy does, and so does `auto` while the
+project has no `risk-paths` of its own ("no risk-paths set: every deploy asks until they are"). orange is
+down for about a minute per deploy.
+
+The supervisor is root and orange is not, but `orange` is in the `docker` group (it always was: it starts
+the run containers), and the docker group is root-equivalent on the host. The split between them is
+defence in depth, not a hard boundary.
 
 **What still deploys from the laptop** (D5): this directory's VPS setup (`deploy/vps/`, the supervisor
 itself among it) and the worker image (`orange/worker/`), and with them the secrets, Claude Code on the
@@ -150,8 +160,12 @@ host and the host's setup. A head that changes files there files a `deploy_needs
 them; its jar still deploys by the rule, and those files go live only with `deploy/deploy.sh`.
 
 **How to stop it.**
-- `orange_set self-deploy off` on orange's project: no new head becomes a deploy. A deploy already past
-  its approval still goes on to the supervisor.
+- `orange_set self-deploy off` on orange's project: no new head becomes a deploy, and every deploy not
+  yet in the supervisor's hands (`asking` up to `ready`) is dropped ("self-deploy turned off"), its
+  queued verify and build cancelled and its hold lifted; a verify or build already running finishes and
+  its result is dropped. A deploy already `deploying` cannot be stopped: root owns it until it is healthy
+  or rolled back (`orange_set` says so).
+- `ORANGE_DEPLOY_ENABLED=false` in `/etc/orange/orange.env` (and a restart): the same for every project.
 - `systemctl disable --now orange-deployer.timer` on the VPS: the supervisor no longer ticks, so nothing
   is swapped in. A timer you disabled stays disabled across `setup.sh` (`systemctl enable --now
   orange-deployer.timer` turns it on again). With `self-deploy` still on, the next deploy that gets
@@ -163,10 +177,11 @@ All of it is in `/var/log/orange/deploys.log`, one line per step, and in `orange
 
 - **A `ready` deploy and no supervisor holds orange.** orange keeps its deploy hold while a deploy is
   `ready`: nothing new starts (`orange_status` shows a `deploy hold:` line) until the supervisor takes
-  it. That happens when `self-deploy` is on before this R7 deploy has installed the supervisor, or with
-  its timer disabled. Install or start it (`deploy/deploy.sh`, or `systemctl enable --now
-  orange-deployer.timer`), or deploy from the laptop: a laptop deploy supersedes every deploy between
-  `approved` and `ready` and deletes their hold.
+  it, which it does not with its timer disabled. After 5 minutes orange files an urgent `deploy_stuck`
+  item. Start the timer (`systemctl enable --now orange-deployer.timer`) and look at its log, or run
+  `orange_resume`: it drops the `ready` deploy and lifts its hold (`orange_deploy_now` asks for it
+  again later). A deploy `deploying` for more than 70 minutes files the same item; `orange_resume`
+  does not touch it (the supervisor's next tick ends it).
 - **`rollback_failed`** (a critical push): the new version was not healthy and neither was the rollback,
   or the supervisor stopped half-way. orange is stopped when the rollback or a restore failed; when a
   tick stopped in another step it was started with whichever jar was in place, which may be the new one.
@@ -175,22 +190,30 @@ All of it is in `/var/log/orange/deploys.log`, one line per step, and in `orange
   `/opt/orange/releases`), put the jar you want in place and start orange, check that it runs the
   version you expect (`/opt/orange/DEPLOYED` names the last healthy head), and only then run
   `orange_resume` (or `POST /scheduler/resume`): it lifts that hold, and only that one.
+  After a failed restore the database may be incomplete: restore it as below (a tick killed during a
+  restore) before you start orange. `setup.sh` refuses to run until `/var/lib/orange-deployer/phase`
+  no longer says `restoring` or `leave_stopped` and `/var/lib/orange-deployer/restoring` is gone: remove
+  both once the database and the version are checked.
 - **A tick killed during a restore** (SIGKILL, out of memory, power lost) sends no push when the
   database it was restoring cannot be read: the next tick only logs that the database does not answer.
-  And `orange.service` is enabled: at boot it may start on the empty or half-restored database, and
-  Flyway would set up a fresh schema in it. Signs: `/var/lib/orange-deployer/phase` reads
-  `<deploy id> restoring`, and the log's last lines say `restoring the database from <dump>` with no
-  `database restored` after them. To restore by hand, from the dump the log names:
+  While it restores, the supervisor keeps `/var/lib/orange-deployer/restoring`, and leaves it when the
+  restore failed or the tick died: `orange.service` does not start while it exists (also not at boot),
+  and `setup.sh` refuses to run. Signs: `/var/lib/orange-deployer/phase` reads `<deploy id> restoring`,
+  and the log's last lines say `restoring the database from <dump>` with no `database restored` after
+  them. To restore by hand, use the dump the log names for that deploy (`restoring the database from
+  /var/lib/orange-deployer/dumps/<head>-<id8>-<time>.dump`: the newest one with that deploy's id8, never
+  an older deploy's). First note whether the timer was enabled (`systemctl is-enabled
+  orange-deployer.timer`), then:
   ```
   systemctl disable --now orange-deployer.timer
   systemctl stop orange
   docker exec -i orange-postgres-1 psql -U orange -d postgres -c 'DROP DATABASE IF EXISTS orange WITH (FORCE)' -c 'CREATE DATABASE orange OWNER orange'
   docker exec -i orange-postgres-1 pg_restore -U orange -d orange --exit-on-error < /var/lib/orange-deployer/dumps/<the dump>
   docker exec -i orange-postgres-1 psql -U orange -d orange -c "UPDATE deploys SET status = 'rolled_back', note = 'restored by hand' WHERE id = '<deploy id>'" -c "DELETE FROM settings WHERE key = 'deploy_hold'"
-  rm /var/lib/orange-deployer/phase
+  rm /var/lib/orange-deployer/phase /var/lib/orange-deployer/restoring
   systemctl start orange
-  systemctl enable --now orange-deployer.timer
   ```
+  and only if the timer was enabled before: `systemctl enable --now orange-deployer.timer`.
   The rollback had already put the previous jar back before it restored; check `/opt/orange/orange.jar`
   all the same. Without the `UPDATE` the next tick finds the row still `deploying` and ends it as
   `rollback_failed`, which holds orange until `orange_resume`.
