@@ -208,12 +208,43 @@ class ContainerRunIT {
         assertThat(pause.current()).isEmpty();
     }
 
+    private static final String CONTAINER_HOME = "/home/agent";
+    private static Map<String, String> imageEnv;
+
+    /**
+     * Whether the container has this variable with this value of its own: the image's environment, or the home
+     * orange gives it. A suite that runs as the agent user in the JDK image has the same HOME and JAVA_HOME,
+     * which is no leak; a value the image does not set still is.
+     */
+    private static synchronized boolean imageSets(String name, String value) {
+        if (imageEnv == null) {
+            Map<String, String> env = new java.util.HashMap<>();
+            env.put("HOME", CONTAINER_HOME);
+            try {
+                JsonNode vars = Json.mapper().readTree(docker("image", "inspect", "--format", "{{json .Config.Env}}",
+                        ContainerTestSupport.image()));
+                vars.forEach(v -> {
+                    String line = v.asText();
+                    int eq = line.indexOf('=');
+                    if (eq > 0) env.put(line.substring(0, eq), line.substring(eq + 1));
+                });
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            imageEnv = env;
+        }
+        return value.equals(imageEnv.get(name));
+    }
+
     @Test
     void theAgentSeesItsCloneAndNothingElseOfTheHost() throws Exception {
         Task task = runningTask(taskService, tasks, "[[fake:probe]]");
-        List<String> hostOnly = List.of(CANARY.toString(), BASE_REPO.toString(),
-                worktrees.resolve(task.id()).toString(), WORKTREES.toString(), System.getProperty("user.home"),
-                "/var/run/docker.sock");
+        List<String> hostOnly = new ArrayList<>(List.of(CANARY.toString(), BASE_REPO.toString(),
+                worktrees.resolve(task.id()).toString(), WORKTREES.toString(), "/var/run/docker.sock"));
+        // The host's home is hidden too, unless it is the path the container has as its own home (a suite
+        // that runs as the agent user on Linux): then it is visible there by design.
+        String hostHome = System.getProperty("user.home");
+        if (!hostHome.equals(CONTAINER_HOME)) hostOnly.add(hostHome);
         List<String> probes = new ArrayList<>(hostOnly);
         probes.add(".");
         StringBuilder detail = new StringBuilder();
@@ -240,6 +271,7 @@ class ContainerRunIT {
         List<String> inherited = new ArrayList<>();
         for (Map.Entry<String, String> host : System.getenv().entrySet()) {
             if (imagesOwn.contains(host.getKey())) continue;
+            if (imageSets(host.getKey(), host.getValue())) continue;
             // Names only: a value here may be a credential of whoever runs the tests.
             if (env.has(host.getKey()) && env.get(host.getKey()).asText().equals(host.getValue())) inherited.add(host.getKey());
         }
@@ -688,6 +720,7 @@ class ContainerRunIT {
         List<String> inherited = new ArrayList<>();
         for (Map.Entry<String, String> host : System.getenv().entrySet()) {
             if (itsOwn.contains(host.getKey())) continue;
+            if (imageSets(host.getKey(), host.getValue())) continue;
             // Names only: a value here may be a credential of whoever runs the tests.
             if (host.getValue().equals(env.get(host.getKey()))) inherited.add(host.getKey());
         }
