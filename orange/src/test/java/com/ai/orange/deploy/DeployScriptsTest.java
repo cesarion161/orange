@@ -74,15 +74,42 @@ class DeployScriptsTest {
         String sql = s.substring(s.indexOf("BEGIN;", healthy), s.indexOf("COMMIT;", healthy));
         assertThat(sql).contains(
                 "SET status = 'superseded', note = 'a laptop deploy replaced it'",
-                "WHERE status IN ('approved', 'verifying', 'building', 'built', 'draining', 'ready')",
+                "WHERE status IN ('approved', 'verifying', 'building', 'built', 'draining', 'ready', 'deploying')",
                 "DELETE FROM settings WHERE key = 'deploy_hold'",
                 "d.status = 'rollback_failed'",
                 "VALUES (NULL, :'head', 'laptop',");
         assertThat(s).contains("-v head=\"$LAPTOP_HEAD\"",
                 "docker exec -i \"$PG_CONTAINER\" psql -U orange -d orange -v ON_ERROR_STOP=1",
                 "PG_CONTAINER=orange-postgres-1");
+        // A dead tick's phase goes with its superseded row, once the record is written.
+        assertThat(s.indexOf("rm -f \"$DEPLOYER_STATE/phase\"", record)).isGreaterThan(deployed).isLessThan(release);
         // setup no longer takes the supervisor's staging file.
         assertThat(s).doesNotContain("mv -f \"$OPT/orange.jar.new\"");
+    }
+
+    @Test
+    void setupRefusesWhileTheSupervisorRestoresOrLeftOrangeStopped() throws IOException {
+        String s = read(SETUP_SH);
+        int hold = s.indexOf("\nhold_deployer\n");
+        int refuse = s.indexOf("restoring|leave_stopped)");
+        int marker = s.indexOf("[ ! -e \"$DEPLOYER_STATE/restoring\" ]");
+        assertThat(hold).isPositive();
+        // Under the lock (no tick writes the phase meanwhile), and before anything that stops or starts orange.
+        assertThat(refuse).isGreaterThan(hold).isLessThan(s.indexOf("compose up -d --wait"));
+        assertThat(marker).isGreaterThan(hold).isLessThan(s.indexOf("compose up -d --wait"));
+        assertThat(s.substring(refuse, marker)).contains("fail \"the supervisor left a deploy", "deploy/README.md");
+        String service = read(DEPLOY.resolve("vps/orange.service"));
+        assertThat(service).contains("ConditionPathExists=!/var/lib/orange-deployer/restoring");
+        String deployer = read(DEPLOY.resolve("vps/orange-deployer"));
+        assertThat(deployer).contains("RESTORING=${RESTORING:-$STATE_DIR/restoring}", ": > \"$RESTORING\"",
+                "rm -f \"$RESTORING\"");
+    }
+
+    @Test
+    void claudeAtPinMatchesTheWholeVersion() throws IOException {
+        String s = read(SETUP_SH);
+        String fn = s.substring(s.indexOf("claude_at_pin() {"), s.indexOf("\n}\n", s.indexOf("claude_at_pin() {")));
+        assertThat(fn).contains("== *\" $CLAUDE_CODE_VERSION \"* ]]").doesNotContain("grep -F \"$CLAUDE");
     }
 
     @Test

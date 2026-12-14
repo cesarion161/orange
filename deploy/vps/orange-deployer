@@ -11,7 +11,12 @@
 #
 # A tick that dies half-way (killed, out of memory, power lost) leaves its row deploying; the next tick finds it and
 # ends it as rollback_failed, from the phase the dead tick wrote down. A tick that is stopped (SIGTERM) does the same
-# itself before it exits.
+# itself before it exits. A tick that got its result but could not write it to the row (healthy, rolled_back) leaves
+# the phase marked_<result>, and the next tick writes that result rather than a failure.
+#
+# While it restores the database it keeps the file RESTORING (/var/lib/orange-deployer/restoring), removed only once
+# the restore succeeded: orange.service does not start while it exists (ConditionPathExists), so a reboot during or
+# after a failed restore never starts orange on a database that may be incomplete, and setup.sh refuses to run.
 #
 # Every external command and path can be overridden through the environment (deploy/vps/test/deployer-test.sh does);
 # the defaults are the VPS's.
@@ -52,6 +57,7 @@ KEEP_JARS=${KEEP_JARS:-5}
 KEEP_DUMPS=${KEEP_DUMPS:-3}
 MAX_JAR_BYTES=$((300 * 1024 * 1024))
 PHASE_FILE=$STATE_DIR/phase
+RESTORING=${RESTORING:-$STATE_DIR/restoring}
 
 # One tick at a time: a second one leaves at once. flock(1) where it is installed (the VPS); elsewhere the same
 # flock(2) lock through python3, on the descriptor this shell keeps open.
@@ -181,6 +187,8 @@ alarm() {
 #   claimed, stopped, dumping, swapping, started (the new jar runs), rolling_back: orange can be started.
 #   restoring: the database is being dropped and restored; orange must not start on it.
 #   leave_stopped: the rollback failed; orange stays stopped.
+#   marked_healthy, marked_rolled_back: the tick ended with that result, but the row could not be written; the next
+#   tick writes it.
 PHASE=
 phase() {
   PHASE=$1
@@ -202,7 +210,7 @@ half_way() {
       log "the supervisor $how during the restore: the database may be incomplete; orange stays stopped"
       set_row rollback_failed "the supervisor $how during the database restore; orange is stopped and the database may be incomplete" deploying \
         || { marked=0; log "could not mark the row rollback_failed"; }
-      body="orange is stopped: the supervisor $how while it restored the database for deploy $ID. The database may be incomplete: restore it from the dump under $DUMPS by hand, then start orange. Look at $LOG on the host."
+      body="orange is stopped: the supervisor $how while it restored the database for deploy $ID. The database may be incomplete: restore it from the dump under $DUMPS by hand, remove $RESTORING, then start orange. Look at $LOG on the host."
       ;;
     leave_stopped)
       log "the supervisor $how after the rollback failed; orange stays stopped"
@@ -352,6 +360,22 @@ if [ -n "$stale" ]; then
     read -r phase_id phase_at < "$PHASE_FILE" || true
     [ "$phase_id" != "$ID" ] || at=$phase_at
   fi
+  case "$at" in
+    marked_healthy|marked_rolled_back)
+      # The dead tick's result, which it could not write: written now, nothing else done.
+      outcome=${at#marked_}
+      note=
+      [ "$outcome" = healthy ] || note="the new version was not healthy; the previous version is back (written by a later tick)"
+      if set_row "$outcome" "$note" deploying; then
+        rm -f "$PHASE_FILE"
+        clear_hold || log "could not clear the deploy hold"
+        log "$outcome (the result a previous tick could not write)"
+      else
+        log "could not mark the row $outcome; the next tick tries again"
+      fi
+      exit 0
+      ;;
+  esac
   half_way "$at" "died (found the deploy still deploying)"
   exit 0
 fi
@@ -490,6 +514,7 @@ rollback() { # rollback <why> <swapped: 1|0>
     fi
     if [ -n "$DUMP" ] && [ "$ok" = 1 ]; then
       phase restoring
+      : > "$RESTORING"
       log "restoring the database from $DUMP: drop, create, pg_restore"
       if sql_admin -v db="$DB_NAME" -v owner="$DB_OWNER" <<'SQL' && bounded "$DUMP_TIMEOUT" "${PG_RESTORE[@]}" < "$DUMP"
 DROP DATABASE IF EXISTS :"db" WITH (FORCE);
@@ -498,9 +523,10 @@ SQL
       then
         restored="; the database was restored from $DUMP"
         log "database restored from $DUMP"
+        rm -f "$RESTORING"
         phase rolling_back
       else
-        ok=0; log "the restore from $DUMP failed"
+        ok=0; log "the restore from $DUMP failed; $RESTORING stays, so orange does not start on this database"
         phase leave_stopped
       fi
     fi
@@ -509,10 +535,13 @@ SQL
     start_orange
     if healthy; then
       # After a restore the row is as the dump has it (deploying) and so is the hold: written again from here.
-      set_row rolled_back "the new version was not healthy ($why); the previous version is back$restored" \
-        || log "could not mark the row rolled_back"
+      if set_row rolled_back "the new version was not healthy ($why); the previous version is back$restored"; then
+        rm -f "$PHASE_FILE"
+      else
+        log "could not mark the row rolled_back; the next tick writes it"
+        phase marked_rolled_back
+      fi
       FINISHED=1
-      rm -f "$PHASE_FILE"
       clear_hold || log "could not clear the deploy hold"
       alarm deploy_rolled_back urgent 4 "orange: deploy at ${HEAD:0:7} rolled back" \
         "The new version of orange at ${HEAD:0:7} was not healthy: $why. The previous version is running again$restored. The deploy hold is lifted."
@@ -573,9 +602,13 @@ if healthy; then
     if set_row healthy ""; then written=1; break; fi
     sleep 2
   done
-  [ "$written" = 1 ] || log "could not mark the row healthy"
+  if [ "$written" = 1 ]; then
+    rm -f "$PHASE_FILE"
+  else
+    log "could not mark the row healthy; the next tick writes it"
+    phase marked_healthy
+  fi
   FINISHED=1
-  rm -f "$PHASE_FILE"
   log "healthy"
   { printf '%s\n' "$HEAD" > "$OPT/DEPLOYED.new" && mv -f "$OPT/DEPLOYED.new" "$OPT/DEPLOYED"; } \
     || log "could not write $OPT/DEPLOYED"

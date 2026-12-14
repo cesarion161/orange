@@ -231,6 +231,7 @@ test_migration_restores() {
   eq "the pause came back with the dump" '{"reason": "the user"}' "$(db -c "SELECT value::text FROM settings WHERE key = 'paused'")"
   eq "an urgent item (filed after the restore)" "deploy_rolled_back urgent open" "$(item "deploy_rolled_back:$ID")"
   eq "the old jar is live" "$OLD_SHA" "$(sha "$T/opt/orange.jar")"
+  eq "no restoring marker after a restore that worked" no "$(exists "$T/state/restoring")"
 }
 
 test_rollback_fails() {
@@ -281,6 +282,8 @@ test_term_mid_restore() {
   has "about the restore" "restored the database" "$(pushes)"
   has "log says it stays stopped" "orange stays stopped" "$(log_text)"
   eq "the phase stays (the row could not be written)" "$ID restoring" "$(cat "$T/state/phase" 2>/dev/null || true)"
+  eq "the restoring marker stays (orange.service does not start)" yes "$(exists "$T/state/restoring")"
+  has "the push says to remove it" "remove $T/state/restoring" "$(pushes)"
   # The user restores the dump; the next tick ends the deploy from the phase and still does not start orange.
   dump=$(find "$T/dumps" -name '*.dump' -type f | head -n1)
   docker exec -i "$PG_CONTAINER" psql -U orange -d postgres -v ON_ERROR_STOP=1 -X -q \
@@ -324,6 +327,58 @@ SQL
   eq "row" rollback_failed "$(status)"
   eq "orange not started" "" "$(calls)"
   has "critical push" '"priority": "5"' "$(pushes)"
+}
+
+# flaky_psql <status>: a psql that refuses to write <status> into a row (and does everything else); its path in FLAKY
+flaky_psql() {
+  FLAKY=$T/flaky-psql
+  cat > "$FLAKY" <<SH
+#!/bin/sh
+for a in "\$@"; do
+  if [ "\$a" = "status=$1" ]; then cat > /dev/null; echo "flaky: no $1 today" >&2; exit 1; fi
+done
+exec docker exec -i $PG_CONTAINER psql -U orange -d orange -v ON_ERROR_STOP=1 -At "\$@"
+SH
+  chmod +x "$FLAKY"
+}
+
+test_healthy_mark_retried_next_tick() {
+  fresh up up
+  flaky_psql healthy
+  tick ORANGE_DEPLOYER_PSQL="$FLAKY"
+  eq "exit" 0 "$RC"
+  eq "the row could not be written" deploying "$(status)"
+  eq "the phase keeps the result" "$ID marked_healthy" "$(cat "$T/state/phase" 2>/dev/null || true)"
+  eq "the new jar is live" "$(sha "$NEW_JAR")" "$(sha "$T/opt/orange.jar")"
+  : > "$SERVER_STATE/calls"
+  tick
+  eq "next tick: exit" 0 "$RC"
+  eq "next tick: healthy, not rollback_failed" healthy "$(status)"
+  eq "next tick: no systemctl call" "" "$(calls)"
+  eq "next tick: no item" "" "$(item "rollback_failed:$ID")"
+  eq "next tick: no push" 0 "$(push_count)"
+  eq "next tick: hold cleared" "" "$(hold)"
+  eq "next tick: no phase left" no "$(exists "$T/state/phase")"
+}
+
+test_rolled_back_mark_retried_next_tick() {
+  fresh up down
+  flaky_psql rolled_back
+  tick ORANGE_DEPLOYER_PSQL="$FLAKY"
+  eq "exit" 0 "$RC"
+  eq "the row could not be written" deploying "$(status)"
+  eq "the phase keeps the result" "$ID marked_rolled_back" "$(cat "$T/state/phase" 2>/dev/null || true)"
+  eq "one push" 1 "$(push_count)"
+  : > "$SERVER_STATE/calls"
+  : > "$SERVER_STATE/pushes"
+  tick
+  eq "next tick: exit" 0 "$RC"
+  eq "next tick: rolled_back, not rollback_failed" rolled_back "$(status)"
+  has "next tick: its note" "previous version is back" "$(column note)"
+  eq "next tick: no systemctl call" "" "$(calls)"
+  eq "next tick: no rollback_failed item" "" "$(item "rollback_failed:$ID")"
+  eq "next tick: no push" 0 "$(push_count)"
+  eq "next tick: no phase left" no "$(exists "$T/state/phase")"
 }
 
 # refused <what> <note>: the deploy was refused before orange was touched
@@ -459,7 +514,8 @@ test_keeps_last() {
 
 CASES=${*:-healthy unhealthy_rolls_back crash_is_unhealthy_at_once crash_loop_is_unhealthy migration_restores
   rollback_fails term_mid_health term_mid_restore recovers_a_dead_tick recovers_a_dead_tick_left_stopped jar_changed
-  refuses_what_is_not_a_jar_of_orange db_down unreadable_row lock keeps_last}
+  refuses_what_is_not_a_jar_of_orange db_down unreadable_row lock keeps_last healthy_mark_retried_next_tick
+  rolled_back_mark_retried_next_tick}
 for CASE in $CASES; do
   before=$FAILED
   FAILED=0

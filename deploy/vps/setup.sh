@@ -137,6 +137,17 @@ fi
 
 say "the supervisor holds still"
 hold_deployer
+# A deploy whose rollback restored the database, or failed, is left to the person who looks at it: setup would start
+# orange on a database that may be incomplete, or over a version the supervisor left stopped.
+if [ -f "$DEPLOYER_STATE/phase" ]; then
+  read -r _ deployer_phase < "$DEPLOYER_STATE/phase" || true
+  case "${deployer_phase:-}" in
+    restoring|leave_stopped)
+      fail "the supervisor left a deploy $deployer_phase ($DEPLOYER_STATE/phase): orange must not start until the database and the version are checked; see \"When a deploy goes wrong\" in deploy/README.md first" ;;
+  esac
+fi
+[ ! -e "$DEPLOYER_STATE/restoring" ] \
+  || fail "the supervisor was restoring the database ($DEPLOYER_STATE/restoring): see \"When a deploy goes wrong\" in deploy/README.md first"
 
 TS_NAME=$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
 [ -n "$TS_NAME" ] || fail "tailscale has no name for this host (is it logged in, with MagicDNS on?)"
@@ -420,8 +431,10 @@ say "Claude Code $CLAUDE_CODE_VERSION on the host (plan, brief and judge runs)"
 # Installed by root itself, never from orange's home: the pinned version's binary straight from Claude Code's
 # releases, checked against the sha256 in that version's manifest, into a root-owned /usr/local/bin (on orange's
 # PATH). Root never runs it: the version is asked as orange.
-claude_at_pin() {
-  sudo -u orange -H sh -c 'cd / && exec /usr/local/bin/claude --version' 2>/dev/null | grep -F "$CLAUDE_CODE_VERSION" >/dev/null
+claude_at_pin() { # the exact version as one word of the output, never a part of another version
+  local out
+  out=$(sudo -u orange -H sh -c 'cd / && exec /usr/local/bin/claude --version' 2>/dev/null) || return 1
+  [[ " $(printf '%s' "$out" | tr -s '[:space:]' ' ') " == *" $CLAUDE_CODE_VERSION "* ]]
 }
 if ! claude_at_pin; then
   CLAUDE_DL=$(mktemp -d)
@@ -521,12 +534,14 @@ if [ "$FROM_LAPTOP" = 1 ]; then
   # Still under the hold: the laptop's head is what runs now. Deploys orange had under way would put an older jar
   # over it, so they are superseded, and their deploy hold goes (a rollback_failed deploy's stays until resumed);
   # then the head goes into a laptop row (of no project: it counts for every project) and /opt/orange/DEPLOYED.
+  # setup holds the supervisor's lock, so a deploying row is a dead tick's (a restoring or leave_stopped one refused
+  # setup above): it is superseded too, and the phase file it left is removed.
   echo "the laptop deploy's record: ${LAPTOP_HEAD:0:7}"
   docker exec -i "$PG_CONTAINER" psql -U orange -d orange -v ON_ERROR_STOP=1 -At -X -q -v head="$LAPTOP_HEAD" <<'SQL' \
     || fail "orange runs ${LAPTOP_HEAD:0:7}, but its deploy record could not be written"
 BEGIN;
 UPDATE deploys SET status = 'superseded', note = 'a laptop deploy replaced it'
-WHERE status IN ('approved', 'verifying', 'building', 'built', 'draining', 'ready');
+WHERE status IN ('approved', 'verifying', 'building', 'built', 'draining', 'ready', 'deploying');
 DELETE FROM settings WHERE key = 'deploy_hold'
   AND NOT EXISTS (SELECT 1 FROM deploys d WHERE d.status = 'rollback_failed' AND d.id::text = settings.value->>'deploy_id');
 INSERT INTO deploys (project_id, head_sha, status, note)
@@ -536,6 +551,7 @@ SQL
   { (umask 022 && printf '%s\n' "$LAPTOP_HEAD" > "$OPT/DEPLOYED.new") && chown root:root "$OPT/DEPLOYED.new" \
       && chmod 0644 "$OPT/DEPLOYED.new" && mv -f "$OPT/DEPLOYED.new" "$OPT/DEPLOYED"; } \
     || fail "orange runs ${LAPTOP_HEAD:0:7}, but $OPT/DEPLOYED could not be written"
+  rm -f "$DEPLOYER_STATE/phase"
 fi
 
 say "the memory budget"
