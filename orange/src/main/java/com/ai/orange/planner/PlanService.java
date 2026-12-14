@@ -174,7 +174,16 @@ public class PlanService implements AttentionResolver {
         try {
             Plan plan = plans.findById(planId).orElse(null);
             if (plan == null || !Plan.PLANNING.equals(plan.status())) return;
-            if (!waitForHold(planId)) return;
+            boolean mayStart;
+            try {
+                mayStart = waitForHold(planId);
+            } catch (RuntimeException e) {
+                // The hold or the plan's row could not be read: the plan fails as any planning trouble does.
+                log.error("plan {}: could not wait for the deploy hold: {}", planId, e.toString());
+                fail(planId, "could not wait for the deploy hold: " + oneLine(e.getMessage()), null);
+                return;
+            }
+            if (!mayStart) return;
             PlannerService.PlanResult result;
             Path dir = Path.of(props.outputRoot()).toAbsolutePath().normalize().resolve(planId.toString());
             try {

@@ -161,6 +161,7 @@ class JudgePromptTest {
     void roleTextKeepsTheUsersWordAboveOlderDecisions() throws Exception {
         String role = Files.readString(Path.of("src/main/resources/roles/judge.md"));
         assertThat(role).contains("A later prompt of the user in this session outranks")
-                .contains("only when the decision is newer than the user's latest prompt");
+                .contains("only when the decision is newer than the user's latest prompt")
+                .contains("without a `[by …]` mark is the user's own");
     }
 }
