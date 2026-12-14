@@ -145,9 +145,25 @@ public class ImageAsk {
                     + "usually passes by itself (the network, a registry).\n");
         }
         String tail = ImageBuilder.lastLines(row.logTail(), ImageBuilder.LOG_TAIL_LINES);
-        if (!tail.isEmpty()) b.append("The end of its log:\n```\n").append(tail).append("\n```\n");
+        if (!tail.isEmpty()) {
+            // The log is the repo's text: a fence longer than any run of backticks in it, so none of it closes it.
+            String fence = fence(tail);
+            b.append("The end of its log:\n").append(fence).append('\n').append(tail).append('\n').append(fence)
+                    .append('\n');
+        }
         b.append("Meanwhile the project uses ").append(meanwhile == null ? NOTHING : meanwhile).append(".\n");
         b.append("To fix it: ").append(FIX).append('.');
         return b.toString();
+    }
+
+    /** A run of backticks longer than the longest in {@code text}, and at least three. */
+    static String fence(String text) {
+        int longest = 0;
+        int run = 0;
+        for (int i = 0; i < text.length(); i++) {
+            run = text.charAt(i) == '`' ? run + 1 : 0;
+            longest = Math.max(longest, run);
+        }
+        return "`".repeat(Math.max(3, longest + 1));
     }
 }
