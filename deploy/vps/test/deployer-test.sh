@@ -327,6 +327,8 @@ SQL
   eq "row" rollback_failed "$(status)"
   eq "orange not started" "" "$(calls)"
   has "critical push" '"priority": "5"' "$(pushes)"
+  eq "one push, not one from the first look and one from the end" 1 "$(push_count)"
+  eq "the item counts as pushed" yes "$(item_pushed "rollback_failed:$ID")"
 }
 
 # flaky_psql <status>: a psql that refuses to write <status> into a row (and does everything else); its path in FLAKY
@@ -375,10 +377,58 @@ test_rolled_back_mark_retried_next_tick() {
   eq "next tick: exit" 0 "$RC"
   eq "next tick: rolled_back, not rollback_failed" rolled_back "$(status)"
   has "next tick: its note" "previous version is back" "$(column note)"
+  has "next tick: the first tick's why" "not UP within 4 s" "$(column note)"
   eq "next tick: no systemctl call" "" "$(calls)"
   eq "next tick: no rollback_failed item" "" "$(item "rollback_failed:$ID")"
   eq "next tick: no push" 0 "$(push_count)"
   eq "next tick: no phase left" no "$(exists "$T/state/phase")"
+}
+
+test_dead_tick_before_the_swap() {
+  fresh up up
+  db -v id="$ID" <<'SQL'
+UPDATE deploys SET status = 'deploying', note = 'ready after draining for 30 min' WHERE id = :'id';
+SQL
+  mkdir -p "$T/state"
+  printf '%s stopped\n' "$ID" > "$T/state/phase"
+  tick
+  eq "exit" 0 "$RC"
+  eq "row" rolled_back "$(status)"
+  eq "note" "stopped before the swap; nothing changed" "$(column note)"
+  eq "the old jar is live" "$OLD_SHA" "$(sha "$T/opt/orange.jar")"
+  eq "orange started" "start orange;" "$(calls)"
+  eq "hold cleared" "" "$(hold)"
+  eq "an urgent item, not a critical one" "deploy_rolled_back urgent open" "$(item "deploy_rolled_back:$ID")"
+  eq "no rollback_failed item" "" "$(item "rollback_failed:$ID")"
+  eq "one push" 1 "$(push_count)"
+  has "priority 4" '"priority": "4"' "$(pushes)"
+  eq "no phase left" no "$(exists "$T/state/phase")"
+}
+
+test_left_stopped_pushes_once() {
+  fresh up up
+  db -v id="$ID" <<'SQL'
+UPDATE deploys SET status = 'deploying' WHERE id = :'id';
+SQL
+  mkdir -p "$T/state"
+  printf '%s restoring\n' "$ID" > "$T/state/phase"
+  : > "$T/state/restoring"
+  local down="docker exec -i $PG_CONTAINER psql -U orange -d no_such_database -v ON_ERROR_STOP=1 -At"
+  tick ORANGE_DEPLOYER_PSQL="$down"
+  eq "exit" 0 "$RC"
+  eq "one push though the database does not answer" 1 "$(push_count)"
+  has "critical" '"priority": "5"' "$(pushes)"
+  has "points at the runbook" "deploy/README.md" "$(pushes)"
+  tick ORANGE_DEPLOYER_PSQL="$down"
+  eq "the next tick pushes no more" 1 "$(push_count)"
+  rm -f "$T/state/restoring" "$T/state/phase"
+  tick ORANGE_DEPLOYER_PSQL="$down"
+  eq "over: no push" 1 "$(push_count)"
+  eq "and forgotten" no "$(exists "$T/state/left-stopped-pushed")"
+  : > "$T/state/restoring"
+  touch -t 203001010000 "$T/state/restoring"
+  tick ORANGE_DEPLOYER_PSQL="$down"
+  eq "a new incident pushes again" 2 "$(push_count)"
 }
 
 # refused <what> <note>: the deploy was refused before orange was touched
@@ -515,7 +565,7 @@ test_keeps_last() {
 CASES=${*:-healthy unhealthy_rolls_back crash_is_unhealthy_at_once crash_loop_is_unhealthy migration_restores
   rollback_fails term_mid_health term_mid_restore recovers_a_dead_tick recovers_a_dead_tick_left_stopped jar_changed
   refuses_what_is_not_a_jar_of_orange db_down unreadable_row lock keeps_last healthy_mark_retried_next_tick
-  rolled_back_mark_retried_next_tick}
+  rolled_back_mark_retried_next_tick dead_tick_before_the_swap left_stopped_pushes_once}
 for CASE in $CASES; do
   before=$FAILED
   FAILED=0
