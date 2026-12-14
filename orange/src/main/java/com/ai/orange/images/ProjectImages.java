@@ -273,7 +273,11 @@ public class ProjectImages implements RunImages {
      * (orange's own directory, which no container writes) while it is at {@code head}, regular files only.
      * {@link HeadImage#SAME} for a task of no project, in process mode, for a worktree that is not at the head
      * (the verify finds that itself), for a repo that asks for the default image, and when the head's inputs are
-     * those of the project's current image.
+     * those of the project's current image. The head is compared with the current image, not with where it
+     * branched: a task that branched before the base's image changed asks for the base's older inputs, and gets
+     * their row while it is kept, else a candidate of them (a build, never a gap of its own making). A row that
+     * ran out of transient tries is {@link HeadImage#PENDING} and tried again ({@link #CANDIDATE_REARM}); only one
+     * that failed for good is {@link HeadImage#FAILED}.
      */
     public HeadImage forHead(Task t, String head, Variant v) {
         return resolve(t, head, v).state();
@@ -292,8 +296,8 @@ public class ProjectImages implements RunImages {
         lock.lock();
         try {
             Detection d = hi.detection();
-            if (hi.inputs().refusal().isPresent()) {
-                String why = hi.inputs().refusal().get();
+            if (hi.refusal().isPresent()) {
+                String why = hi.refusal().get();
                 log.info("the image inputs of task {} at {} are refused: {}", t.id(), head, why);
                 images.refusedCandidate(t.projectId(), t.id(), hi.hash(), v, hi.tag(), ImageBuilder.source(d),
                         ImageBuilder.baseRef(d), head, d.notes(), "orange: the inputs are refused: " + why);
@@ -381,7 +385,18 @@ public class ProjectImages implements RunImages {
     }
 
     /** What a head's inputs are; {@code tag} and {@code hash} also for refused inputs (as {@link #refused} keys them). */
-    private record HeadInputs(Detection detection, ImageInputs.Inputs inputs, String hash, String tag) {}
+    private record HeadInputs(Detection detection, Optional<String> refusal, String hash, String tag) {}
+
+    /** How long an exhausted transient candidate waits before it is tried again, from the first attempt. */
+    static final Duration CANDIDATE_REARM = Duration.ofMinutes(30);
+    /** Heads read lately, by task, head, variant and what the detection reads besides the files. */
+    private final Map<String, Optional<HeadInputs>> headCache = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Optional<HeadInputs>> eldest) {
+                    return size() > 256;
+                }
+            });
 
     /** The head's state, and the row of its inputs if one is recorded. */
     private record Resolved(HeadImage state, Optional<WorkerImage> row) {
@@ -405,7 +420,10 @@ public class ProjectImages implements RunImages {
         if (row.isEmpty()) return new Resolved(HeadImage.NEEDED, row);
         HeadImage state = switch (row.get().status()) {
             case WorkerImage.READY -> HeadImage.READY;
-            case WorkerImage.FAILED -> HeadImage.FAILED;
+            // Only inputs that do not build are the head's gap. A build that ran out of transient tries (a
+            // registry or the network) is no fault of the task's: it is tried again, and the verify waits.
+            case WorkerImage.FAILED -> WorkerImage.DETERMINISTIC.equals(row.get().failureKind()) ? HeadImage.FAILED
+                    : rearm(row.get());
             // Recorded but never queued (the queueing failed): queued again.
             case WorkerImage.BUILDING -> row.get().runId() == null ? HeadImage.NEEDED : HeadImage.PENDING;
             default -> HeadImage.PENDING;
@@ -413,23 +431,51 @@ public class ProjectImages implements RunImages {
         return new Resolved(state, row);
     }
 
-    /** The head's inputs, read from the task's worktree while it is at {@code head}; empty when nothing to compare. */
+    /**
+     * An exhausted transient candidate goes back to {@code retrying}: its attempts start over and the first is
+     * {@link #CANDIDATE_REARM} away. The task waits for it; nothing counts.
+     */
+    private HeadImage rearm(WorkerImage row) {
+        if (images.rearm(row.id(), OffsetDateTime.now().plus(CANDIDATE_REARM))) {
+            log.info("the build of {} ran out of tries without failing for good: trying again in {}", row.tag(),
+                    CANDIDATE_REARM);
+        }
+        return HeadImage.PENDING;
+    }
+
+    /**
+     * The head's inputs, read from the task's worktree while it is at {@code head}; empty when nothing to compare.
+     * A head's files do not change, so what was read is kept (a task waiting for its candidate is looked at on
+     * every sweep, and a devcontainer may ship many files).
+     */
     private Optional<HeadInputs> headInputs(Task t, String head, Variant v) {
         if (!containers.enabled() || t.projectId() == null || head == null || head.isBlank()) return Optional.empty();
         Path wt = worktrees.resolve(t.id()).toAbsolutePath().normalize();
         if (!Files.exists(wt.resolve(".git"), LinkOption.NOFOLLOW_LINKS) || !head.equals(Git.head(wt))) {
             return Optional.empty();
         }
-        Detection d = ImageDetector.detect(wt, work.workerImage(t.projectId()).orElse(null),
-                builder.evidenceCommands(t.projectId()));
+        String convention = work.workerImage(t.projectId()).orElse(null);
+        List<String> evidence = builder.evidenceCommands(t.projectId());
+        String key = String.join("\u0000", t.id().toString(), head, v.dbValue(), String.valueOf(convention),
+                String.join("\u0001", evidence));
+        Optional<HeadInputs> known = headCache.get(key);
+        if (known != null) return known;
+        Detection d = ImageDetector.detect(wt, convention, evidence);
+        Optional<HeadInputs> read;
         // A repo that asks for the default image has no inputs to differ by: its runs keep the project's.
-        if (d.source() == Detection.Source.DEFAULT) return Optional.empty();
-        ImageInputs.Inputs inputs = ImageInputs.of(wt, d, v, builder.layer());
-        if (inputs.refusal().isPresent()) {
-            String hash = refusedHash(d, v, inputs.refusal().get());
-            return Optional.of(new HeadInputs(d, inputs, hash, tagOf(t.projectId(), v, hash)));
+        if (d.source() == Detection.Source.DEFAULT) {
+            read = Optional.empty();
+        } else {
+            ImageInputs.Inputs inputs = ImageInputs.of(wt, d, v, builder.layer());
+            if (inputs.refusal().isPresent()) {
+                String hash = refusedHash(d, v, inputs.refusal().get());
+                read = Optional.of(new HeadInputs(d, inputs.refusal(), hash, tagOf(t.projectId(), v, hash)));
+            } else {
+                read = Optional.of(new HeadInputs(d, Optional.empty(), inputs.hash(), inputs.tag(t.projectId(), v)));
+            }
         }
-        return Optional.of(new HeadInputs(d, inputs, inputs.hash(), inputs.tag(t.projectId(), v)));
+        headCache.put(key, read);
+        return read;
     }
 
     private static String tagOf(UUID projectId, Variant v, String hash) {
@@ -485,7 +531,8 @@ public class ProjectImages implements RunImages {
 
     @Override
     public Optional<String> imageGap(Run run) {
-        return headRow(run).filter(r -> WorkerImage.FAILED.equals(r.status()))
+        return headRow(run).filter(r -> WorkerImage.FAILED.equals(r.status())
+                        && WorkerImage.DETERMINISTIC.equals(r.failureKind()))
                 .map(r -> r.logTail() == null || r.logTail().isBlank() ? "(no build log)" : r.logTail());
     }
 

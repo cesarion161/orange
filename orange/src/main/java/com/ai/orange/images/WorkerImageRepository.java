@@ -199,6 +199,20 @@ public class WorkerImageRepository {
                 .execute();
     }
 
+    /**
+     * A row that failed without failing for good (its transient tries ran out) is {@code retrying} again at
+     * {@code next}, its attempts starting over. False unless it was such a row.
+     */
+    public boolean rearm(UUID id, OffsetDateTime next) {
+        return dsl.update(WORKER_IMAGES)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.RETRYING)
+                .set(WORKER_IMAGES.ATTEMPTS, 0)
+                .set(WORKER_IMAGES.NEXT_ATTEMPT_AT, next)
+                .where(WORKER_IMAGES.ID.eq(id).and(WORKER_IMAGES.STATUS.eq(WorkerImage.FAILED))
+                        .and(WORKER_IMAGES.FAILURE_KIND.isDistinctFrom(WorkerImage.DETERMINISTIC)))
+                .execute() > 0;
+    }
+
     /** The task's candidates not yet removed. */
     public List<WorkerImage> candidatesOf(UUID taskId) {
         return dsl.selectFrom(WORKER_IMAGES)

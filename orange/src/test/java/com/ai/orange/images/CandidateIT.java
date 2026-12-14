@@ -1,6 +1,7 @@
 package com.ai.orange.images;
 
 import static com.ai.orange.db.jooq.Tables.RUNS;
+import static com.ai.orange.db.jooq.Tables.WORKER_IMAGES;
 import static com.ai.orange.harness.container.ContainerTestSupport.docker;
 import static com.ai.orange.run.RunTestSupport.git;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -42,6 +43,7 @@ import com.fasterxml.jackson.databind.node.TextNode;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -239,6 +241,8 @@ class CandidateIT {
                 .isNotEmpty().allSatisfy(e -> assertThat(e.passed()).isTrue());
         List<Run> reviews = runsOf(t, RunKind.DIFF_REVIEW);
         assertThat(reviews).as("reviewed although the project's review is never").isNotEmpty();
+        assertThat(projectImages.candidateFor(t.id(), t.headSha(), Variant.PLAIN)).map(WorkerImage::id)
+                .contains(it.candidate().id());
         String prompt = Files.readString(RUN_ROOT.resolve(reviews.getFirst().id() + "/claude-config/fake-prompt.txt"));
         assertThat(prompt).contains("changes the worker image").contains(ImageInputs.FRAGMENT);
     }
@@ -289,6 +293,71 @@ class CandidateIT {
         assertThat(started.get(fix.id()).sandbox().image()).isEqualTo(f.base().tag());
         Run implement = runsOf(t, RunKind.IMPLEMENT).getFirst();
         assertThat(started.get(implement.id()).sandbox().image()).isEqualTo(f.base().tag());
+    }
+
+    @Test
+    void anExhaustedTransientCandidateIsTriedAgainAndCountsNothing() throws Exception {
+        Fixture f = project();
+        Task t = task(f, "RUN echo \"Temporary failure resolving 'deb.debian.org'\" && exit 100");
+        await("the candidate waits for another try", () -> candidateOf(f, t)
+                .filter(i -> WorkerImage.RETRYING.equals(i.status())).isPresent());
+        WorkerImage row = candidateOf(f, t).orElseThrow();
+        // Its transient tries ran out (four attempts, as the builder would leave it).
+        dsl.update(WORKER_IMAGES).set(WORKER_IMAGES.STATUS, WorkerImage.FAILED)
+                .set(WORKER_IMAGES.FAILURE_KIND, WorkerImage.TRANSIENT).set(WORKER_IMAGES.ATTEMPTS, 4)
+                .setNull(WORKER_IMAGES.NEXT_ATTEMPT_AT).where(WORKER_IMAGES.ID.eq(row.id())).execute();
+
+        await("it is tried again", () -> images.findById(row.id())
+                .filter(i -> WorkerImage.RETRYING.equals(i.status()) && i.attempts() == 0).isPresent());
+
+        WorkerImage again = images.findById(row.id()).orElseThrow();
+        assertThat(again.nextAttemptAt()).isAfter(OffsetDateTime.now().plusMinutes(25));
+        Thread.sleep(2_500); // a couple of sweeps: the task waits
+        assertThat(fresh(t).status()).isEqualTo(TaskStatus.VERIFYING);
+        assertThat(fresh(t).failures()).isZero();
+        assertThat(runsOf(t, RunKind.VERIFY)).as("nothing is verified meanwhile").isEmpty();
+        assertThat(evidence.findByTask(t.id())).noneMatch(e -> "image".equals(e.kind()));
+        assertThat(projectImages.forHead(fresh(t), fresh(t).headSha(), Variant.PLAIN)).isEqualTo(HeadImage.PENDING);
+    }
+
+    @Test
+    void twoTasksWithTheSameInputsShareOneCandidate() throws Exception {
+        Fixture f = project();
+        // Verified work stays where it is: both tasks stay open.
+        space.setConvention(f.id(), null, "remote-push", Json.mapper().readTree("false"), SpaceService.Author.USER);
+        Task a = task(f, "RUN touch " + MARKER);
+        Task b = task(f, "RUN touch " + MARKER);
+        await("both are verified", () -> fresh(a).status() == TaskStatus.VERIFIED
+                && fresh(b).status() == TaskStatus.VERIFIED);
+        List<WorkerImage> candidates = images.findAll().stream()
+                .filter(i -> i.projectId().equals(f.id()) && !i.id().equals(f.base().id())).toList();
+        assertThat(candidates).as("one image for the same inputs").hasSize(1);
+        WorkerImage shared = candidates.getFirst();
+        assertThat(candidateBuilds(a.id()).size() + candidateBuilds(b.id()).size()).as("built once").isEqualTo(1);
+        // Both verified on it: the marker is only in the candidate.
+        for (Task t : List.of(a, b)) {
+            assertThat(evidence.findByTask(t.id())).filteredOn(e -> ("test -f " + MARKER).equals(e.command()))
+                    .isNotEmpty().allSatisfy(e -> assertThat(e.passed()).isTrue());
+        }
+        Task owner = shared.taskId().equals(a.id()) ? a : b;
+        Task other = owner == a ? b : a;
+
+        // The owner is cancelled: the image stays, the other task's now.
+        cancellation.cancel(owner.id());
+        WorkerImage kept = images.findById(shared.id()).orElseThrow();
+        assertThat(kept.status()).isEqualTo(WorkerImage.READY);
+        assertThat(kept.taskId()).isEqualTo(other.id());
+
+        // The other goes too: nobody's head has those inputs, the image is removed.
+        cancellation.cancel(other.id());
+        assertThat(images.findById(shared.id()).orElseThrow().status()).isEqualTo(WorkerImage.REMOVED);
+
+        // A third task asks for them again: the removed row starts over as its candidate.
+        Task c = task(f, "RUN touch " + MARKER);
+        await("the third task is verified on the image again", () -> fresh(c).status() == TaskStatus.VERIFIED);
+        WorkerImage revived = images.findById(shared.id()).orElseThrow();
+        assertThat(revived.taskId()).isEqualTo(c.id());
+        assertThat(revived.status()).isEqualTo(WorkerImage.READY);
     }
 
     @Test

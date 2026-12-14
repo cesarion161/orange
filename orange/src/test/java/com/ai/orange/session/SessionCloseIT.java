@@ -323,6 +323,23 @@ class SessionCloseIT {
     }
 
     @Test
+    void aChangeToTheWorkerImageIsReviewedEvenUnderNever() throws Exception {
+        prompt("Install python3 in the worker image");
+        convention("evidence", "[\"true\"]");
+        convention("review", "\"never\"");
+        commit(".orange/worker.Dockerfile", "RUN apt-get install -y python3\n");
+        stop();
+
+        assertThat(runAll()).as("judge, verify, diff review, integrate").isEqualTo(4);
+        Run review = runsOf(RunKind.DIFF_REVIEW).getFirst();
+        assertThat(Json.mapper().readTree(review.input().data()).path("image_inputs"))
+                .extracting(JsonNode::asText).containsExactly(".orange/worker.Dockerfile");
+        assertThat(Files.readString(RUN_ROOT.resolve(review.id().toString()).resolve("claude-config")
+                .resolve("fake-prompt.txt"))).contains("changes the worker image");
+        assertThat(lastWork().result()).isEqualTo(SessionWork.INTEGRATED);
+    }
+
+    @Test
     void aFailingCheckGoesBackIntoTheSessionAndTheFixClosesIt() throws Exception {
         prompt("Add the feature file");
         convention("evidence", "[{\"command\": \"test -f wanted.txt\", \"kind\": \"tests\"}]");

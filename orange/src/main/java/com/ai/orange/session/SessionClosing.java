@@ -179,7 +179,8 @@ public class SessionClosing {
                     List<String> image = imageInputsTouched(s, check, mirror, changed);
                     // The reviewer is told (R5 spec §6.5).
                     if (!image.isEmpty()) image.forEach(next.putArray("image_inputs")::add);
-                    reviewable = reviewRequired(s, changed, !image.isEmpty());
+                    // A diff that cannot be read may change the image as well: it is reviewed.
+                    reviewable = reviewRequired(s, changed, changed.isEmpty() || !image.isEmpty());
                 }
                 boolean nothingNew = check.baseSha() != null && check.baseSha().equals(check.headSha());
                 if (nothingNew) {
