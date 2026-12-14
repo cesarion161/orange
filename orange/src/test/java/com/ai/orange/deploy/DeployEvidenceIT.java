@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.ai.orange.TestcontainersConfiguration;
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.attention.AttentionService;
 import com.ai.orange.evidence.Evidence;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.json.Json;
@@ -23,9 +24,11 @@ import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunResult;
+import com.ai.orange.run.RunScheduler;
 import com.ai.orange.run.RunStatus;
 import com.ai.orange.run.RunTestSupport;
 import com.ai.orange.run.RunsProperties;
+import com.ai.orange.run.SchedulerPause;
 import com.ai.orange.task.Task;
 import com.ai.orange.task.TaskDef;
 import com.ai.orange.task.TaskService;
@@ -78,6 +81,9 @@ class DeployEvidenceIT {
     @Autowired RunsProperties runsProps;
     @Autowired TaskService taskService;
     @Autowired DSLContext dsl;
+    @Autowired AttentionService attention;
+    @Autowired RunScheduler scheduler;
+    @Autowired SchedulerPause pause;
 
     final List<Project> made = new ArrayList<>();
     final List<UUID> taskIds = new ArrayList<>();
@@ -278,8 +284,88 @@ class DeployEvidenceIT {
         assertThat(d.status()).isEqualTo(Deploy.EVIDENCE_FAILED);
         assertThat(d.note()).contains("no evidence commands");
         assertThat(verifiesOf(d)).isEmpty();
-        assertThat(failedItems(s)).singleElement()
-                .satisfies(i -> assertThat(i.body()).contains("no evidence commands"));
+        AttentionItem item = failedItems(s).getFirst();
+        assertThat(failedItems(s)).hasSize(1);
+        assertThat(item.body()).contains("no evidence commands");
+        assertThat(item.dedupeKey()).startsWith(DeployEvidence.noEvidenceKey(s.project().id()));
+
+        // The next head fails the same way, under the one open item of the project.
+        GITHUB.commit(s.key(), "main", "two.txt", "2\n");
+        assertThat(service.check(s.project().id()).orElseThrow().status()).isEqualTo(Deploy.EVIDENCE_FAILED);
+        assertThat(failedItems(s)).singleElement().extracting(AttentionItem::id).isEqualTo(item.id());
+
+        // Once the user has resolved it, the next such deploy files anew.
+        attention.resolve(item.id(), "seen", "user");
+        GITHUB.commit(s.key(), "main", "three.txt", "3\n");
+        assertThat(service.check(s.project().id()).orElseThrow().status()).isEqualTo(Deploy.EVIDENCE_FAILED);
+        assertThat(failedItems(s)).singleElement().extracting(AttentionItem::id).isNotEqualTo(item.id());
+    }
+
+    /** Fails the run as the reaper does: no post-run step. */
+    void reap(Run run, String reason) {
+        dsl.update(RUNS).set(RUNS.STATUS, RunStatus.FAILED.dbValue()).set(RUNS.ERROR, reason)
+                .set(RUNS.FINISHED_AT, OffsetDateTime.now()).where(RUNS.ID.eq(run.id())).execute();
+    }
+
+    @Test
+    void aVerifyThatKeepsStoppingFailsTheDeploy() throws Exception {
+        Self s = self("true");
+        merge(s.key());
+        Deploy d = service.check(s.project().id()).orElseThrow();
+
+        for (int i = 1; i < DeployEvidence.MAX_VERIFIES; i++) {
+            reap(verifiesOf(d).getFirst(), "lease_expired");
+            deployEvidence.sweep();
+            assertThat(fresh(d).status()).isEqualTo(Deploy.VERIFYING);
+            assertThat(verifiesOf(d)).hasSize(i + 1);
+        }
+        reap(verifiesOf(d).getFirst(), "lease_expired");
+        deployEvidence.sweep();
+
+        assertThat(fresh(d).status()).isEqualTo(Deploy.EVIDENCE_FAILED);
+        assertThat(verifiesOf(d)).hasSize(DeployEvidence.MAX_VERIFIES);
+        assertThat(failedItems(s)).singleElement().satisfies(i -> assertThat(i.body())
+                .contains("stopped " + DeployEvidence.MAX_VERIFIES + " times").contains("lease_expired"));
+        // It no longer holds the next head.
+        String next = GITHUB.commit(s.key(), "main", "next.txt", "n\n");
+        assertThat(service.check(s.project().id()).orElseThrow()).satisfies(n -> {
+            assertThat(n.headSha()).isEqualTo(next);
+            assertThat(n.status()).isEqualTo(Deploy.VERIFYING);
+        });
+    }
+
+    @Test
+    void anUnavailableRepoIsTriedAgain() throws Exception {
+        Self s = self("true");
+        merge(s.key());
+        Deploy d = service.check(s.project().id()).orElseThrow();
+        reap(verifiesOf(d).getFirst(), "repo_unavailable");
+
+        deployEvidence.sweep();
+
+        assertThat(fresh(d).status()).isEqualTo(Deploy.VERIFYING);
+        assertThat(verifiesOf(d)).hasSize(2);
+        assertThat(failedItems(s)).isEmpty();
+    }
+
+    @Test
+    void theSchedulerRunsTheDeploysVerify() throws Exception {
+        Self s = self("test -f side.txt");
+        merge(s.key());
+        Deploy d = service.check(s.project().id()).orElseThrow();
+        assertThat(d.status()).isEqualTo(Deploy.VERIFYING);
+        pause.resume();
+
+        scheduler.fillSlots();
+
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(60).toNanos();
+        while (!Deploy.BUILDING.equals(fresh(d).status()) && System.nanoTime() < deadline) Thread.sleep(100);
+        assertThat(fresh(d).status()).isEqualTo(Deploy.BUILDING);
+        Run run = runs.findById(verifiesOf(d).getFirst().id()).orElseThrow();
+        assertThat(run.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(run.taskId()).isNull();
+        assertThat(run.attendedSessionId()).isNull();
+        assertThat(evidence.findByDeploy(d.id())).singleElement().satisfies(e -> assertThat(e.passed()).isTrue());
     }
 
     @Test

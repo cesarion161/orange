@@ -1,14 +1,13 @@
 package com.ai.orange.run;
 
-import com.ai.orange.session.SessionClosing;
-import com.ai.orange.session.SessionJudgement;
-import org.springframework.context.annotation.Lazy;
 import com.ai.orange.deploy.DeployEvidence;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.evidence.EvidenceTrials;
 import com.ai.orange.images.ProjectImages;
 import com.ai.orange.inbox.InboxDecisions;
 import com.ai.orange.json.Json;
+import com.ai.orange.session.SessionClosing;
+import com.ai.orange.session.SessionJudgement;
 import com.ai.orange.task.StuckBranches;
 import com.ai.orange.task.Task;
 import com.ai.orange.task.TaskAttention;
@@ -25,6 +24,7 @@ import java.util.stream.Collectors;
 import org.jooq.JSONB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
 /**

@@ -1,6 +1,7 @@
 package com.ai.orange.deploy;
 
 import com.ai.orange.attention.AttentionItem;
+import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.evidence.Evidence;
 import com.ai.orange.evidence.EvidenceProperties;
@@ -55,10 +56,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * a Docker daemon under {@code evidence-docker}); its checks are {@code evidence} rows with {@code deploy_id}.
  *
  * <p>The commands are the project's {@code evidence} convention. With none in force nothing deploys: the deploy
- * ends {@code evidence_failed}. When the verify ends: every command passed → {@code building}; a command failed,
- * or the run failed → {@code evidence_failed} and one normal {@code deploy_failed} item with the failing command
- * and the end of its output. A verify that only stopped (a restart, a lost lease) is queued again: it said nothing
- * about the head. Then {@link DeployService#advance} takes the deploys on.
+ * ends {@code evidence_failed}, and the project has one open {@code deploy_failed} item saying so. When the verify
+ * ends: every command passed → {@code building}; a command failed, or the run failed → {@code evidence_failed} and
+ * one normal {@code deploy_failed} item with the failing command and the end of its output. A verify that only
+ * stopped (a restart, a lost lease, the mirror or an image or Docker away; {@link #STOPPED}) said nothing about the
+ * head and is queued again, up to {@link #MAX_VERIFIES} runs in all. Then {@link DeployService#advance} takes the
+ * deploys on.
  */
 @Component
 public class DeployEvidence implements DeployStep {
@@ -74,8 +77,17 @@ public class DeployEvidence implements DeployStep {
     static final String REF_PREFIX = "refs/orange/deploys/";
     static final String NO_COMMANDS = "no evidence commands are in force for the project (set the evidence "
             + "convention); orange never deploys a head nobody verified";
-    /** Run ends that say nothing about the head: the run only stopped, and is queued again. */
-    static final Set<String> STOPPED = Set.of("coordinator_restart", "lease_expired", "lease_lost");
+    /**
+     * Run ends that say nothing about the head: the run only stopped, or what it needs (the repo's mirror, the
+     * project's image, Docker) was not there for a while. The verify is queued again, up to {@link #MAX_VERIFIES}.
+     */
+    static final Set<String> STOPPED = Set.of("coordinator_restart", "lease_expired", "lease_lost", "repo_unavailable",
+            "image_unavailable", "container_unavailable", "evidence_docker_unavailable");
+    /**
+     * The most verify runs one deploy gets. A deploy in {@code verifying} is in flight and holds every later one, so a
+     * verify that keeps stopping (the suite runs out of memory, a heartbeat wedges) ends the deploy with its item.
+     */
+    static final int MAX_VERIFIES = 3;
 
     private final DeployRepository deploys;
     private final DeployProperties props;
@@ -89,14 +101,16 @@ public class DeployEvidence implements DeployStep {
     private final RunWorkspaces workspaces;
     private final HarnessProperties harness;
     private final AttentionService attention;
+    private final AttentionRepository attentionItems;
     private final ObjectProvider<DeployService> service;
     private final TransactionTemplate tx;
 
     public DeployEvidence(DeployRepository deploys, DeployProperties props, ProjectService projectService,
                           ProjectRepository projects, RepoRepository repos, Mirrors mirrors, WorkConventions work,
                           EvidenceRepository evidence, RunRepository runs, RunWorkspaces workspaces,
-                          HarnessProperties harness, AttentionService attention, ObjectProvider<DeployService> service,
-                          PlatformTransactionManager txManager) {
+                          HarnessProperties harness, AttentionService attention, AttentionRepository attentionItems,
+                          ObjectProvider<DeployService> service, PlatformTransactionManager txManager) {
+        this.attentionItems = attentionItems;
         this.deploys = deploys;
         this.props = props;
         this.projectService = projectService;
@@ -152,18 +166,37 @@ public class DeployEvidence implements DeployStep {
         return runs.queueDetached(RunKind.VERIFY, ROLE, PRIORITY, JSONB.valueOf(input.toString()));
     }
 
-    /** Records why the deploy does not go on and files its item; the status the deploy enters. */
+    /**
+     * Records why the deploy cannot be verified at all (the project's setup, not the head) and files the project's
+     * item: one open {@code deploy_failed} item per project for it, not one per head. Its key carries the first deploy
+     * it was filed for, since a key is unique forever: once the user resolves it, the next such deploy files anew.
+     *
+     * @return the status the deploy enters
+     */
     private String failNow(Deploy d, String why) {
         deploys.note(d.id(), oneLine(why));
-        fileItem(d, why, null, null, null);
+        String prefix = noEvidenceKey(d.projectId());
+        boolean open = attentionItems.findUnresolved(List.of(AttentionItem.DEPLOY_FAILED)).stream()
+                .anyMatch(i -> i.dedupeKey() != null && i.dedupeKey().startsWith(prefix));
+        if (!open) fileItem(d, prefix + d.id(), why, null, null, null);
         log.info("deploy {}: {}", d.id(), why);
         return Deploy.EVIDENCE_FAILED;
     }
 
+    /** The start of the key of a project's item for deploys that cannot be verified at all. */
+    static String noEvidenceKey(UUID projectId) {
+        return AttentionItem.DEPLOY_FAILED + ":no_evidence:" + projectId + ":";
+    }
+
+    /** The deploy's own item: its head's evidence failed, or its verify could not run. */
     private void fileItem(Deploy d, String why, String command, Integer exitCode, String output) {
+        fileItem(d, AttentionItem.DEPLOY_FAILED + ":" + d.id(), why, command, exitCode, output);
+    }
+
+    private void fileItem(Deploy d, String key, String why, String command, Integer exitCode, String output) {
         String name = projects.findById(d.projectId()).map(Project::name).orElse("orange");
-        attention.raise(AttentionItem.DEPLOY_FAILED, AttentionItem.DEPLOY_FAILED + ":" + d.id(), AttentionItem.NORMAL,
-                d.projectId(), null, DeployText.evidenceFailedTitle(name, d.headSha()),
+        attention.raise(AttentionItem.DEPLOY_FAILED, key, AttentionItem.NORMAL, d.projectId(), null,
+                DeployText.evidenceFailedTitle(name, d.headSha()),
                 DeployText.evidenceFailedBody(name, d.headSha(), why, command, exitCode, output));
     }
 
@@ -294,10 +327,18 @@ public class DeployEvidence implements DeployStep {
             }
             String reason = result.reason() == null ? "no_result" : result.reason();
             if (STOPPED.contains(reason)) {
-                Run again = queue(d, repoOf(run));
-                deploys.note(d.id(), "its verify stopped (" + reason + "); verifying again in run " + again.id());
-                log.info("deploy {}: verify run {} stopped ({}); queued {}", d.id(), run.id(), reason, again.id());
-                return false;
+                int tries = runs.findDetached(RunKind.VERIFY, INPUT_KEY, d.id()).size();
+                if (tries < MAX_VERIFIES) {
+                    Run again = queue(d, repoOf(run));
+                    deploys.note(d.id(), "its verify stopped (" + reason + "); verifying again in run " + again.id());
+                    log.info("deploy {}: verify run {} stopped ({}); queued {}", d.id(), run.id(), reason, again.id());
+                    return false;
+                }
+                String why = "its verify stopped " + tries + " times, the last time with " + reason;
+                deploys.move(d.id(), Deploy.VERIFYING, Deploy.EVIDENCE_FAILED, oneLine(why));
+                fileItem(d, why, null, null, null);
+                log.info("deploy {}: {}", d.id(), why);
+                return true;
             }
             String why = "its verify could not run (" + reason + ")";
             deploys.move(d.id(), Deploy.VERIFYING, Deploy.EVIDENCE_FAILED, oneLine(why));
