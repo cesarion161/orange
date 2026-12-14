@@ -39,6 +39,12 @@ public class RunGate {
         return "orange is deploying itself (deploy " + short8(h.deployId().toString()) + ")";
     }
 
+    /** What a resume that lifted a failed deploy's hold says. */
+    public static String liftedWords(java.util.UUID deployId) {
+        return "lifted the hold of deploy " + short8(deployId.toString())
+                + ", whose rollback failed: new work starts again; check that orange runs the version you expect";
+    }
+
     /** The last 8 characters of an id, as orange shows ids. */
     public static String short8(String id) {
         return id.length() <= 8 ? id : id.substring(id.length() - 8);

@@ -22,6 +22,15 @@ public interface DeployStep {
      */
     Optional<String> start(Deploy deploy);
 
+    /**
+     * Whether {@link DeployService#advance} takes the status this step returns on in the same transaction. A step
+     * whose effect must be committed before the next step looks (the drain's hold, which the scheduler must see
+     * before the drain counts running runs) answers false; the next step then runs at a later advance.
+     */
+    default boolean chains() {
+        return true;
+    }
+
     /** The status a deploy enters when {@link #start} throws; null leaves it where it was, with a note. */
     default String failedStatus() {
         return null;

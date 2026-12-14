@@ -1,5 +1,6 @@
 package com.ai.orange.api;
 
+import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
 import static com.ai.orange.db.jooq.Tables.TASKS;
 import static com.ai.orange.db.jooq.Tables.TASK_EDGES;
@@ -7,6 +8,7 @@ import static com.ai.orange.db.jooq.Tables.TASK_EVENTS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ai.orange.TestcontainersConfiguration;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunEventRepository;
 import com.ai.orange.run.RunKind;
@@ -50,7 +52,7 @@ class StatusControllerIT {
     @Autowired RunEventRepository runEvents;
     @Autowired RunsProperties props;
     @Autowired SchedulerPause pause;
-    @Autowired com.ai.orange.run.DeployHold hold;
+    @Autowired DeployHold hold;
 
     final RestTemplate http = new RestTemplate();
     final ParameterizedTypeReference<List<Map<String, Object>>> LIST_OF_MAPS = new ParameterizedTypeReference<>() {};
@@ -139,11 +141,11 @@ class StatusControllerIT {
     @Test
     @SuppressWarnings("unchecked")
     void theDeployHoldShowsApartFromThePause() {
-        UUID deployId = dsl.insertInto(com.ai.orange.db.jooq.Tables.DEPLOYS)
-                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.HEAD_SHA, "b".repeat(40))
-                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.STATUS, "draining")
-                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.REASON, "auto")
-                .returning(com.ai.orange.db.jooq.Tables.DEPLOYS.ID).fetchOne(com.ai.orange.db.jooq.Tables.DEPLOYS.ID);
+        UUID deployId = dsl.insertInto(DEPLOYS)
+                .set(DEPLOYS.HEAD_SHA, "b".repeat(40))
+                .set(DEPLOYS.STATUS, "draining")
+                .set(DEPLOYS.REASON, "auto")
+                .returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
         hold.set(deployId);
         try {
             Map<String, Object> body = http.getForObject(url("/scheduler"), Map.class);
@@ -154,10 +156,38 @@ class StatusControllerIT {
             assertThat((Map<String, Object>) health.get("deploy_hold")).containsEntry("deploy_id", deployId.toString());
         } finally {
             hold.clear(deployId);
-            dsl.deleteFrom(com.ai.orange.db.jooq.Tables.DEPLOYS)
-                    .where(com.ai.orange.db.jooq.Tables.DEPLOYS.ID.eq(deployId)).execute();
+            dsl.deleteFrom(DEPLOYS)
+                    .where(DEPLOYS.ID.eq(deployId)).execute();
         }
         assertThat(http.getForObject(url("/scheduler"), Map.class).get("deploy_hold")).isNull();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void resumeLiftsOnlyAFailedRollbacksHold() {
+        UUID draining = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, "d".repeat(40)).set(DEPLOYS.STATUS, "draining")
+                .set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+        UUID failed = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, "e".repeat(40))
+                .set(DEPLOYS.STATUS, "rollback_failed").set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID)
+                .fetchOne(DEPLOYS.ID);
+        try {
+            hold.set(draining);
+            Map<String, Object> body = http.postForObject(url("/scheduler/resume"), null, Map.class);
+            assertThat(body).doesNotContainKey("deploy_hold_lifted");
+            assertThat((Map<String, Object>) body.get("deploy_hold")).containsEntry("deploy_id", draining.toString());
+            hold.clear(draining);
+
+            hold.set(failed);
+            body = http.postForObject(url("/scheduler/resume"), null, Map.class);
+            assertThat(String.valueOf(body.get("deploy_hold_lifted"))).contains(failed.toString().substring(28))
+                    .contains("rollback failed");
+            assertThat(body.get("deploy_hold")).isNull();
+            assertThat(hold.stored()).isEmpty();
+        } finally {
+            hold.clear(draining);
+            hold.clear(failed);
+            dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.in(draining, failed)).execute();
+        }
     }
 
     @Test

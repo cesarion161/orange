@@ -10,8 +10,8 @@ import com.ai.orange.brief.BriefText;
 import com.ai.orange.brief.MilestoneTracks;
 import com.ai.orange.chat.ChatAction;
 import com.ai.orange.chat.ChatActions;
-import com.ai.orange.chat.ChatRepository;
 import com.ai.orange.chat.ChatMessage;
+import com.ai.orange.chat.ChatRepository;
 import com.ai.orange.chat.CriticalActions;
 import com.ai.orange.chat.SteeringAudit;
 import com.ai.orange.chat.TypedCommands;
@@ -21,20 +21,22 @@ import com.ai.orange.json.Json;
 import com.ai.orange.planner.Plan;
 import com.ai.orange.planner.PlanRepository;
 import com.ai.orange.planner.PlanService;
-import com.ai.orange.project.WorkConventions;
 import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectCreation;
 import com.ai.orange.project.ProjectRepository;
-import com.ai.orange.repo.Repo;
-import com.ai.orange.repo.RepoKey;
 import com.ai.orange.project.ProjectService;
 import com.ai.orange.project.SpaceItem;
 import com.ai.orange.project.SpaceRepository;
 import com.ai.orange.project.SpaceService;
+import com.ai.orange.project.WorkConventions;
+import com.ai.orange.repo.Repo;
+import com.ai.orange.repo.RepoKey;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunEventRepository;
 import com.ai.orange.run.RunEventRow;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunStatus;
 import com.ai.orange.run.SchedulerPause;
@@ -66,9 +68,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
-import java.util.Optional;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import org.slf4j.Logger;
@@ -136,7 +138,7 @@ public class SteeringTools {
     public record Tasks(PlanService planService, PlanRepository plans, StatusService status, TaskRepository tasks,
                         TaskEventRepository taskEvents, RunRepository runs, RunEventRepository runEvents,
                         EvidenceRepository evidence, AttentionRepository attentionItems, TaskCancellation cancellation,
-                        SchedulerPause pause, ProjectCreation creation, MilestoneTracks milestones,
+                        SchedulerPause pause, DeployHold hold, ProjectCreation creation, MilestoneTracks milestones,
                         SpaceRepository spaceItems) {}
 
     public SteeringTools(ProjectService projectService, ProjectRepository projects, SpaceService space,
@@ -572,7 +574,10 @@ public class SteeringTools {
 
     private CallToolResult resume(CallToolRequest req) {
         tasks.pause().resume();
-        return ok(schedulerView());
+        Optional<UUID> lifted = tasks.hold().liftFailed();
+        Map<String, Object> out = schedulerView();
+        lifted.ifPresent(id -> out.put("deploy_hold_lifted", RunGate.liftedWords(id)));
+        return ok(out);
     }
 
     private CallToolResult projectCreate(SteeringCaller caller, CallToolRequest req) {

@@ -1,5 +1,6 @@
 package com.ai.orange.planner;
 
+import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.TASKS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -18,6 +19,7 @@ import com.ai.orange.project.SpaceRepository;
 import com.ai.orange.project.SpaceService;
 import com.ai.orange.repo.FakeGithub;
 import com.ai.orange.repo.RepoKey;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.RunTestSupport;
 import com.ai.orange.run.SchedulerPause;
 import com.ai.orange.worktree.Git;
@@ -67,6 +69,7 @@ class PlanFlowIT {
     @Autowired AttentionService attention;
     @Autowired AttentionRepository attentionItems;
     @Autowired SchedulerPause pause;
+    @Autowired DeployHold hold;
     @Autowired DSLContext dsl;
     @Autowired TransactionTemplate tx;
     @Autowired InboxDecisions decisions;
@@ -354,6 +357,24 @@ class PlanFlowIT {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("paused");
         assertThat(plans.findRecent(p.id(), 10)).isEmpty();
+    }
+
+    @Test
+    void aDeployHoldRefusesToPlanInItsOwnWords() throws Exception {
+        Project p = project(true);
+        UUID deployId = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, "8".repeat(40)).set(DEPLOYS.STATUS, "draining")
+                .set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+        hold.set(deployId);
+        try {
+            assertThatThrownBy(() -> service.start(p.name(), "Build it. [[fake:plan]]", null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("orange is deploying itself (deploy " + deployId.toString().substring(28)
+                            + "): orange plans nothing until the new version is up; ask again in a few minutes");
+            assertThat(plans.findRecent(p.id(), 10)).isEmpty();
+        } finally {
+            hold.clear(deployId);
+            dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(deployId)).execute();
+        }
     }
 
     @Test

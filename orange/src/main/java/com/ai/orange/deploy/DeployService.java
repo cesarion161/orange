@@ -276,6 +276,7 @@ public class DeployService implements AttentionResolver {
                 if (next.isEmpty() || next.get().equals(at.status())) break;
                 deploys.move(at.id(), at.status(), next.get());
                 log.info("deploy {}: {} → {}", at.id(), at.status(), next.get());
+                if (!step.chains()) break;
                 d = deploys.findById(at.id()).orElseThrow();
             }
             return deploys.findById(first.id());

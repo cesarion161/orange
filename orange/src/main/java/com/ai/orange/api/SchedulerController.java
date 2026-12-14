@@ -1,9 +1,13 @@
 package com.ai.orange.api;
 
+import com.ai.orange.run.DeployHold;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.run.SchedulerPause;
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -16,10 +20,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class SchedulerController {
 
     private final SchedulerPause pause;
+    private final DeployHold hold;
     private final SchedulerView view;
 
-    public SchedulerController(SchedulerPause pause, SchedulerView view) {
+    public SchedulerController(SchedulerPause pause, DeployHold hold, SchedulerView view) {
         this.pause = pause;
+        this.hold = hold;
         this.view = view;
     }
 
@@ -45,10 +51,17 @@ public class SchedulerController {
         return status();
     }
 
+    /**
+     * Resumes the scheduler, and lifts a deploy hold whose rollback failed (only such a hold: a deploy that drains
+     * or deploys keeps its own); the answer then says so ({@code deploy_hold_lifted}).
+     */
     @PostMapping("/resume")
     public Map<String, Object> resume() {
         pause.resume();
-        return status();
+        Optional<UUID> lifted = hold.liftFailed();
+        Map<String, Object> body = status();
+        lifted.ifPresent(id -> body.put("deploy_hold_lifted", RunGate.liftedWords(id)));
+        return body;
     }
 
     public record PauseRequest(String reason, Integer minutes) {}

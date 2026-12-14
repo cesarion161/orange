@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -98,6 +99,8 @@ public class PlanService implements AttentionResolver {
 
     /** Plans this instance is planning right now: never failed as leftovers of a restart. */
     private final Set<UUID> inFlight = ConcurrentHashMap.newKeySet();
+    /** How often a plan that waits for a deploy hold looks again. */
+    static final Duration HOLD_POLL = Duration.ofSeconds(5);
 
     public PlanService(PlanRepository plans, PlannerService planner, PlannerProperties props, PlanGraphService graph,
                        ProjectService projects, SpaceService space, Conventions conventions, WorkConventions work,
@@ -172,6 +175,8 @@ public class PlanService implements AttentionResolver {
             PlannerService.PlanResult result;
             Path dir = Path.of(props.outputRoot()).toAbsolutePath().normalize().resolve(planId.toString());
             try {
+                // A retry orange queued while a deploy holds new work waits for the new version (R7 spec §5.5).
+                while (gate.hold().isPresent()) Thread.sleep(HOLD_POLL.toMillis());
                 Files.createDirectories(dir);
                 List<Repo> repos = projects.githubRepos(plan.projectId());
                 String base = repos.isEmpty() ? null : baseBranch(plan.projectId(), repos.getFirst());
@@ -245,13 +250,14 @@ public class PlanService implements AttentionResolver {
 
     /**
      * Does what {@code decision} says with {@code plan} (planning, or deciding while it waited for a trial):
-     * dispatches it, asks the user, queues orange's decide run, or waits for the trial. A paused (or deploy-held) scheduler,
+     * dispatches it, asks the user, queues orange's decide run, or waits for the trial. A paused scheduler (not a deploy hold: the decide
+     * run waits in the queue),
      * and a plan orange revised itself already, ask instead of deciding again.
      */
     private void route(Plan plan, PlanJson pj, PlanApproval.Decision decision, boolean inForce, String refused) {
         String name = projects.find(plan.projectId().toString()).map(Project::name).orElse("a project");
         PlanApproval.Outcome outcome = decision.outcome();
-        if (outcome == PlanApproval.Outcome.DECIDE && (gate.blocked() || revisedByOrange(plan))) {
+        if (outcome == PlanApproval.Outcome.DECIDE && (gate.pause().isPresent() || revisedByOrange(plan))) {
             outcome = PlanApproval.Outcome.ASK;
         }
         switch (outcome) {
@@ -573,7 +579,7 @@ public class PlanService implements AttentionResolver {
     /**
      * At start: a plan left {@code planning} by a previous instance will never finish; it fails and says
      * so. One left {@code deciding} asks the user instead (inbox spec §12.1), unless it waited for a trial
-     * that is still pending; it then decides again when that trial ends.
+     * that is still pending (it then decides again when that trial ends) or its decide run is still queued.
      */
     @EventListener(ApplicationReadyEvent.class)
     public void failLeftovers() {
@@ -584,7 +590,8 @@ public class PlanService implements AttentionResolver {
         for (Plan p : plans.findByStatus(List.of(Plan.DECIDING))) {
             try {
                 if (InboxDecisions.WAITING_FOR_TRIAL.equals(p.reason())) redecide(p.id());
-                else decisions.getObject().fileDecidingPlan(p.id(), null);
+                // A decide run still queued (one a deploy hold kept waiting) is claimed now: no item.
+                else if (!decisions.getObject().decideQueued(p.id())) decisions.getObject().fileDecidingPlan(p.id(), null);
             } catch (RuntimeException e) {
                 log.warn("plan {}: could not ask after the restart: {}", p.id(), e.toString());
             }
@@ -594,7 +601,7 @@ public class PlanService implements AttentionResolver {
     /**
      * The plan fails with {@code failure} (when it is still planning). The first failure of a request is
      * planned once more by orange, with the failure as the revision's note (inbox spec §5.6); a second one,
-     * a restart, a shutdown, a paused scheduler or a deploy hold files a normal {@code plan_failed} item.
+     * a restart, a shutdown or a paused scheduler files a normal {@code plan_failed} item.
      */
     private void fail(UUID planId, String failure, UUID runId) {
         try {
@@ -603,7 +610,7 @@ public class PlanService implements AttentionResolver {
                 if (plan == null || !Plan.PLANNING.equals(plan.status())) return;
                 plans.finishPlanning(planId, Plan.FAILED, null, null, null, null, failure, runId, plan.milestoneId());
                 boolean retry = !RESTARTED.equals(failure) && !"interrupted".equals(failure)
-                        && !gate.blocked() && !retriedByOrange(plan);
+                        && gate.pause().isEmpty() && !retriedByOrange(plan);
                 if (retry) {
                     Plan next = plans.insert(plan.projectId(), plan.request(), RETRIED + failure, planId,
                             plan.milestoneId());

@@ -12,10 +12,10 @@ import com.ai.orange.planner.PlanRepository;
 import com.ai.orange.planner.PlanService;
 import com.ai.orange.project.Conventions;
 import com.ai.orange.run.Run;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunOutcome;
 import com.ai.orange.run.RunRepository;
-import com.ai.orange.run.RunGate;
 import com.ai.orange.run.RunResult;
 import com.ai.orange.run.RunsProperties;
 import com.ai.orange.run.SchedulerPause;
@@ -188,12 +188,13 @@ public class InboxDecisions {
     /**
      * Takes a task that has just gone {@code needs_human} to a decide run, when orange may: the episode's
      * event was recorded, the reason is one orange can fix ({@link #fixable}), the task is under its cap
-     * ({@code orange.inbox.unstick-max}, counted over its life) and the scheduler is neither paused nor held by a deploy.
+     * ({@code orange.inbox.unstick-max}, counted over its life) and the scheduler is not paused. A deploy hold does not stop it: the decide run
+     * waits in the queue, and the hold is over within the drain and a restart.
      *
      * @return true when a decide run was queued; false means the caller files the item now
      */
     public boolean decideTask(Task task, String why, long eventId) {
-        if (eventId < 0 || props.unstickMax() <= 0 || gate.blocked()) return false;
+        if (eventId < 0 || props.unstickMax() <= 0 || pause.current().isPresent()) return false;
         TaskEvent event = events.findLatestOfType(task.id(), "needs_human").filter(e -> e.id() == eventId)
                 .orElse(null);
         if (event == null) return false;
@@ -323,6 +324,12 @@ public class InboxDecisions {
      *
      * @param orangesView why orange did not decide it, for the body; may be null
      */
+    /** Whether the plan's latest decide run is still queued: it has not started, so a restart lost nothing. */
+    public boolean decideQueued(UUID planId) {
+        return runs.findDetached(RunKind.DECIDE, "plan_id", planId).stream().findFirst()
+                .map(r -> r.status() == com.ai.orange.run.RunStatus.QUEUED).orElse(false);
+    }
+
     public boolean fileDecidingPlan(UUID planId, String orangesView) {
         boolean filed = planService.askDeciding(planId, null, orangesView).isPresent();
         runs.cancelQueuedDetached(RunKind.DECIDE, "plan_id", planId);
@@ -362,6 +369,8 @@ public class InboxDecisions {
      */
     public int sweep() {
         boolean paused = pause.current().isPresent();
+        // A deploy hold is not a pause: a decide run queued meanwhile waits for the new version, not for the user.
+        boolean held = !paused && gate.hold().isPresent();
         OffsetDateTime cutoff = OffsetDateTime.now().minus(props.decideGrace());
         int n = 0;
         for (Plan plan : plans.findByStatus(List.of(Plan.DECIDING))) {
@@ -376,7 +385,7 @@ public class InboxDecisions {
                     continue;
                 }
                 Run latest = runs.findDetached(RunKind.DECIDE, "plan_id", plan.id()).stream().findFirst().orElse(null);
-                String why = giveUp(latest, paused, cutoff);
+                String why = giveUp(latest, paused, held, cutoff);
                 if (why != null && fileDecidingPlan(plan.id(), "orange could not decide this itself: " + why + ".")) n++;
             } catch (RuntimeException e) {
                 log.warn("plan {}: could not file it: {}", plan.id(), e.toString());
@@ -386,7 +395,7 @@ public class InboxDecisions {
             try {
                 Run latest = runs.findDetached(RunKind.DECIDE, "task_id", task.id()).stream().findFirst().orElse(null);
                 if (latest == null) continue;
-                String why = giveUp(latest, paused, cutoff);
+                String why = giveUp(latest, paused, held, cutoff);
                 if (why == null) continue;
                 long eventId = Optional.ofNullable(DecideInput.input(latest, "event_id")).map(JsonNode::asLong)
                         .orElse(-1L);
@@ -424,13 +433,19 @@ public class InboxDecisions {
                 && startedAt.plus(limit).isBefore(now);
     }
 
-    /** Why orange gives up deciding with {@code run}, or null while it may still answer. */
-    private static String giveUp(Run run, boolean paused, OffsetDateTime cutoff) {
+    /**
+     * Why orange gives up deciding with {@code run}, or null while it may still answer. The grace counts from the
+     * run's start once it started, else from its queueing; a run queued while a deploy holds new work ({@code held})
+     * waits it out, so the time a deploy takes is never the user's item.
+     */
+    static String giveUp(Run run, boolean paused, boolean held, OffsetDateTime cutoff) {
         if (paused) return "the scheduler is paused";
         if (run == null) return "its decision run is gone";
         if (!run.status().isActive()) return "its decision run ended without an answer ("
                 + (run.error() == null ? run.status().dbValue() : run.error()) + ")";
-        if (run.queuedAt() != null && run.queuedAt().isBefore(cutoff)) return "it took too long";
+        if (held && run.status() == com.ai.orange.run.RunStatus.QUEUED) return null;
+        OffsetDateTime from = run.startedAt() != null ? run.startedAt() : run.queuedAt();
+        if (from != null && from.isBefore(cutoff)) return "it took too long";
         return null;
     }
 

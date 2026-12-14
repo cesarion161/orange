@@ -118,6 +118,59 @@ class DeployHoldIT {
     }
 
     @Test
+    void theHoldIsCommittedBeforeTheDrainCounts() {
+        Run queued = runs.queue(task().id(), RunKind.INTEGRATE, "integrator", 100, JSONB.valueOf("{}")).orElseThrow();
+        Deploy d = deploy(Deploy.BUILT);
+
+        service.advance(d.id());
+        assertThat(status(d)).as("the hold is set in one call; whether it drained is a later call's")
+                .isEqualTo(Deploy.DRAINING);
+
+        // A scheduler pass that read no hold before it was committed: its claim looks again, under the gate's lock.
+        assertThat(scheduler.claim(queued.id())).isEmpty();
+        assertThat(runs.findById(queued.id()).orElseThrow().status()).isEqualTo(RunStatus.QUEUED);
+
+        drain.sweep();
+        assertThat(status(d)).isEqualTo(Deploy.READY);
+    }
+
+    @Test
+    void aClaimBeforeTheHoldIsCounted() {
+        Run queued = runs.queue(task().id(), RunKind.INTEGRATE, "integrator", 100, JSONB.valueOf("{}")).orElseThrow();
+        assertThat(scheduler.claim(queued.id())).as("no hold yet").isPresent();
+        Deploy d = deploy(Deploy.BUILT);
+
+        service.advance(d.id());
+        drain.sweep();
+        assertThat(status(d)).as("the integrate it claimed finishes first").isEqualTo(Deploy.DRAINING);
+
+        runs.finish(queued.id(), RunStatus.SUCCEEDED, null, null, 0, 0, 0, null);
+        drain.sweep();
+        assertThat(status(d)).isEqualTo(Deploy.READY);
+    }
+
+    @Test
+    void aFailedRollbackKeepsItsHoldUntilTheUserResumes() {
+        Deploy draining = deploy(Deploy.DRAINING);
+        hold.set(draining.id());
+        assertThat(hold.liftFailed()).as("a resume never lifts a live deploy's hold").isEmpty();
+        assertThat(hold.current()).isPresent();
+        dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
+        dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(draining.id())).execute();
+
+        Deploy failed = deploy(Deploy.ROLLBACK_FAILED);
+        hold.set(failed.id());
+        drain.onStart();
+        drain.sweep();
+        assertThat(hold.current()).as("kept across a start and a sweep").isPresent();
+        assertThat(gate.blocked()).isTrue();
+
+        assertThat(hold.liftFailed()).contains(failed.id());
+        assertThat(hold.stored()).isEmpty();
+        assertThat(gate.blocked()).isFalse();
+    }
+
+    @Test
     void holdKeepsOtherPause() {
         OffsetDateTime until = OffsetDateTime.now().plusHours(3).truncatedTo(ChronoUnit.SECONDS);
         pause.pause("plan_limit", until);
@@ -165,7 +218,10 @@ class DeployHoldIT {
         dsl.update(DEPLOYS).set(DEPLOYS.RUN_ID, build.id()).where(DEPLOYS.ID.eq(d.id())).execute();
 
         service.advance(d.id());
-        assertThat(status(d)).as("its build ends with its post-run step, which advanced it").isEqualTo(Deploy.READY);
+        assertThat(status(d)).isEqualTo(Deploy.DRAINING);
+        drain.sweep();
+        assertThat(status(d)).as("its build is still in its post-run step; it does not hold the drain")
+                .isEqualTo(Deploy.READY);
     }
 
     @Test
@@ -256,6 +312,7 @@ class DeployHoldIT {
 
         Deploy d = deploy(Deploy.BUILT);
         service.advance(d.id());
+        drain.sweep();
         assertThat(status(d)).as("but not a deploy already built").isEqualTo(Deploy.READY);
         assertThat(pause.current()).hasValueSatisfying(p -> assertThat(p.reason()).isEqualTo("user: lunch"));
     }

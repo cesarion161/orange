@@ -19,6 +19,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Starts queued runs (R5 spec, admission): in queue order (priority, then age), per kind up to its slots, in all
@@ -41,6 +43,8 @@ public class RunScheduler {
     private final RunsProperties props;
     private final SchedulerPause pause;
     private final RunGate gate;
+    private final DeployHold hold;
+    private final TransactionTemplate claimTx;
     private final RunFootprints footprints;
     private final RunHolds holds;
     private final WorkConventions work;
@@ -51,13 +55,16 @@ public class RunScheduler {
     /** Why each held queued run waits, as last logged. */
     private final Map<UUID, String> holdReasons = new ConcurrentHashMap<>();
 
-    public RunScheduler(RunRepository runs, RunExecutors executors, RunsProperties props, SchedulerPause pause, RunGate gate,
-                        RunFootprints footprints, RunHolds holds, WorkConventions work) {
+    public RunScheduler(RunRepository runs, RunExecutors executors, RunsProperties props, SchedulerPause pause,
+                        RunGate gate, DeployHold hold, RunFootprints footprints, RunHolds holds, WorkConventions work,
+                        PlatformTransactionManager txManager) {
         this.runs = runs;
         this.executors = executors;
         this.props = props;
         this.pause = pause;
         this.gate = gate;
+        this.hold = hold;
+        this.claimTx = new TransactionTemplate(txManager);
         this.footprints = footprints;
         this.holds = holds;
         this.work = work;
@@ -101,13 +108,25 @@ public class RunScheduler {
         }
         boolean sysboxStarted = false;
         for (UUID id : Admission.pick(candidates, state())) {
-            Optional<Run> run = runs.claim(id, props.workerId(), props.leaseTtl());
+            Optional<Run> run = claim(id);
             if (run.isEmpty()) continue; // a cancel or another claim came first
             Footprint f = byId.get(id);
             start(executors.forKind(run.get().kind()).orElseThrow(), run.get(), f);
             sysboxStarted |= f.sysbox();
         }
         return sysboxStarted;
+    }
+
+    /**
+     * Claims run {@code id} unless a deploy holds new work: under the gate's shared lock, so a hold set meanwhile
+     * is seen here or waits for this claim to commit, and the drain then counts the run (R7 spec §5.5).
+     */
+    Optional<Run> claim(UUID id) {
+        return claimTx.execute(s -> {
+            hold.lockShared();
+            if (hold.current().isPresent()) return Optional.<Run>empty();
+            return runs.claim(id, props.workerId(), props.leaseTtl());
+        });
     }
 
     /** Logs a run's hold when its reason changes, not at every fill. */

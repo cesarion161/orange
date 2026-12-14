@@ -24,6 +24,10 @@ import org.springframework.stereotype.Component;
  * an integrate in flight finishes first. After the cap the runs still running are left to the restart, which reaps
  * them as {@code coordinator_restart}. The user's pause does not stop the drain.
  *
+ * <p>Setting the hold and counting the running runs are two transactions: the count only runs once the hold is
+ * committed, under the gate's lock ({@link DeployHold#lockExclusive}), so a scheduler pass that read no hold
+ * either claimed before (and its run is counted) or sees the hold and claims nothing.
+ *
  * <p>The drain is checked by a sweep every {@value #SWEEP_MS} ms, and at once when a run's status changes while a
  * deploy drains. The hold outlives a restart (it is a row): at start a draining deploy goes on waiting, and a hold
  * whose deploy is over is deleted.
@@ -64,13 +68,21 @@ public class DeployDrain implements DeployStep {
         return Deploy.BUILT;
     }
 
-    /** Sets the hold (in the caller's transaction, with the move) and drains. */
+    /**
+     * Sets the hold (in the caller's transaction, with the move) and drains. Whether it is drained is looked at only
+     * by a later advance ({@link #chains}), once the hold is committed and every claim sees it.
+     */
     @Override
     public Optional<String> start(Deploy d) {
         hold.set(d.id());
         draining = true;
         log.info("deploy {}: built; nothing new starts while it drains", d.id());
         return Optional.of(Deploy.DRAINING);
+    }
+
+    @Override
+    public boolean chains() {
+        return false;
     }
 
     /** draining → ready, once drained. */
@@ -105,6 +117,8 @@ public class DeployDrain implements DeployStep {
             h = hold.stored().orElseThrow();
         }
         draining = true;
+        // No claim is half-way while the runs are counted: one that began before the hold was committed is counted.
+        hold.lockExclusive();
         List<Run> running = runs.findRunning().stream().filter(r -> !r.id().equals(d.runId())).toList();
         if (running.isEmpty()) {
             log.info("deploy {}: drained; ready for the supervisor", d.id());

@@ -1,5 +1,6 @@
 package com.ai.orange.session;
 
+import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.SESSIONS;
 import static com.ai.orange.db.jooq.Tables.VERDICTS;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -14,6 +15,7 @@ import com.ai.orange.json.Json;
 import com.ai.orange.project.ProjectService;
 import com.ai.orange.project.SpaceItem;
 import com.ai.orange.project.SpaceService;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
@@ -77,7 +79,7 @@ class JudgeIT {
     @Autowired WorkerRunner runner;
     @Autowired com.ai.orange.run.RunExecutors executors;
     @Autowired SchedulerPause pause;
-    @Autowired com.ai.orange.run.DeployHold hold;
+    @Autowired DeployHold hold;
     @Autowired JudgeProperties judgeProps;
     @Autowired DSLContext dsl;
     final HttpClient http = HttpClient.newHttpClient();
@@ -477,11 +479,11 @@ class JudgeIT {
 
     @Test
     void aDeployHoldMeansRulesToo() throws Exception {
-        UUID deployId = dsl.insertInto(com.ai.orange.db.jooq.Tables.DEPLOYS)
-                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.HEAD_SHA, "c".repeat(40))
-                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.STATUS, "draining")
-                .set(com.ai.orange.db.jooq.Tables.DEPLOYS.REASON, "auto")
-                .returning(com.ai.orange.db.jooq.Tables.DEPLOYS.ID).fetchOne(com.ai.orange.db.jooq.Tables.DEPLOYS.ID);
+        UUID deployId = dsl.insertInto(DEPLOYS)
+                .set(DEPLOYS.HEAD_SHA, "c".repeat(40))
+                .set(DEPLOYS.STATUS, "draining")
+                .set(DEPLOYS.REASON, "auto")
+                .returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
         hold.set(deployId);
         try {
             String stop = stop("Should I proceed?");
@@ -502,8 +504,8 @@ class JudgeIT {
             assertThat(runJudges()).isZero();
         } finally {
             hold.clear(deployId);
-            dsl.deleteFrom(com.ai.orange.db.jooq.Tables.DEPLOYS)
-                    .where(com.ai.orange.db.jooq.Tables.DEPLOYS.ID.eq(deployId)).execute();
+            dsl.deleteFrom(DEPLOYS)
+                    .where(DEPLOYS.ID.eq(deployId)).execute();
         }
     }
 

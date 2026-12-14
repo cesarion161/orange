@@ -2,6 +2,7 @@ package com.ai.orange.brief;
 
 import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
 import static com.ai.orange.db.jooq.Tables.BRIEFS;
+import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.PROJECTS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
 import static com.ai.orange.db.jooq.Tables.SESSIONS;
@@ -23,6 +24,7 @@ import com.ai.orange.project.ProjectService;
 import com.ai.orange.project.SpaceItem;
 import com.ai.orange.project.SpaceService;
 import com.ai.orange.project.SpaceService.Author;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
@@ -134,6 +136,7 @@ class BriefIT {
     @Autowired RunRepository runs;
     @Autowired RunsProperties runProps;
     @Autowired SchedulerPause pause;
+    @Autowired DeployHold hold;
     @Autowired NotifyProperties notify;
     @Autowired BriefProperties briefProps;
     @Autowired WorkerRunner runner;
@@ -382,6 +385,26 @@ class BriefIT {
         assertThat(b.note()).startsWith("orange is paused (plan_limit until ").endsWith("): facts only");
         assertThat(b.pushable()).isTrue();
         assertThat(pause.current()).as("writing a brief does not resume anything").isPresent();
+    }
+
+    @Test
+    void aDeployHoldGetsTheFactsAndNoRun() {
+        working("alpha", null);
+        UUID deployId = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, "a".repeat(40)).set(DEPLOYS.STATUS, "draining")
+                .set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+        hold.set(deployId);
+        try {
+            scheduler.tick(now);
+
+            assertThat(briefRuns()).isEmpty();
+            Brief b = brief();
+            assertThat(b.content()).isNull();
+            assertThat(b.note()).isEqualTo("orange is deploying itself (deploy "
+                    + deployId.toString().substring(28) + "): facts only");
+        } finally {
+            hold.clear(deployId);
+            dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(deployId)).execute();
+        }
     }
 
     @Test
