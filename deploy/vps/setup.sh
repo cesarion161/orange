@@ -26,6 +26,8 @@ RUN_GATEWAY=10.213.0.1
 CLAUDE_CODE_VERSION=$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' "$OPT/worker/orange-layer.Dockerfile")
 # R5 (docs/superpowers/notes/2026-12-13-r5-spike.md has the pins and what the spike settled): sysbox runs the
 # containers that have a Docker daemon of their own (image builds, evidence-docker runs).
+# Claude Code's releases: <version>/manifest.json (each platform's sha256) and <version>/<platform>/claude.
+CLAUDE_RELEASES=https://downloads.claude.ai/claude-code-releases
 SYSBOX_VERSION=0.7.2
 SYSBOX_DEB=sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb
 SYSBOX_URL=https://github.com/nestybox/sysbox/releases/download/v$SYSBOX_VERSION/$SYSBOX_DEB
@@ -66,6 +68,7 @@ DROPIN=
 SYSCHK=
 CHECK_DIR=
 DEB_DIR=
+CLAUDE_DL=
 DEPLOYER_HELD=0
 DEPLOYER_WAS_ACTIVE=0
 DEPLOYER_WANTED=0
@@ -74,6 +77,7 @@ on_exit() {
   [ -z "$SYSCHK" ] || docker rm -f "$SYSCHK" >/dev/null 2>&1 || true
   [ -z "$CHECK_DIR" ] || rm -rf "$CHECK_DIR"
   [ -z "$DEB_DIR" ] || rm -rf "$DEB_DIR"
+  [ -z "$CLAUDE_DL" ] || rm -rf "$CLAUDE_DL"
   if [ "$ORANGE_STOPPED" = 1 ]; then
     echo "setup: starting orange again after a failed setup" >&2
     if [ -f "$ENV_FILE" ] && [ -f "$OPT/deploy/compose.yaml" ]; then
@@ -413,10 +417,28 @@ if [ -z "$NTFY_TOKEN_IN_FILE" ]; then
 fi
 
 say "Claude Code $CLAUDE_CODE_VERSION on the host (plan, brief and judge runs)"
-if ! /usr/local/bin/claude --version 2>/dev/null | grep -qF "$CLAUDE_CODE_VERSION"; then
-  sudo -u orange -H bash -c "curl -fsSL https://claude.ai/install.sh | bash -s -- '$CLAUDE_CODE_VERSION'" >/dev/null
-  install -m 0755 "$(readlink -f "$HOME_DIR/.local/bin/claude")" /usr/local/bin/claude
-  /usr/local/bin/claude --version | grep -qF "$CLAUDE_CODE_VERSION" || fail "claude is not at $CLAUDE_CODE_VERSION"
+# Installed by root itself, never from orange's home: the pinned version's binary straight from Claude Code's
+# releases, checked against the sha256 in that version's manifest, into a root-owned /usr/local/bin (on orange's
+# PATH). Root never runs it: the version is asked as orange.
+claude_at_pin() {
+  sudo -u orange -H sh -c 'cd / && exec /usr/local/bin/claude --version' 2>/dev/null | grep -F "$CLAUDE_CODE_VERSION" >/dev/null
+}
+if ! claude_at_pin; then
+  CLAUDE_DL=$(mktemp -d)
+  curl -fsSL -o "$CLAUDE_DL/manifest.json" "$CLAUDE_RELEASES/$CLAUDE_CODE_VERSION/manifest.json" \
+    || fail "could not fetch Claude Code $CLAUDE_CODE_VERSION's manifest"
+  claude_sum=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["platforms"]["linux-x64"]["checksum"])' \
+    "$CLAUDE_DL/manifest.json" 2>/dev/null || true)
+  [[ $claude_sum =~ ^[0-9a-f]{64}$ ]] || fail "Claude Code $CLAUDE_CODE_VERSION's manifest has no linux-x64 sha256"
+  curl -fsSL -o "$CLAUDE_DL/claude" "$CLAUDE_RELEASES/$CLAUDE_CODE_VERSION/linux-x64/claude" \
+    || fail "could not fetch Claude Code $CLAUDE_CODE_VERSION"
+  echo "$claude_sum  $CLAUDE_DL/claude" | sha256sum -c --quiet - \
+    || fail "Claude Code $CLAUDE_CODE_VERSION does not match its manifest's sha256"
+  install -o root -g root -m 0755 "$CLAUDE_DL/claude" /usr/local/bin/claude.new
+  mv -f /usr/local/bin/claude.new /usr/local/bin/claude
+  rm -rf "$CLAUDE_DL"
+  CLAUDE_DL=
+  claude_at_pin || fail "claude is not at $CLAUDE_CODE_VERSION"
 fi
 
 say "the worker image"
@@ -426,7 +448,8 @@ want=$(cat "$OPT/worker/orange-layer.Dockerfile" "$OPT/worker/entry" "$OPT/worke
 have=$(cat "$ETC/worker-inputs" 2>/dev/null || true)
 if [ "$want" != "$have" ] || ! docker image inspect orange-worker:local >/dev/null 2>&1; then
   # As orange: the image's agent user gets orange's uid.
-  sudo -u orange -H bash -c "cd '$OPT/worker' && ./build.sh > '$HOME_DIR/logs/worker-build.log' 2>&1" \
+  # The log may be root's from an earlier setup: orange removes it first (logs/ is orange's), then writes its own.
+  sudo -u orange -H bash -c "cd '$OPT/worker' && rm -f '$HOME_DIR/logs/worker-build.log' && ./build.sh > '$HOME_DIR/logs/worker-build.log' 2>&1" \
     || fail "the worker image did not build: $HOME_DIR/logs/worker-build.log"
   echo "$want" > "$ETC/worker-inputs"
 fi

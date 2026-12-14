@@ -8,9 +8,27 @@ every directory is opened with O_NOFOLLOW | O_DIRECTORY and changed through that
 but a directory is refused (exit 1, with a message), and nothing outside is ever changed. The parent of each
 directory must be one an untrusted user cannot swap: the home itself sits in root's /var/lib.
 """
+import errno
 import os
 import stat
 import sys
+
+
+def why(path, err):
+    """What stands where a directory should be, in words: a link, a file, nothing (it went), or no access."""
+    if err.errno in (errno.ENOENT,):
+        return "it went away while it was being made (rerun)"
+    if err.errno in (errno.EACCES, errno.EPERM):
+        return f"no access ({err.strerror})"
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return f"cannot look at it ({e.strerror})"
+    if stat.S_ISLNK(st.st_mode):
+        return "it is a link (remove it and rerun)"
+    if not stat.S_ISDIR(st.st_mode):
+        return "it is not a directory (remove it and rerun)"
+    return err.strerror
 
 
 def main(argv):
@@ -28,14 +46,15 @@ def main(argv):
             return 1
         try:
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        except OSError:
-            st = os.lstat(path)
-            what = "a link" if stat.S_ISLNK(st.st_mode) else "not a directory"
-            print(f"orange-dirs: {path} is {what}; refusing to touch it (remove it and rerun)", file=sys.stderr)
+        except OSError as e:
+            print(f"orange-dirs: {path}: {why(path, e)}; refusing to touch it", file=sys.stderr)
             return 1
         try:
             os.fchown(fd, uid, gid)
             os.fchmod(fd, mode)
+        except OSError as e:
+            print(f"orange-dirs: cannot give {path} its owner and mode: {e.strerror}", file=sys.stderr)
+            return 1
         finally:
             os.close(fd)
     return 0

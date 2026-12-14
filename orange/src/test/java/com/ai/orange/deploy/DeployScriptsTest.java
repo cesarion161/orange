@@ -166,6 +166,55 @@ class DeployScriptsTest {
     }
 
     @Test
+    void theWorkerBuildLogIsOrangesOwn() throws IOException {
+        String s = read(SETUP_SH);
+        // A log root left from an earlier setup is removed by orange (logs/ is orange's) before orange writes its own.
+        assertThat(s).contains("sudo -u orange -H bash -c \"cd '$OPT/worker' && rm -f '$HOME_DIR/logs/worker-build.log'"
+                + " && ./build.sh > '$HOME_DIR/logs/worker-build.log' 2>&1\"");
+        assertThat(s).contains("\"$ETC/worker-inputs\"").doesNotContain(".worker-inputs");
+    }
+
+    @Test
+    void rootInstallsClaudeItselfAndNeverRunsIt() throws IOException {
+        String s = read(SETUP_SH);
+        assertThat(s).contains("CLAUDE_RELEASES=https://downloads.claude.ai/claude-code-releases",
+                "\"$CLAUDE_RELEASES/$CLAUDE_CODE_VERSION/manifest.json\"",
+                "\"$CLAUDE_RELEASES/$CLAUDE_CODE_VERSION/linux-x64/claude\"",
+                "| sha256sum -c --quiet -",
+                "install -o root -g root -m 0755 \"$CLAUDE_DL/claude\" /usr/local/bin/claude.new");
+        // Nothing read from orange's home, no installer run as orange, and claude runs only as orange.
+        assertThat(s).doesNotContain("readlink -f \"$HOME_DIR", ".local/bin/claude", "install.sh");
+        for (String line : s.split("\n")) {
+            String code = line.strip();
+            if (code.startsWith("#") || !code.contains("/usr/local/bin/claude --version")) continue;
+            assertThat(code).as(line).contains("sudo -u orange");
+        }
+        assertThat(s.indexOf("sha256sum -c --quiet - \\\n    || fail \"Claude Code"))
+                .isPositive().isLessThan(s.indexOf("/usr/local/bin/claude.new"));
+    }
+
+    @Test
+    void orangeDirsSaysWhatStandsInTheWay() throws Exception {
+        assumeTrue(runs(tmp, "python3", "--version") == 0, "python3 is not installed");
+        Path helper = DEPLOY.resolve("vps/orange-dirs.py");
+        String uid = String.valueOf(Files.getAttribute(tmp, "unix:uid"));
+        String gid = String.valueOf(Files.getAttribute(tmp, "unix:gid"));
+        // A directory orange made unreadable: open() is refused (EACCES), which is no access, not "not a directory".
+        Path locked = Files.createDirectory(tmp.resolve("locked"));
+        Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("---------"));
+        try {
+            Process p = new ProcessBuilder("python3", "-I", helper.toString(), uid, gid, "0750", locked.toString())
+                    .redirectErrorStream(true).start();
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertThat(p.waitFor(30, TimeUnit.SECONDS)).isTrue();
+            assertThat(p.exitValue()).isEqualTo(1);
+            assertThat(out).contains("orange-dirs:", "no access").doesNotContain("Traceback", "not a directory");
+        } finally {
+            Files.setPosixFilePermissions(locked, PosixFilePermissions.fromString("rwx------"));
+        }
+    }
+
+    @Test
     void orangeDirsRefusesALinkOrAFile() throws Exception {
         assumeTrue(runs(tmp, "python3", "--version") == 0, "python3 is not installed");
         Path helper = DEPLOY.resolve("vps/orange-dirs.py");
