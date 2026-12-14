@@ -22,7 +22,7 @@ class RunFootprintsTest {
         ImagesProperties images = new ImagesProperties(builder, "worker/orange-layer.Dockerfile", "2.1.322",
                 DataSize.ofGigabytes(30), DataSize.ofGigabytes(15), null, null, Duration.ofDays(7));
         DeployProperties deploy = new DeployProperties(false, Duration.ofMinutes(2), "/opt/orange/DEPLOYED", "2g",
-                "/var/lib/orange/releases", Duration.ofMinutes(30));
+                "/var/lib/orange/releases", Duration.ofMinutes(30), true, Duration.ofMinutes(5), Duration.ofMinutes(70));
         return new RunFootprints(runner, images, deploy);
     }
 

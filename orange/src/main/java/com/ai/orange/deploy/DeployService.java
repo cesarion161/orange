@@ -1,6 +1,7 @@
 package com.ai.orange.deploy;
 
 import com.ai.orange.attention.AttentionItem;
+import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionResolver;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.inbox.InboxDecisions;
@@ -14,12 +15,16 @@ import com.ai.orange.repo.Repo;
 import com.ai.orange.repo.RepoKey;
 import com.ai.orange.routing.RiskPaths;
 import com.ai.orange.run.DeployHold;
+import com.ai.orange.run.RunKind;
+import com.ai.orange.run.RunRepository;
 import com.ai.orange.worktree.GitException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -45,12 +50,32 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>The self-deploy project is a project whose {@code self-deploy} convention is not {@code off}; its repo is
  * the project's first GitHub repo, its branch the project's base branch. Approving is the user's alone:
  * {@code InboxDecisions} never decides this item, and an answer orange gives itself is refused.
+ *
+ * <p>Turning {@code self-deploy} off stops every deploy of the project that is not yet in the supervisor's hands
+ * ({@link #STOPPABLE}: up to {@code ready}): it ends {@code dropped}, its queued verify and build are cancelled
+ * and its hold lifted, at the next sweep, at its next advance, or at once from {@code orange_set}. A running verify
+ * or build finishes and its result is dropped (it no longer finds its deploy where it left it). A
+ * {@code deploying} deploy is the supervisor's and goes on.
  */
 @Service
 public class DeployService implements AttentionResolver {
 
     /** Why an approved deploy waits while a failed rollback holds orange (R7 spec §5.6 step 6). */
     public static final String FAILED_ROLLBACK_WAIT = "waiting: a failed rollback holds orange until orange_resume";
+
+    /** Why a deploy ended when its project's {@code self-deploy} was turned off. */
+    public static final String OFF_NOTE = "self-deploy turned off";
+    /** Why a deploy ended when {@code orange.deploy.enabled} is false. */
+    public static final String DISABLED_NOTE = "orange.deploy disabled";
+    /** Why a {@code ready} deploy ended at the user's resume. */
+    public static final String RESUME_NOTE = "dropped by orange_resume";
+
+    /**
+     * The deploys orange can still stop: not yet in the supervisor's hands. {@code deploying} is root's, and the
+     * statuses after it are over.
+     */
+    public static final Set<String> STOPPABLE = Set.of(Deploy.REQUESTED, Deploy.ASKING, Deploy.APPROVED,
+            Deploy.VERIFYING, Deploy.BUILDING, Deploy.BUILT, Deploy.DRAINING, Deploy.READY);
 
     /** The most steps one {@link #advance} takes a deploy through. */
     static final int MAX_STEPS = 5;
@@ -62,6 +87,7 @@ public class DeployService implements AttentionResolver {
     private static final int MAX_COMMITS = 30;
     private static final int MAX_TITLE = 200;
     private static final String LAPTOP_KEY = AttentionItem.DEPLOY_NEEDS_LAPTOP + ":";
+    private static final String STUCK_KEY = AttentionItem.DEPLOY_STUCK + ":";
     /** What the supervisor never deploys: the VPS setup and the worker image go live from the laptop (D5). */
     private static final List<String> LAPTOP_PATHS = List.of("deploy/vps/", "orange/worker/");
 
@@ -73,6 +99,8 @@ public class DeployService implements AttentionResolver {
     private final Mirrors mirrors;
     private final RiskPaths riskPaths;
     private final AttentionService attention;
+    private final AttentionRepository attentionItems;
+    private final RunRepository runs;
     private final ObjectProvider<DeployStep> steps;
     private final DeployHold hold;
     private final TransactionTemplate tx;
@@ -80,8 +108,8 @@ public class DeployService implements AttentionResolver {
 
     public DeployService(DeployRepository deploys, DeployProperties props, ProjectRepository projects,
                          ProjectService projectService, WorkConventions work, Mirrors mirrors, RiskPaths riskPaths,
-                         AttentionService attention, ObjectProvider<DeployStep> steps, DeployHold hold,
-                         PlatformTransactionManager txManager) {
+                         AttentionService attention, AttentionRepository attentionItems, RunRepository runs,
+                         ObjectProvider<DeployStep> steps, DeployHold hold, PlatformTransactionManager txManager) {
         this.deploys = deploys;
         this.props = props;
         this.projects = projects;
@@ -90,6 +118,8 @@ public class DeployService implements AttentionResolver {
         this.mirrors = mirrors;
         this.riskPaths = riskPaths;
         this.attention = attention;
+        this.attentionItems = attentionItems;
+        this.runs = runs;
         this.steps = steps;
         this.hold = hold;
         this.tx = new TransactionTemplate(txManager);
@@ -101,17 +131,23 @@ public class DeployService implements AttentionResolver {
 
     @Scheduled(fixedDelayString = "${orange.deploy.poll:2m}", initialDelayString = "${orange.deploy.poll:2m}")
     void tick() {
-        if (!props.enabled()) return;
+        if (!props.ticks()) return;
         sweep();
     }
 
     /**
-     * Fetches the base branch of every self-deploy project and requests a deploy of a head that is new, then
-     * takes approved deploys on. Never throws: one project's trouble is logged and the others go on.
+     * Drops the deploys of projects whose {@code self-deploy} is off ({@link #stopOff}), fetches the base branch of
+     * every self-deploy project and requests a deploy of a head that is new, then takes approved deploys on. Never
+     * throws: one project's trouble is logged and the others go on.
      *
      * @return how many deploys it requested
      */
     public int sweep() {
+        try {
+            stopOff();
+        } catch (RuntimeException e) {
+            log.warn("deploy: could not drop the deploys of projects with self-deploy off: {}", e.toString());
+        }
         int n = 0;
         for (Project p : projects.findAll()) {
             if (p.muted()) continue;
@@ -174,7 +210,8 @@ public class DeployService implements AttentionResolver {
 
         Optional<List<String>> files = from == null ? Optional.empty() : mirrors.changedFiles(t.key(), from, headSha);
         Predicate<String> guard = f -> riskPaths.anyRisky(projectId, List.of(f));
-        DeployApproval.Decision decision = DeployApproval.decide(convention, files, guard);
+        boolean hasGuards = !work.riskPaths(projectId).isEmpty();
+        DeployApproval.Decision decision = DeployApproval.decide(convention, files, guard, hasGuards);
         List<String> migrations = files.map(fs -> fs.stream().filter(DeployApproval::isMigration).toList())
                 .orElse(List.of());
         List<String> guards = files.map(fs -> fs.stream().filter(f -> !DeployApproval.isMigration(f))
@@ -210,7 +247,7 @@ public class DeployService implements AttentionResolver {
             }
             Deploy d = deploys.insert(projectId, headSha, from, Deploy.ASKING, decision.reason(), hasMigration, null);
             DeployText.Facts facts = new DeployText.Facts(name, t.branch(), headSha, from,
-                    reasons(normalized(convention), files, migrations, guards), migrations, guards,
+                    reasons(normalized(convention), files, migrations, guards, hasGuards), migrations, guards,
                     mirrors.subjects(t.key(), from, headSha, MAX_COMMITS));
             AttentionItem item = attention.raise(AttentionItem.DEPLOY_APPROVAL, APPROVAL_KEY + d.id(),
                     AttentionItem.URGENT, projectId, null, clip(DeployText.title(facts)), DeployText.body(facts));
@@ -361,6 +398,10 @@ public class DeployService implements AttentionResolver {
             deploys.lockAll();
             Deploy first = deploys.lock(deployId).orElse(null);
             if (first == null) return Optional.<Deploy>empty();
+            if (turnedOff(first)) {
+                end(first.id(), OFF_NOTE, STOPPABLE);
+                return deploys.findById(first.id());
+            }
             if (Deploy.APPROVED.equals(first.status())) {
                 String stale = stale(first);
                 if (stale != null) {
@@ -381,6 +422,10 @@ public class DeployService implements AttentionResolver {
             }
             Deploy d = first;
             for (int i = 0; i < MAX_STEPS; i++) {
+                if (i > 0 && turnedOff(d)) {
+                    end(d.id(), OFF_NOTE, STOPPABLE);
+                    break;
+                }
                 Deploy at = d;
                 DeployStep step = steps.orderedStream().filter(st -> at.status().equals(st.from())).findFirst()
                         .orElse(null);
@@ -435,6 +480,11 @@ public class DeployService implements AttentionResolver {
         if (d == null || !Deploy.ASKING.equals(d.status())) return;
         String a = answer == null ? "" : answer.strip();
         if (PlanService.approves(a)) {
+            if (turnedOff(d)) {
+                throw new IllegalArgumentException("self-deploy is off for this project, so nothing deploys: the "
+                        + "user turns it on (orange_set key=self-deploy value=auto or ask) and then asks again with "
+                        + "orange_deploy_now; answer drop to leave this one");
+            }
             deploys.approve(d.id(), Deploy.ASKING, Deploy.BY_ITEM);
             log.info("deploy {}: approved by {}", d.id(), item.resolvedBy());
             advance(d.id());
@@ -451,6 +501,160 @@ public class DeployService implements AttentionResolver {
                 log.info("deploy {}: dropped by {} with a note", d.id(), item.resolvedBy());
             }
         }
+    }
+
+    // ─────────────────────────── stopping ───────────────────────────
+
+    /**
+     * Ends the deploy {@code dropped} with {@code note} when it is in one of {@code from} (a status-guarded move,
+     * so a {@code ready} one the supervisor claimed at the same time stays the supervisor's): its approval item is
+     * resolved, its queued verify and build cancelled (a running one finishes and its result is dropped) and its
+     * hold lifted. In the caller's transaction or one of its own.
+     *
+     * @return whether it ended it
+     */
+    public boolean end(UUID deployId, String note, Set<String> from) {
+        return Boolean.TRUE.equals(tx.execute(s -> {
+            deploys.lockAll();
+            Deploy d = deploys.lock(deployId).orElse(null);
+            if (d == null || !from.contains(d.status())) return false;
+            if (!deploys.move(d.id(), d.status(), Deploy.DROPPED, note)) return false;
+            attention.resolveByKey(APPROVAL_KEY + d.id(), InboxDecisions.ORANGE, note);
+            attention.resolveByKey(STUCK_KEY + d.id(), InboxDecisions.ORANGE, note);
+            runs.cancelQueuedDetached(RunKind.VERIFY, DeployEvidence.INPUT_KEY, d.id());
+            runs.cancelQueuedDetached(RunKind.DEPLOY_BUILD, DeployBuilder.INPUT_KEY, d.id());
+            hold.clear(d.id());
+            log.info("deploy {}: {} → dropped ({})", d.id(), d.status(), note);
+            return true;
+        }));
+    }
+
+    /**
+     * Drops every deploy not yet in the supervisor's hands ({@link #STOPPABLE}) of a project whose
+     * {@code self-deploy} is off (R7 spec §5.1: nothing deploys).
+     *
+     * @return the deploys it dropped
+     */
+    public List<Deploy> stopOff() {
+        List<Deploy> out = new ArrayList<>();
+        for (Deploy d : deploys.inStatus(STOPPABLE)) {
+            if (turnedOff(d) && end(d.id(), OFF_NOTE, STOPPABLE)) out.add(d);
+        }
+        return out;
+    }
+
+    /**
+     * As {@link #stopOff}, for one project: what {@code orange_set self-deploy off} does at once.
+     *
+     * @return the deploys it dropped and those still deploying; null when the project's {@code self-deploy} is not off
+     */
+    public Stopped stopOffNow(UUID projectId) {
+        if (!DeployApproval.OFF.equals(work.selfDeploy(projectId))) return null;
+        List<Deploy> out = new ArrayList<>();
+        for (Deploy d : deploys.inStatus(projectId, STOPPABLE)) {
+            if (end(d.id(), OFF_NOTE, STOPPABLE)) out.add(d);
+        }
+        return new Stopped(out, deploys.inStatus(projectId, List.of(Deploy.DEPLOYING)));
+    }
+
+    /** What turning {@code self-deploy} off did: the deploys it dropped, and the one it cannot stop. */
+    public record Stopped(List<Deploy> dropped, List<Deploy> deploying) {
+
+        /** The words for {@code orange_set}'s answer; null when there is nothing to say. */
+        public String words() {
+            List<String> parts = new ArrayList<>();
+            if (!dropped.isEmpty()) {
+                parts.add("dropped " + dropped.size() + (dropped.size() == 1 ? " deploy" : " deploys")
+                        + " not yet with the supervisor: " + String.join(", ", dropped.stream()
+                        .map(d -> DeployText.shortSha(d.headSha()) + " (" + d.status() + ")").toList()));
+            }
+            for (Deploy d : deploying) {
+                parts.add("deploy " + DeployText.shortSha(d.headSha()) + " is deploying and cannot be stopped: the "
+                        + "supervisor owns it until it is healthy or rolled back");
+            }
+            return parts.isEmpty() ? null : String.join("; ", parts);
+        }
+    }
+
+    /** Drops every deploy not yet in the supervisor's hands, of any project ({@code orange.deploy.enabled} false). */
+    public List<Deploy> stopAll(String note) {
+        List<Deploy> out = new ArrayList<>();
+        for (Deploy d : deploys.inStatus(STOPPABLE)) {
+            if (end(d.id(), note, STOPPABLE)) out.add(d);
+        }
+        return out;
+    }
+
+    /**
+     * The user's resume: a {@code ready} deploy the supervisor has not taken ends {@code dropped} ("dropped by
+     * orange_resume") and its hold is lifted, so orange goes on without the supervisor. A {@code deploying} one is
+     * the supervisor's and is not touched.
+     *
+     * @return what it did: the deploys it dropped and those still deploying
+     */
+    public Resumed resume() {
+        List<Deploy> dropped = new ArrayList<>();
+        for (Deploy d : deploys.inStatus(List.of(Deploy.READY))) {
+            if (end(d.id(), RESUME_NOTE, Set.of(Deploy.READY))) dropped.add(d);
+        }
+        return new Resumed(dropped, deploys.inStatus(List.of(Deploy.DEPLOYING)));
+    }
+
+    /** What {@link #resume} did: the {@code ready} deploys it dropped, and those it left {@code deploying}. */
+    public record Resumed(List<Deploy> dropped, List<Deploy> deploying) {
+
+        /** The words for the resume's answer; null when there is nothing to say. */
+        public String words() {
+            List<String> parts = new ArrayList<>();
+            for (Deploy d : dropped) {
+                parts.add("deploy " + DeployText.shortSha(d.headSha()) + " was ready and is dropped; its hold is lifted");
+            }
+            for (Deploy d : deploying) {
+                parts.add("deploy " + DeployText.shortSha(d.headSha()) + " is deploying: orange_resume does not touch "
+                        + "it; the supervisor owns it until it is healthy or rolled back");
+            }
+            return parts.isEmpty() ? null : String.join("; ", parts);
+        }
+    }
+
+    /**
+     * Files one urgent {@code deploy_stuck} item for a deploy {@code ready} longer than
+     * {@code orange.deploy.ready-stuck-after} or {@code deploying} longer than
+     * {@code orange.deploy.deploying-stuck-after}: nothing new starts while it holds orange, and only the
+     * supervisor moves it on. Resolves those items of deploys that have moved on since. Called by the drain's sweep.
+     *
+     * @return how many deploys are stuck now
+     */
+    public int checkStuck() {
+        OffsetDateTime now = OffsetDateTime.now();
+        int n = 0;
+        Set<UUID> stuck = new java.util.HashSet<>();
+        for (Deploy d : deploys.inStatus(List.of(Deploy.READY, Deploy.DEPLOYING))) {
+            boolean ready = Deploy.READY.equals(d.status());
+            Duration limit = ready ? props.readyStuckAfter() : props.deployingStuckAfter();
+            Duration waited = Duration.between(d.updatedAt(), now);
+            if (waited.compareTo(limit) < 0) continue;
+            n++;
+            stuck.add(d.id());
+            String name = d.projectId() == null ? "orange"
+                    : projects.findById(d.projectId()).map(Project::name).orElse("orange");
+            attention.raise(AttentionItem.DEPLOY_STUCK, STUCK_KEY + d.id(), AttentionItem.URGENT, d.projectId(), null,
+                    clip(DeployText.stuckTitle(name, d.headSha(), d.status(), waited)),
+                    DeployText.stuckBody(name, d.headSha(), d.status(), waited));
+        }
+        for (AttentionItem item : attentionItems.findUnresolved(List.of(AttentionItem.DEPLOY_STUCK))) {
+            UUID id = idOf(item.dedupeKey(), STUCK_KEY);
+            if (id != null && !stuck.contains(id)) {
+                attention.resolveByKey(item.dedupeKey(), InboxDecisions.ORANGE, "the deploy has moved on");
+            }
+        }
+        return n;
+    }
+
+    /** The deploy's project has {@code self-deploy} off (a laptop row has no project and is never stopped). */
+    private boolean turnedOff(Deploy d) {
+        return d.projectId() != null && STOPPABLE.contains(d.status())
+                && DeployApproval.OFF.equals(work.selfDeploy(d.projectId()));
     }
 
     // ─────────────────────────── helpers ───────────────────────────
@@ -506,12 +710,13 @@ public class DeployService implements AttentionResolver {
      * that supersedes a waiting one asks with.
      */
     static Set<String> reasons(String convention, Optional<List<String>> files, List<String> migrations,
-                               List<String> guards) {
+                               List<String> guards, boolean hasGuards) {
         Set<String> out = new LinkedHashSet<>();
         if (files.isEmpty()) out.add("unknown_base");
         if (!migrations.isEmpty()) out.add("migration");
         if (!guards.isEmpty()) out.add("guard");
         if ("ask".equals(convention)) out.add("ask");
+        if (!hasGuards && DeployApproval.AUTO.equals(convention)) out.add(DeployText.NO_RISK_PATHS);
         if (out.isEmpty()) out.add("auto");
         return out;
     }
@@ -533,10 +738,13 @@ public class DeployService implements AttentionResolver {
     }
 
     private static UUID deployOf(AttentionItem item) {
-        String key = item.dedupeKey();
-        if (key == null || !key.startsWith(APPROVAL_KEY)) return null;
+        return idOf(item.dedupeKey(), APPROVAL_KEY);
+    }
+
+    private static UUID idOf(String key, String prefix) {
+        if (key == null || !key.startsWith(prefix)) return null;
         try {
-            return UUID.fromString(key.substring(APPROVAL_KEY.length()));
+            return UUID.fromString(key.substring(prefix.length()));
         } catch (IllegalArgumentException e) {
             return null;
         }

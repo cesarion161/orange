@@ -32,7 +32,7 @@ public final class DeployText {
                 .append(" at ").append(shortSha(f.head())).append(".\n");
         s.append("Deployed now: ").append(f.from() == null ? "unknown" : shortSha(f.from())).append(".\n");
         s.append("\nIt asks because:");
-        for (String r : f.reasons()) s.append("\n- ").append(why(r)).append(" (").append(r).append(")");
+        for (String r : f.reasons()) s.append("\n- ").append(why(r)).append(" (").append(code(r)).append(")");
         list(s, "Migrations", f.migrations());
         list(s, "Guard files", f.guards());
         list(s, f.from() == null ? "Latest commits" : "Commits", f.commits());
@@ -176,12 +176,53 @@ public final class DeployText {
                 .forEach(l -> s.append("\n    ").append(visible(l)));
     }
 
+    /** The title of a {@code deploy_stuck} item: a deploy the supervisor has not moved on. */
+    public static String stuckTitle(String project, String head, String status, java.time.Duration waited) {
+        return "Deploy of " + visible(project) + " at " + shortSha(head) + " stuck " + status + " for "
+                + minutes(waited);
+    }
+
+    /** What to check, and how out: {@code orange_resume} ends a {@code ready} deploy, never a deploying one. */
+    public static String stuckBody(String project, String head, String status, java.time.Duration waited) {
+        StringBuilder s = new StringBuilder();
+        s.append("The deploy of ").append(visible(project)).append(" at ").append(shortSha(head)).append(" has been ")
+                .append(status).append(" for ").append(minutes(waited))
+                .append(". It holds orange: nothing new starts until the supervisor moves it on.\n\n");
+        if ("ready".equals(status)) {
+            s.append("The supervisor has not taken it. Check on the VPS that its timer runs (systemctl status "
+                    + "orange-deployer.timer) and its log (/var/log/orange/deploys.log, journalctl -u "
+                    + "orange-deployer).\n\nTo go on without it: orange_resume drops this deploy and lifts its "
+                    + "hold. Its head can be asked for again later with orange_deploy_now.");
+        } else {
+            s.append("The supervisor took it and has not marked it healthy or rolled back. Check its log "
+                    + "(/var/log/orange/deploys.log, journalctl -u orange-deployer) and whether a tick still runs "
+                    + "(systemctl status orange-deployer.service); deploy/README.md has the runbook.\n\n"
+                    + "orange_resume does not touch a deploying deploy: root owns it, and the next tick of the "
+                    + "supervisor finishes it.");
+        }
+        return s.toString();
+    }
+
+    private static String minutes(java.time.Duration d) {
+        long m = d.toMinutes();
+        return m >= 1 ? m + " min" : d.toSeconds() + " s";
+    }
+
+    /** Why an {@code auto} deploy asks when the project has no {@code risk-paths}: its reason is {@code guard}. */
+    static final String NO_RISK_PATHS = "no_risk_paths";
+
+    /** The reason a deploy row records for one of {@link #why}'s. */
+    static String code(String reason) {
+        return NO_RISK_PATHS.equals(reason) ? "guard" : reason;
+    }
+
     /** One line for the user on why a deploy asks. */
     static String why(String reason) {
         return switch (reason) {
             case "unknown_base" -> "the deployed head is not in the mirror, so the change cannot be read";
             case "migration" -> "it changes the database (a migration)";
             case "guard" -> "it touches guard paths";
+            case NO_RISK_PATHS -> "no risk-paths set: every deploy asks until they are";
             case "ask" -> "self-deploy is ask: every deploy waits for you";
             default -> reason;
         };

@@ -61,6 +61,11 @@ public class DeployDrain implements DeployStep {
         return new DeployDrain(deploys, runs, other, props, service);
     }
 
+    /** The same drain with other settings: an instance started with them (tests). */
+    public DeployDrain with(DeployProperties other) {
+        return new DeployDrain(deploys, runs, hold, other, service);
+    }
+
     // ─────────────────────────── built → draining ───────────────────────────
 
     @Override
@@ -146,13 +151,31 @@ public class DeployDrain implements DeployStep {
 
     @Scheduled(fixedDelay = SWEEP_MS, initialDelay = SWEEP_MS)
     void tick() {
-        if (!props.enabled()) return;
+        if (!props.scheduled()) return;
+        if (!props.enabled()) {
+            disabled();
+            return;
+        }
         sweep();
     }
 
     /**
+     * {@code orange.deploy.enabled} is false: every deploy not yet in the supervisor's hands ends {@code dropped}
+     * and its hold is lifted, so a deploy under way never holds orange for good. Never throws.
+     */
+    void disabled() {
+        try {
+            service.getObject().stopAll(DeployService.DISABLED_NOTE);
+            hold.clearStale();
+        } catch (RuntimeException e) {
+            log.warn("deploy: could not drop the deploys of a disabled orange.deploy: {}", e.toString());
+        }
+    }
+
+    /**
      * Deletes a stale hold, then takes every {@code built} and {@code draining} deploy on ({@link
-     * DeployService#advance}). Never throws.
+     * DeployService#advance}), then files a {@code deploy_stuck} item for a deploy the supervisor has not
+     * moved on ({@link DeployService#checkStuck}). Never throws.
      */
     public void sweep() {
         try {
@@ -166,6 +189,7 @@ public class DeployDrain implements DeployStep {
                 }
             }
             draining = !deploys.inStatus(List.of(Deploy.DRAINING)).isEmpty();
+            service.getObject().checkStuck();
         } catch (RuntimeException e) {
             log.warn("deploy: the drain's sweep failed: {}", e.toString());
         }
@@ -174,9 +198,11 @@ public class DeployDrain implements DeployStep {
     /**
      * At start: a hold whose deploy is over (healthy, rolled back, gone) is deleted, so orange is never held for
      * good by a hold nobody cleared; a deploy still draining keeps its hold and goes on waiting at the next sweep.
+     * With {@code orange.deploy.enabled} false every deploy up to {@code ready} is dropped first.
      */
     @EventListener(ApplicationReadyEvent.class)
     public void onStart() {
+        if (!props.enabled()) disabled();
         try {
             hold.clearStale();
             draining = !deploys.inStatus(List.of(Deploy.DRAINING)).isEmpty();
@@ -189,7 +215,7 @@ public class DeployDrain implements DeployStep {
     /** A run's status changed while a deploy drains: look again now rather than at the next tick. */
     @EventListener
     void onNotification(PgNotificationEvent event) {
-        if (!draining || !props.enabled() || !"run_changed".equals(event.channel())) return;
+        if (!draining || !props.ticks() || !"run_changed".equals(event.channel())) return;
         if (!sweeping.compareAndSet(false, true)) return;
         Thread.ofVirtual().name("deploy-drain").start(() -> {
             try {

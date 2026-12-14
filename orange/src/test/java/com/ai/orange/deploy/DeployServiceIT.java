@@ -146,6 +146,8 @@ class DeployServiceIT {
     @Autowired RunRepository runs;
     @Autowired DSLContext dsl;
     @Autowired DeployHold hold;
+    @Autowired DeployDrain drain;
+    @Autowired DeployProperties deployProps;
 
     final List<Project> made = new ArrayList<>();
     final List<UUID> runIds = new ArrayList<>();
@@ -167,6 +169,11 @@ class DeployServiceIT {
 
     /** A project on a fake GitHub repo with {@code self-deploy} set; its first head is the deployed one. */
     Self self(String selfDeploy, boolean laptopRow) throws Exception {
+        return self(selfDeploy, laptopRow, true);
+    }
+
+    /** As above; without {@code riskPaths} the project has no {@code risk-paths} of its own. */
+    Self self(String selfDeploy, boolean laptopRow, boolean riskPaths) throws Exception {
         String name = "deploy-" + UUID.randomUUID().toString().substring(0, 8);
         RepoKey key = GITHUB.create("me/" + name);
         Project p = projects.create(name, null);
@@ -176,8 +183,10 @@ class DeployServiceIT {
             space.setConvention(p.id(), null, "self-deploy", Json.mapper().valueToTree(selfDeploy),
                     SpaceService.Author.USER);
         }
-        space.setConvention(p.id(), null, "risk-paths", Json.mapper().readTree("[\"deploy/**\"]"),
-                SpaceService.Author.USER);
+        if (riskPaths) {
+            space.setConvention(p.id(), null, "risk-paths", Json.mapper().readTree("[\"deploy/**\"]"),
+                    SpaceService.Author.USER);
+        }
         String head = GITHUB.head(key, "main");
         if (laptopRow) laptop(p, head);
         return new Self(p, key, head);
@@ -653,6 +662,231 @@ class DeployServiceIT {
         assertThat(McpTestClient.failed(res)).as(res.toString()).isFalse();
         assertThat(Json.mapper().readTree(McpTestClient.text(res)).path("status").asText()).isEqualTo("deployed");
         assertThat(rows(s)).extracting(Deploy::status).containsOnly(Deploy.LAPTOP);
+    }
+
+    // ───────────── stopping a deploy (final review) ─────────────
+
+    UUID rowAt(Project p, String head, String status, Duration ago) {
+        return dsl.insertInto(DEPLOYS).set(DEPLOYS.PROJECT_ID, p.id()).set(DEPLOYS.HEAD_SHA, head)
+                .set(DEPLOYS.STATUS, status).set(DEPLOYS.REASON, "auto")
+                .set(DEPLOYS.UPDATED_AT, java.time.OffsetDateTime.now().minus(ago))
+                .returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+    }
+
+    Run queuedRun(RunKind kind, UUID deployId) {
+        Run r = runs.queueDetached(kind, kind.dbValue(), 0,
+                JSONB.valueOf("{\"deploy_id\":\"" + deployId + "\"}"));
+        runIds.add(r.id());
+        return r;
+    }
+
+    Optional<AttentionItem> stuckItem(UUID deployId) {
+        return items.findByKey(AttentionItem.DEPLOY_STUCK + ":" + deployId);
+    }
+
+    void setSelfDeploy(Self s, String value) {
+        space.setConvention(s.project().id(), null, "self-deploy", Json.mapper().valueToTree(value),
+                SpaceService.Author.USER);
+    }
+
+    @Test
+    void autoWithoutRiskPathsAsksForEveryDeploy() throws Exception {
+        Self s = self("auto", true, false);
+        GITHUB.commit(s.key(), "main", "README.md", "# changed\n");
+
+        Deploy d = service.check(s.project().id()).orElseThrow();
+
+        assertThat(d.status()).isEqualTo(Deploy.ASKING);
+        assertThat(d.reason()).isEqualTo("guard");
+        assertThat(openItems(s)).singleElement().satisfies(i -> {
+            assertThat(i.title()).contains("no risk-paths set");
+            assertThat(i.body()).contains("no risk-paths set: every deploy asks until they are (guard)");
+        });
+    }
+
+    @Test
+    void turningSelfDeployOffDropsEveryDeployNotYetWithTheSupervisor() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
+        Deploy asking = service.check(s.project().id()).orElseThrow();
+        AttentionItem item = openItems(s).getFirst();
+        UUID approved = row(s.project(), sha(10), Deploy.APPROVED, null);
+        UUID draining = row(s.project(), sha(11), Deploy.DRAINING, null);
+        Run verify = queuedRun(RunKind.VERIFY, draining);
+        Run build = queuedRun(RunKind.DEPLOY_BUILD, draining);
+        assertThat(hold.set(draining)).isTrue();
+        try {
+            // Under off the user's approve of the asking one is refused, and says why.
+            setSelfDeploy(s, "off");
+            assertThatThrownBy(() -> attention.resolve(item.id(), "approve", "user"))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("self-deploy is off");
+            assertThat(fresh(asking).status()).isEqualTo(Deploy.ASKING);
+
+            service.sweep();
+
+            assertThat(fresh(asking).status()).isEqualTo(Deploy.DROPPED);
+            assertThat(fresh(asking).note()).isEqualTo(DeployService.OFF_NOTE);
+            assertThat(items.findById(item.id()).orElseThrow().status()).isEqualTo(AttentionItem.RESOLVED);
+            assertThat(deploys.findById(approved).orElseThrow().status()).isEqualTo(Deploy.DROPPED);
+            assertThat(deploys.findById(draining).orElseThrow())
+                    .satisfies(d -> assertThat(d.status()).isEqualTo(Deploy.DROPPED))
+                    .satisfies(d -> assertThat(d.note()).isEqualTo(DeployService.OFF_NOTE));
+            assertThat(runs.findById(verify.id()).orElseThrow().status()).isEqualTo(com.ai.orange.run.RunStatus.CANCELLED);
+            assertThat(runs.findById(build.id()).orElseThrow().status()).isEqualTo(com.ai.orange.run.RunStatus.CANCELLED);
+            assertThat(hold.stored()).as("its hold lifted").isEmpty();
+
+            // A deploying one is root's: off cannot stop it, and orange_set says so.
+            UUID deploying = row(s.project(), sha(12), Deploy.DEPLOYING, null);
+            service.sweep();
+            assertThat(deploys.findById(deploying).orElseThrow().status()).isEqualTo(Deploy.DEPLOYING);
+            ObjectNode args = Json.mapper().createObjectNode().put("project", s.project().name())
+                    .put("key", "self-deploy").put("value", "off");
+            JsonNode res = steer("orange_set", args);
+            assertThat(McpTestClient.failed(res)).as(res.toString()).isFalse();
+            assertThat(Json.mapper().readTree(McpTestClient.text(res)).path("deploys").asText())
+                    .contains("is deploying and cannot be stopped");
+        } finally {
+            dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
+        }
+    }
+
+    @Test
+    void orangeSetOffDropsAtOnceAndAdvanceDropsUnderOff() throws Exception {
+        Self s = self("auto", true);
+        UUID building = row(s.project(), sha(20), Deploy.BUILDING, null);
+        ObjectNode args = Json.mapper().createObjectNode().put("project", s.project().name())
+                .put("key", "self-deploy").put("value", "off");
+
+        JsonNode res = steer("orange_set", args);
+
+        assertThat(McpTestClient.failed(res)).as(res.toString()).isFalse();
+        assertThat(Json.mapper().readTree(McpTestClient.text(res)).path("deploys").asText())
+                .contains("dropped 1 deploy").contains("(building)");
+        assertThat(deploys.findById(building).orElseThrow().status()).isEqualTo(Deploy.DROPPED);
+
+        // An approved row that turns up under off (written before the switch) is dropped by its next advance.
+        UUID approved = row(s.project(), sha(21), Deploy.APPROVED, null);
+        STEP.set("build");
+        service.advance(approved);
+        assertThat(deploys.findById(approved).orElseThrow())
+                .satisfies(d -> assertThat(d.status()).isEqualTo(Deploy.DROPPED))
+                .satisfies(d -> assertThat(d.note()).isEqualTo(DeployService.OFF_NOTE));
+    }
+
+    @Test
+    void aReadyDeployNobodyTakesFilesAStuckItemAndResumeDropsIt() throws Exception {
+        Self s = self("auto", true);
+        UUID fresh = rowAt(s.project(), sha(30), Deploy.READY, Duration.ofMinutes(1));
+        drain.sweep();
+        assertThat(stuckItem(fresh)).as("not yet: ready for a minute").isEmpty();
+        dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(fresh)).execute();
+
+        UUID ready = rowAt(s.project(), sha(31), Deploy.READY, Duration.ofMinutes(6));
+        assertThat(hold.set(ready)).isTrue();
+        try {
+            drain.sweep();
+            drain.sweep();
+
+            assertThat(stuckItem(ready)).hasValueSatisfying(i -> {
+                assertThat(i.urgency()).isEqualTo(AttentionItem.URGENT);
+                assertThat(i.status()).isEqualTo(AttentionItem.OPEN);
+                assertThat(i.body()).contains("orange-deployer.timer").contains("/var/log/orange/deploys.log")
+                        .contains("orange_resume drops this deploy");
+            });
+            assertThat(items.findUnresolved(List.of(AttentionItem.DEPLOY_STUCK)).stream()
+                    .filter(i -> i.dedupeKey().endsWith(ready.toString()))).as("one item").hasSize(1);
+
+            JsonNode res = steer("orange_resume", Json.mapper().createObjectNode());
+
+            assertThat(McpTestClient.failed(res)).as(res.toString()).isFalse();
+            assertThat(Json.mapper().readTree(McpTestClient.text(res)).path("deploys").asText())
+                    .contains("was ready and is dropped");
+            assertThat(deploys.findById(ready).orElseThrow())
+                    .satisfies(d -> assertThat(d.status()).isEqualTo(Deploy.DROPPED))
+                    .satisfies(d -> assertThat(d.note()).isEqualTo(DeployService.RESUME_NOTE));
+            assertThat(hold.stored()).isEmpty();
+            assertThat(stuckItem(ready).orElseThrow().status()).isEqualTo(AttentionItem.RESOLVED);
+        } finally {
+            dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
+        }
+    }
+
+    @Test
+    void aLongDeployingDeployFilesAStuckItemThatResumeLeavesAlone() throws Exception {
+        Self s = self("auto", true);
+        UUID recent = rowAt(s.project(), sha(40), Deploy.DEPLOYING, Duration.ofMinutes(10));
+        assertThat(service.checkStuck()).isZero();
+        assertThat(stuckItem(recent)).isEmpty();
+        dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(recent)).execute();
+
+        UUID deploying = rowAt(s.project(), sha(41), Deploy.DEPLOYING, Duration.ofMinutes(71));
+        assertThat(service.checkStuck()).isEqualTo(1);
+        assertThat(stuckItem(deploying)).hasValueSatisfying(i -> assertThat(i.body())
+                .contains("orange_resume does not touch a deploying deploy"));
+
+        DeployService.Resumed resumed = service.resume();
+
+        assertThat(resumed.dropped()).isEmpty();
+        assertThat(resumed.words()).contains("is deploying: orange_resume does not touch it");
+        assertThat(deploys.findById(deploying).orElseThrow().status()).isEqualTo(Deploy.DEPLOYING);
+
+        // Once the supervisor moves it on, the item is resolved.
+        dsl.update(DEPLOYS).set(DEPLOYS.STATUS, Deploy.HEALTHY).where(DEPLOYS.ID.eq(deploying)).execute();
+        service.checkStuck();
+        assertThat(stuckItem(deploying).orElseThrow().status()).isEqualTo(AttentionItem.RESOLVED);
+    }
+
+    /** {@code orange.deploy.enabled} false, with the ticks on (the test settings turn them off). */
+    DeployProperties disabledProps() {
+        return new DeployProperties(false, deployProps.poll(), deployProps.deployedFile(), deployProps.buildMemory(),
+                deployProps.releasesDir(), deployProps.drainMax(), true, deployProps.readyStuckAfter(),
+                deployProps.deployingStuckAfter());
+    }
+
+    @Test
+    void aDisabledOrangeDeployDropsEveryDeployUpToReady() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
+        Deploy asking = service.check(s.project().id()).orElseThrow();
+        UUID approved = row(s.project(), sha(50), Deploy.APPROVED, null);
+        UUID draining = row(s.project(), sha(51), Deploy.DRAINING, null);
+        assertThat(hold.set(draining)).isTrue();
+        try {
+            DeployDrain disabled = drain.with(disabledProps());
+
+            disabled.tick();
+
+            assertThat(fresh(asking).status()).isEqualTo(Deploy.DROPPED);
+            assertThat(fresh(asking).note()).isEqualTo(DeployService.DISABLED_NOTE);
+            assertThat(deploys.findById(approved).orElseThrow().status()).isEqualTo(Deploy.DROPPED);
+            assertThat(deploys.findById(draining).orElseThrow().note()).isEqualTo(DeployService.DISABLED_NOTE);
+            assertThat(hold.stored()).isEmpty();
+            assertThat(openItems(s)).isEmpty();
+
+            // At start the same; a deploying one is the supervisor's and stays.
+            UUID deploying = row(s.project(), sha(52), Deploy.DEPLOYING, null);
+            disabled.onStart();
+            assertThat(deploys.findById(deploying).orElseThrow().status()).isEqualTo(Deploy.DEPLOYING);
+        } finally {
+            dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
+        }
+    }
+
+    @Test
+    void aDisabledOrangeDeployDropsAReadyDeployAtStart() throws Exception {
+        Self s = self("auto", true);
+        UUID ready = row(s.project(), sha(60), Deploy.READY, null);
+        assertThat(hold.set(ready)).isTrue();
+        try {
+            drain.with(disabledProps()).onStart();
+
+            assertThat(deploys.findById(ready).orElseThrow())
+                    .satisfies(d -> assertThat(d.status()).isEqualTo(Deploy.DROPPED))
+                    .satisfies(d -> assertThat(d.note()).isEqualTo(DeployService.DISABLED_NOTE));
+            assertThat(hold.stored()).isEmpty();
+        } finally {
+            dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
+        }
     }
 
     private String url() {

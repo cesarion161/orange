@@ -141,6 +141,9 @@ class DeployEvidenceIT {
         made.add(p);
         projects.addGithubRepo(p.id(), key);
         space.setConvention(p.id(), null, "self-deploy", Json.mapper().valueToTree("auto"), SpaceService.Author.USER);
+        // risk-paths in force: without them auto asks for every deploy.
+        space.setConvention(p.id(), null, "risk-paths", Json.mapper().readTree("[\"guarded/**\"]"),
+                SpaceService.Author.USER);
         if (commands.length > 0) {
             space.setConvention(p.id(), null, "evidence", Json.mapper().valueToTree(List.of(commands)),
                     SpaceService.Author.USER);
@@ -226,18 +229,18 @@ class DeployEvidenceIT {
         String head = GITHUB.commit(s.key(), "main", "README.md", "# changed\n");
         UUID project = s.project().id();
 
-        assertThat(evidence.passedOn(project, head)).isFalse();
+        assertThat(evidence.passedOn(project, head, List.of())).isFalse();
         verifiedByTask(s, head, false, "true", "echo two");
-        assertThat(evidence.passedOn(project, head)).as("one of its commands failed").isFalse();
+        assertThat(evidence.passedOn(project, head, List.of())).as("one of its commands failed").isFalse();
         verifiedByTask(s, head, true, "true");
-        assertThat(evidence.passedOn(project, head)).as("a passing run").isTrue();
+        assertThat(evidence.passedOn(project, head, List.of())).as("a passing run").isTrue();
         assertThat(evidence.passedOn(project, head, List.of("true", "echo two")))
                 .as("the passing run ran only one of the commands in force").isFalse();
         verifiedByTask(s, head, true, "true", "echo two");
         assertThat(evidence.passedOn(project, head, List.of("true", "echo two"))).isTrue();
-        assertThat(evidence.passedOn(project, s.deployed())).as("another head").isFalse();
+        assertThat(evidence.passedOn(project, s.deployed(), List.of())).as("another head").isFalse();
         Self other = self("true");
-        assertThat(evidence.passedOn(other.project().id(), head)).as("another project").isFalse();
+        assertThat(evidence.passedOn(other.project().id(), head, List.of())).as("another project").isFalse();
     }
 
     @Test
@@ -271,7 +274,7 @@ class DeployEvidenceIT {
         assertThat(rows).extracting(Evidence::command)
                 .containsExactlyInAnyOrder("test -f side.txt && test -f main.txt", "echo all-good");
         assertThat(fresh(d).status()).isEqualTo(Deploy.BUILDING);
-        assertThat(evidence.passedOn(s.project().id(), head)).as("the deploy's own evidence counts").isTrue();
+        assertThat(evidence.passedOn(s.project().id(), head, List.of())).as("the deploy's own evidence counts").isTrue();
         assertThat(failedItems(s)).isEmpty();
     }
 
@@ -297,7 +300,7 @@ class DeployEvidenceIT {
                 .doesNotContain("\u001b");
         assertThat(dsl.fetchCount(EVIDENCE, EVIDENCE.DEPLOY_ID.eq(d.id()))).as("the first failure ends it")
                 .isEqualTo(2);
-        assertThat(evidence.passedOn(s.project().id(), head)).isFalse();
+        assertThat(evidence.passedOn(s.project().id(), head, List.of())).isFalse();
         // The deploy is done with: the next head may go.
         String next = GITHUB.commit(s.key(), "main", "fix.txt", "fixed\n");
         assertThat(service.check(s.project().id()).orElseThrow().headSha()).isEqualTo(next);

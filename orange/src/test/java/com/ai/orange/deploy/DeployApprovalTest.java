@@ -16,7 +16,7 @@ class DeployApprovalTest {
     static final String MIGRATION = "orange/src/main/resources/db/migration/V33__x.sql";
 
     private static Decision decide(String convention, Optional<List<String>> files) {
-        return DeployApproval.decide(convention, files, GUARD);
+        return DeployApproval.decide(convention, files, GUARD, true);
     }
 
     @Test
@@ -52,5 +52,20 @@ class DeployApprovalTest {
     void autoDeploysHarmlessFiles() {
         assertThat(decide("auto", Optional.of(List.of("a.txt")))).isEqualTo(new Decision(Outcome.DEPLOY, "auto"));
         assertThat(decide("auto", Optional.of(List.of()))).isEqualTo(new Decision(Outcome.DEPLOY, "auto"));
+    }
+
+    @Test
+    void autoWithoutRiskPathsAsksForEveryDeploy() {
+        assertThat(DeployApproval.decide("auto", Optional.of(List.of("a.txt")), p -> false, false))
+                .isEqualTo(new Decision(Outcome.ASK, "guard"));
+        assertThat(DeployApproval.decide("auto", Optional.of(List.of()), p -> false, false))
+                .isEqualTo(new Decision(Outcome.ASK, "guard"));
+        // The earlier rules still name their own reason; ask stays ask; off stays off.
+        assertThat(DeployApproval.decide("auto", Optional.of(List.of(MIGRATION)), p -> false, false).reason())
+                .isEqualTo("migration");
+        assertThat(DeployApproval.decide("ask", Optional.of(List.of("a.txt")), p -> false, false).reason())
+                .isEqualTo("ask");
+        assertThat(DeployApproval.decide("off", Optional.of(List.of("a.txt")), p -> false, false).outcome())
+                .isEqualTo(Outcome.NOTHING);
     }
 }

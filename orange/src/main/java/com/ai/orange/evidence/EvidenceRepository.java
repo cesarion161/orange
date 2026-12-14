@@ -86,10 +86,6 @@ public class EvidenceRepository {
                 .fetch().map(EvidenceRepository::toDomain);
     }
 
-    /** {@link #passedOn(UUID, String, Collection)} with no command required by name. */
-    public boolean passedOn(UUID projectId, String sha) {
-        return passedOn(projectId, sha, List.of());
-    }
 
     /**
      * Whether {@code sha} has passing evidence in the project (R7 spec §5.1, builder's call R7-1): one {@code verify}

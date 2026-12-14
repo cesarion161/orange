@@ -32,8 +32,11 @@ public final class DeployApproval {
      * @param changedFiles the files the diff from the deployed head to the new head changes; empty when it cannot
      *                     be read (the deployed head is not in the mirror)
      * @param isGuard      whether a path is one of the project's guard ({@code risk-paths}) paths
+     * @param hasGuards    whether the project has {@code risk-paths} of its own in force: without them nothing
+     *                     guards orange's own deploy, so {@code auto} asks for every deploy ({@code guard})
      */
-    public static Decision decide(String convention, Optional<List<String>> changedFiles, Predicate<String> isGuard) {
+    public static Decision decide(String convention, Optional<List<String>> changedFiles, Predicate<String> isGuard,
+                                  boolean hasGuards) {
         String mode = convention == null ? OFF : convention.strip().toLowerCase(java.util.Locale.ROOT);
         if (!AUTO.equals(mode) && !"ask".equals(mode)) return new Decision(Outcome.NOTHING, "off");
         if (changedFiles.isEmpty()) return new Decision(Outcome.ASK, "unknown_base");
@@ -41,6 +44,7 @@ public final class DeployApproval {
         if (files.stream().anyMatch(DeployApproval::isMigration)) return new Decision(Outcome.ASK, "migration");
         if (files.stream().anyMatch(isGuard)) return new Decision(Outcome.ASK, "guard");
         if ("ask".equals(mode)) return new Decision(Outcome.ASK, "ask");
+        if (!hasGuards) return new Decision(Outcome.ASK, "guard");
         return new Decision(Outcome.DEPLOY, "auto");
     }
 }

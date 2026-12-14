@@ -20,6 +20,10 @@ public record Deploy(UUID id, UUID projectId, String headSha, String fromSha, St
                      UUID runId, String dumpPath, String note, OffsetDateTime approvedAt, OffsetDateTime deployedAt,
                      OffsetDateTime createdAt, OffsetDateTime updatedAt) {
 
+    /**
+     * Reserved: V32 allows it, but nothing writes it today (a new head is {@code asking} or {@code approved} at
+     * once). It is kept in the migration, which is immutable, and read wherever a waiting deploy is.
+     */
     public static final String REQUESTED = "requested";
     public static final String ASKING = "asking";
     public static final String APPROVED = "approved";

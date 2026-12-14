@@ -128,6 +128,9 @@ class DeployBuilderIT {
         made.add(p);
         projects.addGithubRepo(p.id(), key);
         space.setConvention(p.id(), null, "self-deploy", Json.mapper().valueToTree("auto"), SpaceService.Author.USER);
+        // risk-paths in force: without them auto asks for every deploy.
+        space.setConvention(p.id(), null, "risk-paths", Json.mapper().readTree("[\"guarded/**\"]"),
+                SpaceService.Author.USER);
         return new Self(p, key);
     }
 

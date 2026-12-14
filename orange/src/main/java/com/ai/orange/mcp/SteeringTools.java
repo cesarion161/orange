@@ -404,7 +404,19 @@ public class SteeringTools {
             return ok(SpaceViews.of(audit.setConvention(caller, "orange_set", args(req), summary("orange_set", req),
                     p.id(), session, string(req, "key"), value, author(caller))));
         }
-        return ok(SpaceViews.of(space.setConvention(p.id(), session, string(req, "key"), value, author(caller))));
+        Map<String, Object> out = SpaceViews.of(space.setConvention(p.id(), session, string(req, "key"), value,
+                author(caller)));
+        if (session == null && WorkConventions.SELF_DEPLOY.equals(string(req, "key"))) selfDeployOff(p, out);
+        return ok(out);
+    }
+
+    /**
+     * After {@code orange_set self-deploy}: when it is off now, the project's deploys not yet in the supervisor's
+     * hands are dropped at once, and the answer says so, and that one already deploying goes on (root owns it).
+     */
+    private void selfDeployOff(Project p, Map<String, Object> out) {
+        DeployService.Stopped stopped = tasks.deploys().stopOffNow(p.id());
+        if (stopped != null && stopped.words() != null) out.put("deploys", stopped.words());
     }
 
     private CallToolResult attention(CallToolRequest req) {
@@ -592,8 +604,10 @@ public class SteeringTools {
     private CallToolResult resume(CallToolRequest req) {
         tasks.pause().resume();
         Optional<UUID> lifted = tasks.hold().liftFailed();
+        DeployService.Resumed resumed = tasks.deploys().resume();
         Map<String, Object> out = schedulerView();
         lifted.ifPresent(id -> out.put("deploy_hold_lifted", RunGate.liftedWords(id)));
+        if (resumed.words() != null) out.put("deploys", resumed.words());
         return ok(out);
     }
 

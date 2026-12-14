@@ -370,7 +370,7 @@ public class DeployEvidence implements DeployStep {
 
     @Scheduled(fixedDelayString = "${orange.deploy.poll:2m}", initialDelayString = "${orange.deploy.poll:2m}")
     void tick() {
-        if (!props.enabled()) return;
+        if (!props.ticks()) return;
         sweep();
     }
 

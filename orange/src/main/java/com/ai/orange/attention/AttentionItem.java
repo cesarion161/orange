@@ -50,6 +50,11 @@ public record AttentionItem(UUID id, UUID projectId, UUID sessionId, UUID taskId
     public static final String DEPLOY_NEEDS_LAPTOP = "deploy_needs_laptop";
     /** A deploy stopped (R7 spec §5.1, §5.4): its evidence failed, or its build did. One per deploy. */
     public static final String DEPLOY_FAILED = "deploy_failed";
+    /**
+     * A deploy has been {@code ready} or {@code deploying} too long: the supervisor is not moving it on, and it holds
+     * orange. One per deploy, resolved by orange once the deploy moves on.
+     */
+    public static final String DEPLOY_STUCK = "deploy_stuck";
 
     public boolean critical() {
         return CRITICAL.equals(urgency);

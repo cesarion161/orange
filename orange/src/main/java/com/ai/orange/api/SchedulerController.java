@@ -1,5 +1,6 @@
 package com.ai.orange.api;
 
+import com.ai.orange.deploy.DeployService;
 import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.RunGate;
 import com.ai.orange.run.SchedulerPause;
@@ -22,11 +23,13 @@ public class SchedulerController {
     private final SchedulerPause pause;
     private final DeployHold hold;
     private final SchedulerView view;
+    private final DeployService deploys;
 
-    public SchedulerController(SchedulerPause pause, DeployHold hold, SchedulerView view) {
+    public SchedulerController(SchedulerPause pause, DeployHold hold, SchedulerView view, DeployService deploys) {
         this.pause = pause;
         this.hold = hold;
         this.view = view;
+        this.deploys = deploys;
     }
 
     /**
@@ -55,15 +58,18 @@ public class SchedulerController {
     }
 
     /**
-     * Resumes the scheduler, and lifts a deploy hold whose rollback failed (only such a hold: a deploy that drains
-     * or deploys keeps its own); the answer then says so ({@code deploy_hold_lifted}).
+     * Resumes the scheduler, lifts a deploy hold whose rollback failed, and drops a {@code ready} deploy the
+     * supervisor has not taken, lifting its hold (a deploy that drains keeps its own; a {@code deploying} one is the
+     * supervisor's); the answer then says so ({@code deploy_hold_lifted}, {@code deploys}).
      */
     @PostMapping("/resume")
     public Map<String, Object> resume() {
         pause.resume();
         Optional<UUID> lifted = hold.liftFailed();
+        DeployService.Resumed resumed = deploys.resume();
         Map<String, Object> body = status();
         lifted.ifPresent(id -> body.put("deploy_hold_lifted", RunGate.liftedWords(id)));
+        if (resumed.words() != null) body.put("deploys", resumed.words());
         return body;
     }
 
