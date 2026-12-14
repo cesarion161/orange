@@ -251,6 +251,13 @@ orange:
     # tried on the head of its base, and put in force when they pass (inbox spec §5.2). The attention
     # sweep looks at each such project's base this often, to try a head that moved.
     trial-recheck: 10m
+  deploy:
+    # orange deploys itself (R7 spec §5): the base branch of the project whose self-deploy convention is not
+    # off is fetched this often, and a new head becomes a deploy (approved by the rule or asking).
+    enabled: ${ORANGE_DEPLOY_ENABLED:true}
+    poll: 2m
+    # The deployed head, as deploy.sh and the supervisor write it; read when no deploy row says.
+    deployed-file: ${ORANGE_DEPLOY_DEPLOYED_FILE:/opt/orange/DEPLOYED}
   integration:
     # Merge mode: rebase, re-verify if that changed the head, fast-forward the base. Push the base
     # when the base repo has an origin remote, unless this is false.

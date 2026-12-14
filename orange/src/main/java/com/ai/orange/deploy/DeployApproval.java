@@ -22,6 +22,11 @@ public final class DeployApproval {
 
     private DeployApproval() {}
 
+    /** Whether a changed path is a migration: under {@code **}{@code /db/migration/}. */
+    public static boolean isMigration(String path) {
+        return path != null && ("/" + path).contains(MIGRATIONS);
+    }
+
     /**
      * @param convention   the project's {@code self-deploy} value
      * @param changedFiles the files the diff from the deployed head to the new head changes; empty when it cannot
@@ -33,7 +38,7 @@ public final class DeployApproval {
         if (!AUTO.equals(mode) && !"ask".equals(mode)) return new Decision(Outcome.NOTHING, "off");
         if (changedFiles.isEmpty()) return new Decision(Outcome.ASK, "unknown_base");
         List<String> files = changedFiles.get();
-        if (files.stream().anyMatch(f -> ("/" + f).contains(MIGRATIONS))) return new Decision(Outcome.ASK, "migration");
+        if (files.stream().anyMatch(DeployApproval::isMigration)) return new Decision(Outcome.ASK, "migration");
         if (files.stream().anyMatch(isGuard)) return new Decision(Outcome.ASK, "guard");
         if ("ask".equals(mode)) return new Decision(Outcome.ASK, "ask");
         return new Decision(Outcome.DEPLOY, "auto");

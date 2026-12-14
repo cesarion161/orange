@@ -44,6 +44,9 @@ public record AttentionItem(UUID id, UUID projectId, UUID sessionId, UUID taskId
     /** The host has no working sysbox runtime: no project image builds, no evidence-docker runs. */
     public static final String SYSBOX_UNAVAILABLE = "sysbox_unavailable";
 
+    /** A new head of orange's own project waits for the user's tap before orange deploys it (R7 spec §5.2). */
+    public static final String DEPLOY_APPROVAL = "deploy_approval";
+
     public boolean critical() {
         return CRITICAL.equals(urgency);
     }

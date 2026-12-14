@@ -108,6 +108,11 @@ public final class CriticalActions {
         default Optional<ProjectState> trackedProject(String repo) {
             return Optional.empty();
         }
+
+        /** When the attention item is an open {@code deploy_approval} item: its title (it names the head). */
+        default Optional<String> deployApproval(UUID attentionId) {
+            return Optional.empty();
+        }
     }
 
     /** A project as a card names it. */
@@ -408,6 +413,12 @@ public final class CriticalActions {
             }
         }
         if (!PlanService.approves(text(args, "answer"))) return Verdict.NONE;
+        // orange replacing itself with a new head (R7 spec §5.2): the user's tap, as a plan's evidence is.
+        Optional<String> deploy = lookups.deployApproval(id);
+        if (deploy.isPresent()) {
+            return Verdict.of("approve the deploy of item " + id + ", " + quote(deploy.get())
+                    + ": orange replaces itself with that head");
+        }
         Optional<List<String>> proposed = lookups.planApprovalEvidence(id);
         if (proposed.isEmpty()) return Verdict.NONE;
         String what = proposed.get().isEmpty() ? " (its plan could not be read)"

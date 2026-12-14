@@ -17,6 +17,7 @@ class CriticalActionsTest {
     static final UUID ACTIVE_EVIDENCE = UUID.randomUUID();
     static final UUID PROPOSED_NOTE = UUID.randomUUID();
     static final UUID APPROVAL_WITH_EVIDENCE = UUID.randomUUID();
+    static final UUID DEPLOY_APPROVAL = UUID.randomUUID();
     static final UUID APPROVAL_WITHOUT_EVIDENCE = UUID.randomUUID();
     static final UUID STUCK_TASK_ITEM = UUID.randomUUID();
     static final UUID UNREADABLE_APPROVAL = UUID.randomUUID();
@@ -142,6 +143,12 @@ class CriticalActionsTest {
         }
 
         @Override
+        public Optional<String> deployApproval(UUID attentionId) {
+            return DEPLOY_APPROVAL.equals(attentionId) ? Optional.of("Deploy orange-ai at 0123456789ab? it touches guard paths")
+                    : Optional.empty();
+        }
+
+        @Override
         public Optional<CriticalActions.ProjectState> trackedProject(String repo) {
             return switch (repo) {
                 case "me/web" -> Optional.of(projects.get("web"));
@@ -200,6 +207,19 @@ class CriticalActionsTest {
         for (String answer : new String[] {"approve", "yes", "ok", " Approve "}) {
             critical("orange_resolve", "{\"id\":\"" + APPROVAL_WITH_EVIDENCE + "\",\"answer\":\"" + answer + "\"}");
         }
+    }
+
+    @Test
+    void resolveApproveDeploy() {
+        for (String answer : new String[] {"approve", "yes", "ok", " Approve "}) {
+            CriticalActions.Verdict v = check("orange_resolve",
+                    "{\"id\":\"" + DEPLOY_APPROVAL + "\",\"answer\":\"" + answer + "\"}");
+            assertThat(v.critical()).isTrue();
+            assertThat(v.typable()).as("only the Confirm tap approves a deploy from a chat").isFalse();
+            assertThat(v.summary()).contains("deploy").contains("0123456789ab");
+        }
+        notCritical("orange_resolve", "{\"id\":\"" + DEPLOY_APPROVAL + "\",\"answer\":\"drop\"}");
+        notCritical("orange_resolve", "{\"id\":\"" + DEPLOY_APPROVAL + "\",\"answer\":\"after Monday\"}");
     }
 
     @Test

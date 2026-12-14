@@ -76,6 +76,12 @@ public class InboxDecisions {
     /** What a decide run decides about. */
     public enum Subject { PLAN, TASK }
 
+    /**
+     * The only kinds of item orange decides itself: a plan's approval and a stuck task. Never a
+     * {@code deploy_approval} (R7 spec §5.2, builder's call R7-5): orange replacing itself is the user's call.
+     */
+    public static final Set<String> DECIDES = Set.of(AttentionItem.PLAN_APPROVAL, AttentionItem.TASK_NEEDS_HUMAN);
+
     /** What orange does with a decide run's answer. */
     public enum Act { ACT, FILE_WITH_ANSWER, FILE }
 
@@ -122,6 +128,11 @@ public class InboxDecisions {
     }
 
     // ─────────────────────────── the rules ───────────────────────────
+
+    /** Whether orange decides items of {@code kind} itself ({@link #DECIDES}). */
+    public static boolean decides(String kind) {
+        return DECIDES.contains(kind);
+    }
 
     /**
      * What orange does with {@code v} (null: the run gave no decision). An escalation files, with its
@@ -244,7 +255,7 @@ public class InboxDecisions {
                         s.setRollbackOnly();
                         return "critical";
                     }
-                    attention.resolve(item.get().id(), d.answer(), ORANGE, rationale(d));
+                    resolveAsOrange(item.get(), d.answer(), rationale(d));
                     return "acted";
                 });
                 if (!"critical".equals(acted)) {
@@ -279,7 +290,7 @@ public class InboxDecisions {
                     Task t = tasks.lockForUpdate(taskId).orElse(null);
                     if (t == null || !current(t, eventId)) return null;
                     AttentionItem item = taskAttention.raise(t, why, eventId, null, null, null);
-                    attention.resolve(item.id(), d.answer().strip(), ORANGE, rationale(d));
+                    resolveAsOrange(item, d.answer().strip(), rationale(d));
                     return true;
                 });
                 if (acted == null) {
@@ -294,6 +305,12 @@ public class InboxDecisions {
             }
         }
         fileTask(taskId, eventId, why, act == Act.FILE ? null : d.answer(), view(d, act, false, threshold, failure));
+    }
+
+    /** Resolves an item as orange, only of a kind orange decides ({@link #DECIDES}). */
+    private void resolveAsOrange(AttentionItem item, String answer, String rationale) {
+        if (!decides(item.kind())) throw new IllegalStateException("orange does not decide " + item.kind() + " items");
+        attention.resolve(item.id(), answer, ORANGE, rationale);
     }
 
     // ─────────────────────────── filing ───────────────────────────

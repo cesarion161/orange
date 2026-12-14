@@ -1,0 +1,365 @@
+package com.ai.orange.deploy;
+
+import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
+import static com.ai.orange.db.jooq.Tables.CHATS;
+import static com.ai.orange.db.jooq.Tables.CHAT_ACTIONS;
+import static com.ai.orange.db.jooq.Tables.DEPLOYS;
+import static com.ai.orange.db.jooq.Tables.RUNS;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.ai.orange.TestcontainersConfiguration;
+import com.ai.orange.attention.AttentionItem;
+import com.ai.orange.attention.AttentionRepository;
+import com.ai.orange.attention.AttentionService;
+import com.ai.orange.chat.Chat;
+import com.ai.orange.chat.ChatAction;
+import com.ai.orange.chat.ChatRepository;
+import com.ai.orange.inbox.InboxDecisions;
+import com.ai.orange.json.Json;
+import com.ai.orange.mcp.McpTestClient;
+import com.ai.orange.mcp.RunTokens;
+import com.ai.orange.mcp.SteeringMcpConfig;
+import com.ai.orange.project.Project;
+import com.ai.orange.project.ProjectService;
+import com.ai.orange.project.SpaceService;
+import com.ai.orange.repo.FakeGithub;
+import com.ai.orange.repo.RepoKey;
+import com.ai.orange.run.Run;
+import com.ai.orange.run.RunKind;
+import com.ai.orange.run.RunRepository;
+import com.ai.orange.run.RunTestSupport;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.jooq.DSLContext;
+import org.jooq.JSONB;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/**
+ * The deploy record, head detection and asking (R7 spec §5.1–§5.3): a new head of the self-deploy project's
+ * base branch on GitHub becomes a deploy, approved by the rule or held for the user's tap. A directory of
+ * bare repositories stands in for GitHub; the deployed head is a {@code laptop} row or the DEPLOYED file.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "orange.api.token=t0ken")
+@Import({TestcontainersConfiguration.class, DeployServiceIT.Steps.class})
+class DeployServiceIT {
+
+    static final FakeGithub GITHUB = new FakeGithub(RunTestSupport.tempDir("deploy-gh-"));
+    static final Path DEPLOYED = RunTestSupport.tempDir("deploy-file-").resolve("DEPLOYED");
+    static final String MIGRATION = "orange/src/main/resources/db/migration/V99__x.sql";
+    /** Whether the test step takes an approved deploy on to building. */
+    static final AtomicBoolean BUILDS = new AtomicBoolean();
+
+    @DynamicPropertySource
+    static void props(DynamicPropertyRegistry r) {
+        RunTestSupport.register(r, RunTestSupport.tempDir("deploy-runs-"), RunTestSupport.baseRepo(),
+                RunTestSupport.tempDir("deploy-wt-"));
+        r.add("orange.repos.root", () -> RunTestSupport.tempDir("deploy-mirrors-").toString());
+        r.add("orange.repos.github-url", GITHUB::url);
+        r.add("orange.deploy.deployed-file", DEPLOYED::toString);
+    }
+
+    /** Stands in for the steps of later tasks: approved → building, when switched on. */
+    @TestConfiguration
+    static class Steps {
+        @Bean
+        DeployStep testBuild() {
+            return new DeployStep() {
+                @Override
+                public String from() {
+                    return Deploy.APPROVED;
+                }
+
+                @Override
+                public Optional<String> start(Deploy deploy) {
+                    return BUILDS.get() ? Optional.of(Deploy.BUILDING) : Optional.empty();
+                }
+            };
+        }
+    }
+
+    @LocalServerPort int port;
+    @Autowired DeployService service;
+    @Autowired DeployRepository deploys;
+    @Autowired ProjectService projects;
+    @Autowired SpaceService space;
+    @Autowired AttentionService attention;
+    @Autowired AttentionRepository items;
+    @Autowired ChatRepository chats;
+    @Autowired RunRepository runs;
+    @Autowired DSLContext dsl;
+
+    final List<Project> made = new ArrayList<>();
+    final List<UUID> runIds = new ArrayList<>();
+
+    @AfterEach
+    void clean() throws Exception {
+        BUILDS.set(false);
+        Files.deleteIfExists(DEPLOYED);
+        for (Project p : made) {
+            dsl.deleteFrom(DEPLOYS).where(DEPLOYS.PROJECT_ID.eq(p.id())).execute();
+            dsl.deleteFrom(ATTENTION_ITEMS).where(ATTENTION_ITEMS.PROJECT_ID.eq(p.id())).execute();
+            projects.update(p.id(), null, Project.ARCHIVED, null);
+        }
+        dsl.deleteFrom(RUNS).where(RUNS.ID.in(runIds)).execute();
+    }
+
+    record Self(Project project, RepoKey key, String deployed) {}
+
+    /** A project on a fake GitHub repo with {@code self-deploy} set; its first head is the deployed one. */
+    Self self(String selfDeploy, boolean laptopRow) throws Exception {
+        String name = "deploy-" + UUID.randomUUID().toString().substring(0, 8);
+        RepoKey key = GITHUB.create("me/" + name);
+        Project p = projects.create(name, null);
+        made.add(p);
+        projects.addGithubRepo(p.id(), key);
+        if (selfDeploy != null) {
+            space.setConvention(p.id(), null, "self-deploy", Json.mapper().valueToTree(selfDeploy),
+                    SpaceService.Author.USER);
+        }
+        space.setConvention(p.id(), null, "risk-paths", Json.mapper().readTree("[\"deploy/**\"]"),
+                SpaceService.Author.USER);
+        String head = GITHUB.head(key, "main");
+        if (laptopRow) laptop(p, head);
+        return new Self(p, key, head);
+    }
+
+    void laptop(Project p, String head) {
+        dsl.insertInto(DEPLOYS).set(DEPLOYS.PROJECT_ID, p.id()).set(DEPLOYS.HEAD_SHA, head)
+                .set(DEPLOYS.STATUS, Deploy.LAPTOP).execute();
+    }
+
+    List<Deploy> rows(Self s) {
+        return deploys.ofProject(s.project().id(), 50);
+    }
+
+    Deploy fresh(Deploy d) {
+        return deploys.findById(d.id()).orElseThrow();
+    }
+
+    List<AttentionItem> openItems(Self s) {
+        return items.findUnresolved(List.of(AttentionItem.DEPLOY_APPROVAL)).stream()
+                .filter(i -> s.project().id().equals(i.projectId())).toList();
+    }
+
+    @Test
+    void newHeadHarmlessDeploysByRule() throws Exception {
+        Self s = self("auto", false);
+        Files.writeString(DEPLOYED, s.deployed() + "\n");
+        assertThat(service.deployedHead(s.project().id())).contains(s.deployed());
+        String head = GITHUB.commit(s.key(), "main", "README.md", "# changed\n");
+
+        Deploy d = service.check(s.project().id()).orElseThrow();
+
+        assertThat(d.headSha()).isEqualTo(head);
+        assertThat(d.fromSha()).isEqualTo(s.deployed());
+        assertThat(d.status()).isEqualTo(Deploy.APPROVED);
+        assertThat(d.reason()).isEqualTo("auto");
+        assertThat(d.approvedBy()).isEqualTo(Deploy.BY_RULE);
+        assertThat(d.hasMigration()).isFalse();
+        assertThat(openItems(s)).isEmpty();
+        assertThat(service.check(s.project().id())).as("a head is requested once").isEmpty();
+        assertThat(rows(s)).hasSize(1);
+    }
+
+    @Test
+    void migrationAsks() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
+
+        Deploy asked = service.check(s.project().id()).orElseThrow();
+
+        assertThat(asked.status()).isEqualTo(Deploy.ASKING);
+        assertThat(asked.reason()).isEqualTo("migration");
+        assertThat(asked.hasMigration()).isTrue();
+        AttentionItem item = openItems(s).getFirst();
+        assertThat(openItems(s)).hasSize(1);
+        assertThat(item.urgency()).isEqualTo(AttentionItem.URGENT);
+        assertThat(item.body()).contains("V99__x.sql").contains(asked.headSha().substring(0, 12))
+                .contains("gh: " + MIGRATION);
+        assertThat(asked.attentionId()).isEqualTo(item.id());
+
+        attention.resolve(item.id(), "approve", "user");
+        Deploy approved = fresh(asked);
+        assertThat(approved.status()).isEqualTo(Deploy.APPROVED);
+        assertThat(approved.approvedBy()).isEqualTo(Deploy.BY_ITEM);
+        assertThat(approved.approvedAt()).isNotNull();
+
+        GITHUB.commit(s.key(), "main", "a.txt", "a\n");
+        Deploy second = service.check(s.project().id()).orElseThrow();
+        assertThat(second.status()).isEqualTo(Deploy.ASKING);
+        attention.resolve(openItems(s).getFirst().id(), "drop", "user");
+        assertThat(fresh(second).status()).isEqualTo(Deploy.DROPPED);
+
+        GITHUB.commit(s.key(), "main", "b.txt", "b\n");
+        Deploy third = service.check(s.project().id()).orElseThrow();
+        attention.resolve(openItems(s).getFirst().id(), "not before the release on Monday", "user");
+        assertThat(fresh(third).status()).isEqualTo(Deploy.DROPPED);
+        assertThat(fresh(third).note()).isEqualTo("not before the release on Monday");
+        assertThat(fresh(approved).status()).as("the approved one stays").isEqualTo(Deploy.APPROVED);
+    }
+
+    @Test
+    void unknownBaseAsks() throws Exception {
+        Self s = self("auto", false);
+        laptop(s.project(), "0123456789abcdef0123456789abcdef01234567");
+        GITHUB.commit(s.key(), "main", "README.md", "# changed\n");
+
+        Deploy d = service.check(s.project().id()).orElseThrow();
+
+        assertThat(d.status()).isEqualTo(Deploy.ASKING);
+        assertThat(d.reason()).isEqualTo("unknown_base");
+        assertThat(d.hasMigration()).as("an unread diff may hold one").isTrue();
+        assertThat(openItems(s)).singleElement().satisfies(i -> assertThat(i.body()).contains("0123456789ab"));
+    }
+
+    @Test
+    void newerHeadSupersedes() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", "deploy/run.sh", "echo\n");
+        Deploy first = service.check(s.project().id()).orElseThrow();
+        assertThat(first.reason()).isEqualTo("guard");
+        AttentionItem firstItem = openItems(s).getFirst();
+
+        GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
+        Deploy second = service.check(s.project().id()).orElseThrow();
+
+        assertThat(fresh(first).status()).isEqualTo(Deploy.SUPERSEDED);
+        assertThat(items.findById(firstItem.id()).orElseThrow().status()).isEqualTo(AttentionItem.RESOLVED);
+        assertThat(second.status()).isEqualTo(Deploy.ASKING);
+        assertThat(second.fromSha()).as("read from the deployed head").isEqualTo(s.deployed());
+        assertThat(second.reason()).isEqualTo("migration");
+        assertThat(openItems(s)).singleElement().satisfies(i -> {
+            assertThat(i.id()).isNotEqualTo(firstItem.id());
+            assertThat(i.body()).contains("deploy/run.sh").contains("V99__x.sql")
+                    .contains("migration").contains("guard");
+        });
+    }
+
+    @Test
+    void onlyOnePastApproved() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", "a.txt", "a\n");
+        Deploy first = service.check(s.project().id()).orElseThrow();
+        assertThat(first.status()).isEqualTo(Deploy.APPROVED);
+        BUILDS.set(true);
+        service.advance(first.id());
+        assertThat(fresh(first).status()).isEqualTo(Deploy.BUILDING);
+
+        GITHUB.commit(s.key(), "main", "b.txt", "b\n");
+        Deploy second = service.check(s.project().id()).orElseThrow();
+        service.advance(second.id());
+
+        assertThat(fresh(second).status()).as("waits while one is building").isEqualTo(Deploy.APPROVED);
+        dsl.update(DEPLOYS).set(DEPLOYS.STATUS, Deploy.HEALTHY).where(DEPLOYS.ID.eq(first.id())).execute();
+        assertThat(service.deployedHead(s.project().id())).contains(first.headSha());
+        service.advance(second.id());
+        assertThat(fresh(second).status()).isEqualTo(Deploy.BUILDING);
+    }
+
+    @Test
+    void offDoesNothing() throws Exception {
+        Self off = self("off", true);
+        Self unset = self(null, true);
+        GITHUB.commit(off.key(), "main", "a.txt", "a\n");
+        GITHUB.commit(unset.key(), "main", "a.txt", "a\n");
+
+        assertThat(service.check(off.project().id())).isEmpty();
+        assertThat(service.check(unset.project().id())).isEmpty();
+        assertThatThrownBy(() -> service.request(off.project().id(), GITHUB.head(off.key(), "main")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(rows(off)).extracting(Deploy::status).containsOnly(Deploy.LAPTOP);
+        assertThat(rows(unset)).extracting(Deploy::status).containsOnly(Deploy.LAPTOP);
+    }
+
+    @Test
+    void otherProjectsIgnored() throws Exception {
+        Self mine = self("auto", true);
+        Self other = self(null, true);
+        GITHUB.commit(mine.key(), "main", "a.txt", "a\n");
+        GITHUB.commit(other.key(), "main", "a.txt", "a\n");
+
+        service.sweep();
+
+        assertThat(rows(mine)).extracting(Deploy::status).containsExactlyInAnyOrder(Deploy.LAPTOP, Deploy.APPROVED);
+        assertThat(rows(other)).extracting(Deploy::status).containsOnly(Deploy.LAPTOP);
+    }
+
+    @Test
+    void chatApproveNeedsTap() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
+        Deploy asked = service.check(s.project().id()).orElseThrow();
+        AttentionItem item = openItems(s).getFirst();
+        Chat chat = chats.create("deploy-chat-" + UUID.randomUUID(), Chat.USER, null, null, null);
+        try {
+            String token = RunTokens.newToken();
+            Run run = runs.insertRunning(RunKind.CHAT, "chat", null, "w", Duration.ofMinutes(5),
+                    JSONB.valueOf("{\"chat_id\":\"" + chat.id() + "\"}"));
+            runIds.add(run.id());
+            runs.recordRoute(run.id(), "medium", "claude-sonnet-5-5", "medium", "claude-code", "subscription",
+                    new BigDecimal("4"), null, RunTokens.hash(token), null);
+            McpTestClient fromChat = new McpTestClient(url(), token);
+            fromChat.initialize();
+            ObjectNode args = Json.mapper().createObjectNode().put("id", item.id().toString()).put("answer", "approve");
+
+            JsonNode res = fromChat.callTool("orange_resolve", args);
+
+            assertThat(McpTestClient.failed(res)).as(res.toString()).isFalse();
+            JsonNode answer = Json.mapper().readTree(McpTestClient.text(res));
+            assertThat(answer.path("status").asText()).isEqualTo("needs_confirmation");
+            assertThat(answer.path("summary").asText()).contains("deploy");
+            assertThat(fresh(asked).status()).as("nothing acted").isEqualTo(Deploy.ASKING);
+            assertThat(dsl.selectFrom(CHAT_ACTIONS).where(CHAT_ACTIONS.CHAT_ID.eq(chat.id())).fetch())
+                    .singleElement().satisfies(a -> assertThat(a.getStatus()).isEqualTo(ChatAction.PENDING));
+
+            McpTestClient terminal = new McpTestClient(url(), "t0ken");
+            terminal.initialize();
+            JsonNode direct = terminal.callTool("orange_resolve", args);
+            assertThat(McpTestClient.failed(direct)).as(direct.toString()).isFalse();
+            assertThat(fresh(asked).status()).as("the API token acts at once").isEqualTo(Deploy.APPROVED);
+        } finally {
+            dsl.deleteFrom(CHATS).where(CHATS.ID.eq(chat.id())).execute();
+        }
+    }
+
+    @Test
+    void inboxNeverDecidesDeploy() throws Exception {
+        assertThat(InboxDecisions.decides(AttentionItem.DEPLOY_APPROVAL)).isFalse();
+        assertThat(InboxDecisions.decides(AttentionItem.PLAN_APPROVAL)).isTrue();
+
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
+        Deploy asked = service.check(s.project().id()).orElseThrow();
+        AttentionItem item = openItems(s).getFirst();
+
+        assertThatThrownBy(() -> attention.resolve(item.id(), "approve", InboxDecisions.ORANGE, "sure"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(fresh(asked).status()).isEqualTo(Deploy.ASKING);
+        assertThat(items.findById(item.id()).orElseThrow().status()).isNotEqualTo(AttentionItem.RESOLVED);
+    }
+
+    private String url() {
+        return "http://127.0.0.1:" + port + SteeringMcpConfig.PATH;
+    }
+}

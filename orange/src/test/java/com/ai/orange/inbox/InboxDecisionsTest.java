@@ -7,6 +7,7 @@ import static com.ai.orange.inbox.InboxDecisions.Subject.PLAN;
 import static com.ai.orange.inbox.InboxDecisions.Subject.TASK;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.chat.CriticalActions;
 import com.ai.orange.planner.PlanService;
 import com.ai.orange.run.RunOutcome;
@@ -99,5 +100,12 @@ class InboxDecisionsTest {
         assertThat(CriticalActions.forOrange(PLAN, note, false, true)).as("a revision note").isFalse();
         assertThat(InboxDecisions.judge(PLAN, answer(note, 0.9), 0.8, false)).isEqualTo(ACT);
         assertThat(InboxDecisions.judge(PLAN, answer("Drop.", 0.99), 0.8, false)).isEqualTo(FILE_WITH_ANSWER);
+    }
+
+    @Test
+    void neverDecidesADeploy() {
+        assertThat(InboxDecisions.decides(AttentionItem.DEPLOY_APPROVAL)).isFalse();
+        assertThat(InboxDecisions.decides(AttentionItem.PLAN_APPROVAL)).isTrue();
+        assertThat(InboxDecisions.decides(AttentionItem.TASK_NEEDS_HUMAN)).isTrue();
     }
 }

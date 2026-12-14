@@ -1,0 +1,75 @@
+package com.ai.orange.deploy;
+
+import java.util.List;
+import java.util.Set;
+
+/**
+ * The words of a {@code deploy_approval} item (R7 spec §5.2): the heads, the commits' subjects, the migrations
+ * and guard files by name, and why it asks. Pure. What came from the repo (paths, subjects) is shown one per
+ * line, with characters that would not show as themselves replaced.
+ */
+public final class DeployText {
+
+    /** The most files of one kind, and commits, an item names. */
+    static final int MAX_LINES = 30;
+    private static final int MAX_LINE = 200;
+
+    private DeployText() {}
+
+    /** What the item says about a deploy. */
+    public record Facts(String project, String branch, String head, String from, Set<String> reasons,
+                        List<String> migrations, List<String> guards, List<String> commits) {}
+
+    public static String title(Facts f) {
+        return "Deploy " + f.project() + " at " + shortSha(f.head()) + "? " + why(f.reasons().iterator().next());
+    }
+
+    public static String body(Facts f) {
+        StringBuilder s = new StringBuilder();
+        s.append("orange would replace itself with ").append(f.project()).append("'s ").append(f.branch())
+                .append(" at ").append(shortSha(f.head())).append(".\n");
+        s.append("Deployed now: ").append(f.from() == null ? "unknown" : shortSha(f.from())).append(".\n");
+        s.append("\nIt asks because:");
+        for (String r : f.reasons()) s.append("\n- ").append(why(r)).append(" (").append(r).append(")");
+        list(s, "Migrations", f.migrations());
+        list(s, "Guard files", f.guards());
+        list(s, f.from() == null ? "Latest commits" : "Commits", f.commits());
+        s.append("\n\nAnswer approve to deploy it, drop to leave it, or a note to drop it with that note.");
+        return s.toString();
+    }
+
+    /** One line for the user on why a deploy asks. */
+    static String why(String reason) {
+        return switch (reason) {
+            case "unknown_base" -> "the deployed head is not in the mirror, so the change cannot be read";
+            case "migration" -> "it changes the database (a migration)";
+            case "guard" -> "it touches guard paths";
+            case "ask" -> "self-deploy is ask: every deploy waits for you";
+            default -> reason;
+        };
+    }
+
+    private static void list(StringBuilder s, String heading, List<String> lines) {
+        if (lines.isEmpty()) return;
+        s.append("\n\n").append(heading).append(':');
+        lines.stream().limit(MAX_LINES).forEach(l -> s.append("\n- ").append(visible(l)));
+        if (lines.size() > MAX_LINES) s.append("\n- … and ").append(lines.size() - MAX_LINES).append(" more");
+    }
+
+    static String shortSha(String sha) {
+        return sha == null ? "?" : sha.substring(0, Math.min(12, sha.length()));
+    }
+
+    /** A line from the repo as shown: control and format characters as {@code ?}, at most {@value #MAX_LINE} characters. */
+    static String visible(String line) {
+        StringBuilder out = new StringBuilder();
+        line.codePoints().forEach(cp -> {
+            int type = Character.getType(cp);
+            boolean hidden = type == Character.CONTROL || type == Character.FORMAT || type == Character.SURROGATE
+                    || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR
+                    || type == Character.UNASSIGNED || type == Character.PRIVATE_USE;
+            out.appendCodePoint(hidden ? '?' : cp);
+        });
+        return out.length() > MAX_LINE ? out.substring(0, MAX_LINE) + "…" : out.toString();
+    }
+}

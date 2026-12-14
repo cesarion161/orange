@@ -889,6 +889,12 @@ public class SteeringTools {
         public Optional<CriticalActions.ProjectState> trackedProject(String repo) {
             return tasks.creation().projectOf(repo).map(SteeringTools::state);
         }
+
+        @Override
+        public Optional<String> deployApproval(UUID attentionId) {
+            return attention.find(attentionId).filter(i -> AttentionItem.DEPLOY_APPROVAL.equals(i.kind())
+                    && !AttentionItem.RESOLVED.equals(i.status())).map(AttentionItem::title);
+        }
     }
 
     private static CriticalActions.ProjectState state(Project p) {
