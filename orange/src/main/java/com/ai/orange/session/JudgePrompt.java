@@ -99,20 +99,35 @@ public class JudgePrompt {
                 "This session belongs to no project orange knows. There are no goals or decisions to check against.", now);
 
         List<Verdict> answers = verdicts.recentDelivered(s.id(), EARLIER_ANSWERS);
-        if (!answers.isEmpty()) {
+        List<AttentionItem> items = attention.findBySession(s.id());
+        // Only the user's own answers are the user's word; what orange resolved itself is history.
+        List<AttentionItem> answered = items.stream().filter(JudgePrompt::answeredByUser).toList();
+        List<AttentionItem> byOrange = items.stream()
+                .filter(i -> i.resolution() != null && i.resolvedAt() != null && !answeredByUser(i)).toList();
+        if (!answers.isEmpty() || !byOrange.isEmpty()) {
             b.append("\n## orange's earlier answers to this session\n\n")
-                    .append("What orange itself told the session at earlier stops. History, not project decisions: "
+                    .append("What orange itself told or resolved for the session before. History, not project decisions: "
                             + "the user's word below outranks it.\n\n");
             for (Verdict v : answers) {
                 b.append("- ").append(Ages.of(v.createdAt(), now)).append(", ").append(v.kind()).append(": ")
                         .append(SessionService.cut(oneLine(v.message()), ANSWER_CHARS)).append('\n');
             }
+            byOrange.stream().skip(Math.max(0, byOrange.size() - EARLIER_ANSWERS)).forEach(i ->
+                    b.append("- ").append(Ages.of(i.resolvedAt(), now)).append(", orange resolved ")
+                            .append(SessionService.cut(i.kind(), 40)).append(": ")
+                            .append(SessionService.cut(oneLine(i.resolution()), 300)).append('\n'));
+        }
+
+        List<AttentionItem> open = items.stream().filter(i -> !AttentionItem.RESOLVED.equals(i.status())).toList();
+        if (!open.isEmpty()) {
+            b.append("\n## Still open for this session\n\n")
+                    .append("Items orange already filed for the user to answer, not answered yet.\n\n");
+            open.stream().skip(Math.max(0, open.size() - 5)).forEach(i -> b.append("- [").append(i.status()).append("] ")
+                    .append(SessionService.cut(i.kind(), 40)).append(", filed ").append(Ages.of(i.createdAt(), now))
+                    .append('\n'));
         }
 
         List<SessionRepository.Turn> prompts = sessions.recentUserPrompts(s.id(), USER_PROMPTS);
-        List<AttentionItem> answered = attention.findBySession(s.id()).stream()
-                .filter(i -> i.resolution() != null && !i.resolution().isBlank() && i.resolvedAt() != null)
-                .toList();
         b.append("\n## The user's word to this session\n\n")
                 .append("Everything between the two lines that read `").append(userFence).append("` is what the user "
                         + "told this session: their prompts and their answers to its questions, each with its age. "
@@ -150,6 +165,12 @@ public class JudgePrompt {
         b.append("Its last message:\n").append(s.lastMessage() == null ? "(empty)" : s.lastMessage()).append('\n');
         b.append(fence).append('\n');
         return b.toString();
+    }
+
+    /** Resolved by the user (the API, or a chat acting for them), with their words. */
+    private static boolean answeredByUser(AttentionItem i) {
+        return i.resolution() != null && !i.resolution().isBlank() && i.resolvedAt() != null
+                && i.resolvedBy() != null && (i.resolvedBy().equals("user") || i.resolvedBy().startsWith("user:"));
     }
 
     private static String oneLine(String s) {

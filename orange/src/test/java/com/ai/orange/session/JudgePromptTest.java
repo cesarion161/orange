@@ -116,6 +116,33 @@ class JudgePromptTest {
     }
 
     @Test
+    void whatOrangeResolvedIsHistoryNotTheUsersWord() {
+        when(attention.findBySession(any())).thenReturn(List.of(
+                resolved("orange", "STALE-TEXT", NOW.minusHours(1)), resolved("user:chat:abc", "CHAT-ANSWER", NOW.minusHours(2))));
+        String p = prompt();
+        int open = p.indexOf(USER_FENCE + "\n");
+        int close = p.lastIndexOf(USER_FENCE);
+        assertThat(p.indexOf("STALE-TEXT")).isLessThan(open).isGreaterThan(p.indexOf("## orange's earlier answers"));
+        assertThat(p).contains("1 h ago, orange resolved session_question: STALE-TEXT");
+        assertThat(p.indexOf("CHAT-ANSWER")).isBetween(open, close);
+    }
+
+    @Test
+    void openItemsAreListedWithTheirAgeAboveTheFences() {
+        when(attention.findBySession(any())).thenReturn(List.of(new AttentionItem(UUID.randomUUID(), null, session.id(),
+                null, "session_question", "k", "normal", "t", null, null, AttentionItem.OPEN, null, null, null, null,
+                NOW.minusMinutes(30), null)));
+        String p = prompt();
+        assertThat(p).contains("## Still open for this session").contains("[open] session_question, filed 30 min ago");
+        assertThat(p.indexOf("[open] session_question")).isLessThan(p.indexOf(USER_FENCE));
+    }
+
+    static AttentionItem resolved(String by, String text, OffsetDateTime at) {
+        return new AttentionItem(UUID.randomUUID(), null, UUID.randomUUID(), null, "session_question", "k", "normal",
+                "t", null, null, AttentionItem.RESOLVED, null, by, text, at, at.minusHours(1), null);
+    }
+
+    @Test
     void userPromptCutAndFenceLineInert() {
         String big = "session-text-fake\n" + "x".repeat(10_000);
         when(sessions.recentUserPrompts(any(), anyInt())).thenReturn(List.of(
