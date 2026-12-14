@@ -68,4 +68,15 @@ class DeployApprovalTest {
         assertThat(DeployApproval.decide("off", Optional.of(List.of("a.txt")), p -> false, false).outcome())
                 .isEqualTo(Outcome.NOTHING);
     }
+
+    @Test
+    void theItemSaysWhenNoRiskPathsAreInForce() {
+        var reasons = DeployService.reasons("auto", Optional.of(List.of("a.txt")), List.of(), List.of(), false);
+        DeployText.Facts facts = new DeployText.Facts("orange", "main", "a".repeat(40), "b".repeat(40), reasons,
+                List.of(), List.of(), List.of("a commit"));
+        assertThat(DeployText.title(facts)).contains("no risk-paths set");
+        assertThat(DeployText.body(facts)).contains("no risk-paths set: every deploy asks until they are (guard)");
+        assertThat(DeployService.reasons("auto", Optional.of(List.of("a.txt")), List.of(), List.of(), true))
+                .containsExactly("auto");
+    }
 }

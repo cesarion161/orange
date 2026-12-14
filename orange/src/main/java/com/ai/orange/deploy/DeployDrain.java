@@ -37,6 +37,12 @@ public class DeployDrain implements DeployStep {
 
     private static final Logger log = LoggerFactory.getLogger(DeployDrain.class);
     static final long SWEEP_MS = 10_000;
+    /**
+     * Runs the drain does not wait for: chat replies and briefs are short and safe to cut, and the restart reaps them
+     * ({@code coordinator_restart}, which does not count).
+     */
+    static final java.util.Set<com.ai.orange.run.RunKind> UNCOUNTED =
+            java.util.Set.of(com.ai.orange.run.RunKind.CHAT, com.ai.orange.run.RunKind.BRIEF);
 
     private final DeployRepository deploys;
     private final RunRepository runs;
@@ -130,7 +136,8 @@ public class DeployDrain implements DeployStep {
         draining = true;
         // No claim is half-way while the runs are counted: one that began before the hold was committed is counted.
         hold.lockExclusive();
-        List<Run> running = runs.findRunning().stream().filter(r -> !r.id().equals(d.runId())).toList();
+        List<Run> running = runs.findRunning().stream().filter(r -> !r.id().equals(d.runId()))
+                .filter(r -> !UNCOUNTED.contains(r.kind())).toList();
         if (running.isEmpty()) {
             log.info("deploy {}: drained; ready for the supervisor", d.id());
             return Optional.of(Deploy.READY);
@@ -167,6 +174,8 @@ public class DeployDrain implements DeployStep {
         try {
             service.getObject().stopAll(DeployService.DISABLED_NOTE);
             hold.clearStale();
+            // A deploying one is root's and goes on: if it never ends, the user still hears of it.
+            service.getObject().checkStuck();
         } catch (RuntimeException e) {
             log.warn("deploy: could not drop the deploys of a disabled orange.deploy: {}", e.toString());
         }

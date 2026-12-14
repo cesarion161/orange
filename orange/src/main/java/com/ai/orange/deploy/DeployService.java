@@ -210,7 +210,7 @@ public class DeployService implements AttentionResolver {
 
         Optional<List<String>> files = from == null ? Optional.empty() : mirrors.changedFiles(t.key(), from, headSha);
         Predicate<String> guard = f -> riskPaths.anyRisky(projectId, List.of(f));
-        boolean hasGuards = !work.riskPaths(projectId).isEmpty();
+        boolean hasGuards = riskPaths.inForce(projectId);
         DeployApproval.Decision decision = DeployApproval.decide(convention, files, guard, hasGuards);
         List<String> migrations = files.map(fs -> fs.stream().filter(DeployApproval::isMigration).toList())
                 .orElse(List.of());
@@ -356,6 +356,10 @@ public class DeployService implements AttentionResolver {
      *                                  GitHub repo, or GitHub lacks its base branch
      */
     public Now deployNow() {
+        if (!props.enabled()) {
+            throw new IllegalArgumentException("orange.deploy.enabled is false on this host: orange deploys nothing "
+                    + "(set ORANGE_DEPLOY_ENABLED=true and restart orange to deploy again)");
+        }
         List<Project> self = selfDeployProjects();
         if (self.isEmpty()) {
             throw new IllegalArgumentException("no project deploys itself: self-deploy is off for every project. "
@@ -480,6 +484,10 @@ public class DeployService implements AttentionResolver {
         if (d == null || !Deploy.ASKING.equals(d.status())) return;
         String a = answer == null ? "" : answer.strip();
         if (PlanService.approves(a)) {
+            if (!props.enabled()) {
+                throw new IllegalArgumentException("orange.deploy.enabled is false on this host, so nothing deploys: "
+                        + "answer drop to leave this one");
+            }
             if (turnedOff(d)) {
                 throw new IllegalArgumentException("self-deploy is off for this project, so nothing deploys: the "
                         + "user turns it on (orange_set key=self-deploy value=auto or ask) and then asks again with "
@@ -586,15 +594,18 @@ public class DeployService implements AttentionResolver {
     }
 
     /**
-     * The user's resume: a {@code ready} deploy the supervisor has not taken ends {@code dropped} ("dropped by
-     * orange_resume") and its hold is lifted, so orange goes on without the supervisor. A {@code deploying} one is
-     * the supervisor's and is not touched.
+     * The user's resume: a {@code ready} deploy the supervisor has not taken for {@code orange.deploy.ready-stuck-after}
+     * ends {@code dropped} ("dropped by orange_resume") and its hold is lifted, so orange goes on without the
+     * supervisor; a deploy ready for less is left for the supervisor's next tick. A {@code deploying} one is the
+     * supervisor's and is not touched.
      *
      * @return what it did: the deploys it dropped and those still deploying
      */
     public Resumed resume() {
         List<Deploy> dropped = new ArrayList<>();
+        OffsetDateTime stuckSince = OffsetDateTime.now().minus(props.readyStuckAfter());
         for (Deploy d : deploys.inStatus(List.of(Deploy.READY))) {
+            if (d.updatedAt().isAfter(stuckSince)) continue;
             if (end(d.id(), RESUME_NOTE, Set.of(Deploy.READY))) dropped.add(d);
         }
         return new Resumed(dropped, deploys.inStatus(List.of(Deploy.DEPLOYING)));

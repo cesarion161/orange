@@ -270,7 +270,7 @@ orange:
     # all the same, and the restart reaps what still runs.
     drain-max: 30m
     # A deploy ready this long (the supervisor has not taken it) or deploying this long files an urgent deploy_stuck
-    # item; orange_resume ends a ready one.
+    # item; orange_resume ends a deploy ready for longer than ready-stuck-after.
     ready-stuck-after: 5m
     deploying-stuck-after: 70m
   integration:

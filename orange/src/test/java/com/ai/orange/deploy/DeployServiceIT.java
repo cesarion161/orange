@@ -371,7 +371,7 @@ class DeployServiceIT {
     }
 
     @Test
-    void chatApproveNeedsTap() throws Exception {
+    void onlyTheInboxTapApprovesADeploy() throws Exception {
         Self s = self("auto", true);
         GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
         Deploy asked = service.check(s.project().id()).orElseThrow();
@@ -390,22 +390,38 @@ class DeployServiceIT {
 
             JsonNode res = fromChat.callTool("orange_resolve", args);
 
-            assertThat(McpTestClient.failed(res)).as(res.toString()).isFalse();
-            JsonNode answer = Json.mapper().readTree(McpTestClient.text(res));
-            assertThat(answer.path("status").asText()).isEqualTo("needs_confirmation");
-            assertThat(answer.path("summary").asText()).contains("deploy");
+            assertThat(McpTestClient.failed(res)).as("a chat is refused: no card to confirm").isTrue();
+            assertThat(McpTestClient.text(res)).contains(com.ai.orange.chat.CriticalActions.DEPLOY_TAP_ONLY);
             assertThat(fresh(asked).status()).as("nothing acted").isEqualTo(Deploy.ASKING);
-            assertThat(dsl.selectFrom(CHAT_ACTIONS).where(CHAT_ACTIONS.CHAT_ID.eq(chat.id())).fetch())
-                    .singleElement().satisfies(a -> assertThat(a.getStatus()).isEqualTo(ChatAction.PENDING));
+            assertThat(dsl.selectFrom(CHAT_ACTIONS).where(CHAT_ACTIONS.CHAT_ID.eq(chat.id())).fetch()).isEmpty();
 
             McpTestClient terminal = new McpTestClient(url(), "t0ken");
             terminal.initialize();
             JsonNode direct = terminal.callTool("orange_resolve", args);
-            assertThat(McpTestClient.failed(direct)).as(direct.toString()).isFalse();
-            assertThat(fresh(asked).status()).as("the API token acts at once").isEqualTo(Deploy.APPROVED);
+            assertThat(McpTestClient.failed(direct)).as("the steering tab is refused too").isTrue();
+            assertThat(McpTestClient.text(direct)).contains(com.ai.orange.chat.CriticalActions.DEPLOY_TAP_ONLY);
+            assertThat(fresh(asked).status()).isEqualTo(Deploy.ASKING);
+
+            // The web inbox's tap (POST /attention/{id}/resolve) approves it.
+            attention.resolve(item.id(), "approve", "user");
+            assertThat(fresh(asked).status()).isEqualTo(Deploy.APPROVED);
         } finally {
             dsl.deleteFrom(CHATS).where(CHATS.ID.eq(chat.id())).execute();
         }
+    }
+
+    @Test
+    void theSteeringTabMayDropADeploy() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
+        Deploy asked = service.check(s.project().id()).orElseThrow();
+        AttentionItem item = openItems(s).getFirst();
+
+        JsonNode res = steer("orange_resolve", Json.mapper().createObjectNode().put("id", item.id().toString())
+                .put("answer", "drop"));
+
+        assertThat(McpTestClient.failed(res)).as(res.toString()).isFalse();
+        assertThat(fresh(asked).status()).isEqualTo(Deploy.DROPPED);
     }
 
     @Test
@@ -690,18 +706,14 @@ class DeployServiceIT {
     }
 
     @Test
-    void autoWithoutRiskPathsAsksForEveryDeploy() throws Exception {
+    void theGlobalRiskPathsAreInForceWithoutTheProjectsOwn() throws Exception {
         Self s = self("auto", true, false);
         GITHUB.commit(s.key(), "main", "README.md", "# changed\n");
 
         Deploy d = service.check(s.project().id()).orElseThrow();
 
-        assertThat(d.status()).isEqualTo(Deploy.ASKING);
-        assertThat(d.reason()).isEqualTo("guard");
-        assertThat(openItems(s)).singleElement().satisfies(i -> {
-            assertThat(i.title()).contains("no risk-paths set");
-            assertThat(i.body()).contains("no risk-paths set: every deploy asks until they are (guard)");
-        });
+        assertThat(d.status()).as("orange.routing.risk.paths guard it").isEqualTo(Deploy.APPROVED);
+        assertThat(d.reason()).isEqualTo("auto");
     }
 
     @Test
@@ -779,6 +791,8 @@ class DeployServiceIT {
         UUID fresh = rowAt(s.project(), sha(30), Deploy.READY, Duration.ofMinutes(1));
         drain.sweep();
         assertThat(stuckItem(fresh)).as("not yet: ready for a minute").isEmpty();
+        assertThat(service.resume().dropped()).as("a fresh ready deploy is the supervisor's next tick's").isEmpty();
+        assertThat(deploys.findById(fresh).orElseThrow().status()).isEqualTo(Deploy.READY);
         dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(fresh)).execute();
 
         UUID ready = rowAt(s.project(), sha(31), Deploy.READY, Duration.ofMinutes(6));
@@ -870,6 +884,39 @@ class DeployServiceIT {
         } finally {
             dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
         }
+    }
+
+    /** A DeployService over {@link #disabledProps()}: what orange is with {@code orange.deploy.enabled} false. */
+    @Autowired com.ai.orange.project.ProjectRepository projectRows;
+    @Autowired com.ai.orange.project.WorkConventions work;
+    @Autowired com.ai.orange.routing.RiskPaths riskPaths;
+    @Autowired org.springframework.beans.factory.ObjectProvider<DeployStep> steps;
+    @Autowired org.springframework.transaction.PlatformTransactionManager txManager;
+
+    DeployService disabledService() {
+        return new DeployService(deploys, disabledProps(), projectRows, projects, work, mirrors, riskPaths, attention,
+                items, runs, steps, hold, txManager);
+    }
+
+    @Test
+    void aDisabledOrangeDeployRefusesToDeployAndStillFilesAStuckDeploying() throws Exception {
+        Self s = self("auto", true);
+        GITHUB.commit(s.key(), "main", MIGRATION, "create table x();\n");
+        Deploy asked = service.check(s.project().id()).orElseThrow();
+        DeployService off = disabledService();
+
+        assertThatThrownBy(off::deployNow).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("orange.deploy.enabled is false");
+        AttentionItem item = openItems(s).getFirst();
+        assertThatThrownBy(() -> new org.springframework.transaction.support.TransactionTemplate(txManager)
+                .executeWithoutResult(t -> off.onResolve(item, "approve"))).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("orange.deploy.enabled is false");
+        assertThat(fresh(asked).status()).isEqualTo(Deploy.ASKING);
+
+        UUID deploying = rowAt(s.project(), sha(70), Deploy.DEPLOYING, Duration.ofMinutes(71));
+        drain.with(disabledProps()).tick();
+        assertThat(deploys.findById(deploying).orElseThrow().status()).isEqualTo(Deploy.DEPLOYING);
+        assertThat(stuckItem(deploying)).as("a deploying one that never ends is still told").isPresent();
     }
 
     @Test

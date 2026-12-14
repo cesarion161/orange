@@ -231,6 +231,18 @@ class DeployHoldIT {
     }
 
     @Test
+    void chatRepliesAndBriefsDoNotHoldTheDrain() {
+        running(RunKind.CHAT);
+        running(RunKind.BRIEF);
+        Deploy d = deploy(Deploy.BUILT);
+
+        service.advance(d.id());
+        drain.sweep();
+
+        assertThat(status(d)).as("short and safe to cut: the restart reaps them").isEqualTo(Deploy.READY);
+    }
+
+    @Test
     void theDeploysOwnBuildDoesNotHoldTheDrain() {
         Run build = running(RunKind.IMPLEMENT);
         Deploy d = deploy(Deploy.BUILT);
