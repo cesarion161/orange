@@ -64,11 +64,6 @@ public class RoutingTable {
      * path with a leading {@code /}, so {@code **}{@code /auth/**} covers a top-level {@code auth/}
      * directory as well as nested ones.
      */
-    /** Whether {@code orange.routing.risk.paths} names any glob. */
-    public boolean hasRiskPaths() {
-        return !riskMatchers.isEmpty();
-    }
-
     public boolean isRiskPath(String repoRelativePath) {
         Path plain = Path.of(repoRelativePath);
         Path rooted = Path.of("/" + repoRelativePath);

@@ -147,8 +147,8 @@ it (healthy within 180 s, still healthy after 120 s more). A version that is not
 (the previous jar, and the database from the dump) with a push. Under `auto` a change that adds a
 migration or touches a guard path (the project's `risk-paths`), or whose diff cannot be read, asks you
 first with one `deploy_approval` item; under `ask` every deploy does, and so does `auto` while the
-project has no risk paths in force, neither its own `risk-paths` nor the global `orange.routing.risk.paths`
-("no risk-paths set: every deploy asks until they are"). A deploy is approved only with a tap in the web
+project has no `risk-paths` convention of its own in force (the global defaults and
+`orange.routing.risk.paths` do not count: "no risk-paths set: every deploy asks until they are"). A deploy is approved only with a tap in the web
 inbox, never from a chat or the steering tab (they may drop one). orange is
 down for about a minute per deploy.
 

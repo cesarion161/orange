@@ -706,14 +706,25 @@ class DeployServiceIT {
     }
 
     @Test
-    void theGlobalRiskPathsAreInForceWithoutTheProjectsOwn() throws Exception {
+    void autoWithoutTheProjectsOwnRiskPathsAsksForEveryDeploy() throws Exception {
+        // Only orange.routing.risk.paths and the global defaults: they do not guard orange's own deploy.
         Self s = self("auto", true, false);
         GITHUB.commit(s.key(), "main", "README.md", "# changed\n");
 
         Deploy d = service.check(s.project().id()).orElseThrow();
 
-        assertThat(d.status()).as("orange.routing.risk.paths guard it").isEqualTo(Deploy.APPROVED);
-        assertThat(d.reason()).isEqualTo("auto");
+        assertThat(d.status()).isEqualTo(Deploy.ASKING);
+        assertThat(d.reason()).isEqualTo("guard");
+        assertThat(openItems(s)).singleElement().satisfies(i ->
+                assertThat(i.body()).contains("no risk-paths set: every deploy asks until they are (guard)"));
+
+        // Its own risk-paths in force: the next head goes by the rule.
+        space.setConvention(s.project().id(), null, "risk-paths", Json.mapper().readTree("[\"deploy/**\"]"),
+                SpaceService.Author.USER);
+        GITHUB.commit(s.key(), "main", "b.txt", "b\n");
+        Deploy next = service.check(s.project().id()).orElseThrow();
+        assertThat(next.status()).isEqualTo(Deploy.APPROVED);
+        assertThat(next.reason()).isEqualTo("auto");
     }
 
     @Test

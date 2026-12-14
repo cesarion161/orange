@@ -52,12 +52,6 @@ public class RiskPaths {
         return changed(repo, from, to).map(names -> anyRisky(projectIdOrNull, names)).orElse(true);
     }
 
-    /** Whether any risk path is in force for the project: a global one, or one of the project's own. */
-    public boolean inForce(UUID projectIdOrNull) {
-        return routing.hasRiskPaths()
-                || projectIdOrNull != null && !projectPaths.apply(projectIdOrNull).isEmpty();
-    }
-
     /** Whether one of {@code paths} is a risk path: a global one, or one of the project's (none for no project). */
     public boolean anyRisky(UUID projectIdOrNull, List<String> paths) {
         if (paths.stream().anyMatch(routing::isRiskPath)) return true;

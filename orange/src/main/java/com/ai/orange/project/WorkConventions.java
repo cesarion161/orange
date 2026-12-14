@@ -109,6 +109,14 @@ public class WorkConventions {
      * The project's {@code risk-paths}: globs that add to {@code orange.routing.risk.paths} (R5 spec §7.4). None
      * when unset or for no project.
      */
+    /**
+     * The project's own {@code risk-paths} in force: neither the global convention nor
+     * {@code orange.routing.risk.paths}. What guards orange's own deploy under {@code auto} (R7 spec §5.2).
+     */
+    public List<String> ownRiskPaths(UUID projectId) {
+        return conventions.projectOwn(RISK_PATHS, projectId).map(WorkConventions::riskPathList).orElse(List.of());
+    }
+
     public List<String> riskPaths(UUID projectId) {
         if (projectId == null) return List.of();
         return conventions.resolve(RISK_PATHS, projectId, null).map(WorkConventions::riskPathList).orElse(List.of());

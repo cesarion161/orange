@@ -32,8 +32,9 @@ public final class DeployApproval {
      * @param changedFiles the files the diff from the deployed head to the new head changes; empty when it cannot
      *                     be read (the deployed head is not in the mirror)
      * @param isGuard      whether a path is one of the project's guard ({@code risk-paths}) paths
-     * @param hasGuards    whether the project has {@code risk-paths} of its own in force: without them nothing
-     *                     guards orange's own deploy, so {@code auto} asks for every deploy ({@code guard})
+     * @param hasGuards    whether the project has a {@code risk-paths} convention of its own in force (not the
+     *                     global one, not {@code orange.routing.risk.paths}): without it {@code auto} asks for every
+     *                     deploy ({@code guard})
      */
     public static Decision decide(String convention, Optional<List<String>> changedFiles, Predicate<String> isGuard,
                                   boolean hasGuards) {

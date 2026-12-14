@@ -210,7 +210,7 @@ public class DeployService implements AttentionResolver {
 
         Optional<List<String>> files = from == null ? Optional.empty() : mirrors.changedFiles(t.key(), from, headSha);
         Predicate<String> guard = f -> riskPaths.anyRisky(projectId, List.of(f));
-        boolean hasGuards = riskPaths.inForce(projectId);
+        boolean hasGuards = !work.ownRiskPaths(projectId).isEmpty();
         DeployApproval.Decision decision = DeployApproval.decide(convention, files, guard, hasGuards);
         List<String> migrations = files.map(fs -> fs.stream().filter(DeployApproval::isMigration).toList())
                 .orElse(List.of());

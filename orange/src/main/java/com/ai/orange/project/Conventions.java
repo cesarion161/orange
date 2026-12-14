@@ -41,6 +41,12 @@ public class Conventions {
         return global(key);
     }
 
+    /** The project's own value in force (no session's, no global default); empty when the project has none. */
+    public Optional<JsonNode> projectOwn(String key, UUID projectId) {
+        if (projectId == null) return Optional.empty();
+        return space.activeConvention(projectId, null, key).map(Conventions::value);
+    }
+
     /** When the value in force was set; empty for a built-in default. */
     public Optional<java.time.OffsetDateTime> setAt(String key, UUID projectId, UUID sessionId) {
         if (projectId == null || GLOBAL_ONLY.contains(key)) return Optional.empty();
