@@ -122,6 +122,7 @@ public final class CriticalActions {
     static final String EVIDENCE = "evidence";
     static final String EVIDENCE_DOCKER = "evidence-docker";
     static final String RISK_PATHS = "risk-paths";
+    static final String WORKER_IMAGE = "worker-image";
     /**
      * The conventions that guard what reaches the user's repos: dropping one waits for a tap. Not
      * {@code evidence-docker}: dropping it takes Docker away from evidence again, which tightens.
@@ -252,8 +253,8 @@ public final class CriticalActions {
 
     /**
      * Accepting a proposed {@code evidence-docker} or {@code risk-paths} is the same change as setting it: on
-     * true, or a list that lacks an entry in force, it waits for a tap. ({@code worker-image}'s value is refused
-     * by the space itself, on an accept as on a set.)
+     * true, or a list that lacks an entry in force, it waits for a tap; so does a {@code worker-image} other than
+     * {@code default} (a value no image can be is refused by the space itself, on an accept as on a set).
      */
     private static Verdict proposal(UUID id, Lookups lookups) {
         Optional<Proposed> p = lookups.proposedConvention(id);
@@ -262,6 +263,11 @@ public final class CriticalActions {
         if (EVIDENCE_DOCKER.equals(key) && dockerOn(p.get().value())) {
             return Verdict.of("accept the proposal (" + id + ") to set evidence-docker to true: its evidence commands "
                     + "run with Docker, in a sysbox container");
+        }
+        if (WORKER_IMAGE.equals(key) && !isDefaultImage(p.get().value())) {
+            return Verdict.of("accept the proposal (" + id + ") to set worker-image to "
+                    + (p.get().value() == null ? "nothing" : bounded(p.get().value()))
+                    + ": every run of the project, and its evidence, starts from that image");
         }
         if (RISK_PATHS.equals(key) && p.get().active() != null) {
             List<String> removed = removed(p.get().active(), p.get().value());
@@ -321,22 +327,33 @@ public final class CriticalActions {
         String key = text(args, "key").toLowerCase(Locale.ROOT);
         JsonNode value = args == null ? null : args.get("value");
         if (RISK_PATHS.equals(key)) return riskPaths(args, value, lookups);
-        boolean typable = "base-branch".equals(key) || "done".equals(key) || EVIDENCE_DOCKER.equals(key);
+        boolean typable = "base-branch".equals(key) || "done".equals(key) || EVIDENCE_DOCKER.equals(key)
+                || WORKER_IMAGE.equals(key);
         boolean critical = switch (key) {
             case EVIDENCE, "remote-push", "integration", "base-branch", "done" -> true;
             case "review" -> value != null && "never".equals(value.asText("").strip().toLowerCase(Locale.ROOT));
             // Docker for evidence loosens a sandbox (R5 spec §7.1): only the user turns it on; off tightens.
             case EVIDENCE_DOCKER -> dockerOn(value);
+            // The base under every run of the project and under its evidence, like a fragment (R5 spec §6.5):
+            // only the user names one; default (orange's own image) tightens.
+            case WORKER_IMAGE -> !isDefaultImage(value);
             default -> false;
         };
         if (!critical) return Verdict.NONE;
         String session = text(args, "session");
         String to = EVIDENCE.equals(key) ? ":" + commands(value)
                 : EVIDENCE_DOCKER.equals(key) ? " to true: its evidence commands run with Docker, in a sysbox container"
+                : WORKER_IMAGE.equals(key) ? " to " + (value == null ? "nothing" : bounded(value))
+                        + ": every run of the project, and its evidence, starts from that image"
                 : " to " + (value == null ? "nothing" : bounded(value));
         String summary = "set " + key + " of project " + quote(text(args, "project"))
                 + (session.isEmpty() ? "" : " for session " + quote(session)) + to;
         return typable ? Verdict.typable(summary) : Verdict.of(summary);
+    }
+
+    /** Whether a {@code worker-image} value is {@code default}, orange's own image, as the space stores it. */
+    private static boolean isDefaultImage(JsonNode value) {
+        return value != null && value.isTextual() && "default".equals(value.asText().strip());
     }
 
     /** Whether an {@code evidence-docker} value turns it on, read as {@code WorkConventions.evidenceDocker} reads it. */

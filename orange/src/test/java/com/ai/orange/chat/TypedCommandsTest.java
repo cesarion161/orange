@@ -267,4 +267,20 @@ class TypedCommandsTest {
         assertThat(typed("orange_set", "{\"project\":\"api\",\"key\":\"evidence-docker\",\"value\":true}",
                 "set evidence-docker of api to true")).as("named").isTrue();
     }
+
+    static final String IMAGE = "{\"project\":\"web\",\"key\":\"worker-image\",\"value\":\"node:22\"}";
+
+    @Test
+    void setWorkerImageIsTyped() {
+        assertThat(typed("orange_set", IMAGE, "set the worker image to node:22")).isTrue();
+        assertThat(typed("orange_set", IMAGE, "Set worker-image of web to `node:22`.")).isTrue();
+        assertThat(typed("orange_set", IMAGE, "change the worker_image for project web to node:22")).isTrue();
+        assertThat(typed("orange_set", IMAGE, "set the worker image to node:20")).as("another value").isFalse();
+        assertThat(typed("orange_set", IMAGE, "set the worker image of api to node:22")).as("another project")
+                .isFalse();
+        assertThat(typed("orange_set", IMAGE, "should I set the worker image to node:22?")).as("a question")
+                .isFalse();
+        assertThat(typed("orange_set", "{\"project\":\"web\",\"key\":\"worker-image\",\"value\":\"node:22\","
+                + "\"session\":\"s1\"}", "set the worker image to node:22")).as("a session override").isFalse();
+    }
 }

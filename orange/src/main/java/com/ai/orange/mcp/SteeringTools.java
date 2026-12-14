@@ -774,10 +774,14 @@ public class SteeringTools {
         return new Outcome(!Boolean.TRUE.equals(result.isError()), text.toString());
     }
 
-    /** An {@code orange_set} the audit log records: base-branch, done and evidence-docker, the keys the user may type. */
+    /**
+     * An {@code orange_set} the audit log records: base-branch, done, evidence-docker and worker-image, the keys the
+     * user may type.
+     */
     private static boolean audited(CallToolRequest req) {
         String key = string(req, "key").toLowerCase(java.util.Locale.ROOT);
-        return "base-branch".equals(key) || "done".equals(key) || WorkConventions.EVIDENCE_DOCKER.equals(key);
+        return "base-branch".equals(key) || "done".equals(key) || WorkConventions.EVIDENCE_DOCKER.equals(key)
+                || WorkConventions.WORKER_IMAGE.equals(key);
     }
 
     private static JsonNode args(CallToolRequest req) {

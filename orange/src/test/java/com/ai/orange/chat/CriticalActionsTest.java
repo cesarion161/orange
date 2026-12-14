@@ -31,6 +31,8 @@ class CriticalActionsTest {
     static final UUID ACTIVE_EVIDENCE_DOCKER = UUID.randomUUID();
     static final UUID PROPOSED_DOCKER_ON = UUID.randomUUID();
     static final UUID PROPOSED_DOCKER_OFF = UUID.randomUUID();
+    static final UUID PROPOSED_IMAGE = UUID.randomUUID();
+    static final UUID PROPOSED_IMAGE_DEFAULT = UUID.randomUUID();
     static final UUID PROPOSED_RISK_FEWER = UUID.randomUUID();
     static final UUID PROPOSED_RISK_MORE = UUID.randomUUID();
     static final UUID PROPOSED_RISK_FIRST = UUID.randomUUID();
@@ -77,6 +79,14 @@ class CriticalActionsTest {
             JsonNode active = Json.mapper().valueToTree(AI_RISK_PATHS);
             if (PROPOSED_DOCKER_ON.equals(id)) {
                 return Optional.of(new CriticalActions.Proposed("evidence-docker", Json.mapper().valueToTree(true), null));
+            }
+            if (PROPOSED_IMAGE.equals(id)) {
+                return Optional.of(new CriticalActions.Proposed("worker-image", Json.mapper().valueToTree("evil:latest"),
+                        null));
+            }
+            if (PROPOSED_IMAGE_DEFAULT.equals(id)) {
+                return Optional.of(new CriticalActions.Proposed("worker-image", Json.mapper().valueToTree("default"),
+                        null));
             }
             if (PROPOSED_DOCKER_OFF.equals(id)) {
                 return Optional.of(new CriticalActions.Proposed("evidence-docker", Json.mapper().valueToTree(false), null));
@@ -458,6 +468,22 @@ class CriticalActionsTest {
     void droppingEvidenceDockerIsFree() {
         notCritical("orange_drop", "{\"id\":\"" + ACTIVE_EVIDENCE_DOCKER + "\"}");
         notCritical("orange_done", "{\"id\":\"" + ACTIVE_EVIDENCE_DOCKER + "\"}");
+    }
+
+    @Test
+    void workerImageIsCriticalAndTypableButDefaultIsFree() {
+        CriticalActions.Verdict v = check("orange_set",
+                "{\"project\":\"ai\",\"key\":\"worker-image\",\"value\":\"node:22\"}");
+        assertThat(v.critical()).isTrue();
+        assertThat(v.typable()).isTrue();
+        assertThat(v.summary()).contains("set worker-image of project \"ai\" to \"node:22\"")
+                .contains("every run of the project");
+        notCritical("orange_set", "{\"project\":\"ai\",\"key\":\"worker-image\",\"value\":\"default\"}");
+        CriticalActions.Verdict accept = check("orange_accept", "{\"id\":\"" + PROPOSED_IMAGE + "\"}");
+        assertThat(accept.critical()).isTrue();
+        assertThat(accept.typable()).isFalse();
+        assertThat(accept.summary()).contains("worker-image to \"evil:latest\"");
+        notCritical("orange_accept", "{\"id\":\"" + PROPOSED_IMAGE_DEFAULT + "\"}");
     }
 
     @Test

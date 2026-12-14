@@ -12,10 +12,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Whether the user typed a call themselves (the user's decision on PR #45): five calls on the critical
+ * Whether the user typed a call themselves (the user's decision on PR #45): six calls on the critical
  * list, {@code orange_set base-branch}, {@code orange_set done}, {@code orange_project_update add_repo},
- * {@code orange_track} (the user's decision of 2026-12-13) and {@code orange_set evidence-docker} to true (R5
- * spec §7.1), run from a chat without a Confirm tap when one of the user's own messages that the chat run
+ * {@code orange_track} (the user's decision of 2026-12-13), {@code orange_set evidence-docker} to true (R5
+ * spec §7.1) and {@code orange_set worker-image} (an image, not {@code default}), run from a chat without a Confirm tap when one of the user's own messages that the chat run
  * answers is that very command; otherwise they wait for Confirm like the rest of the list.
  *
  * <p>Only the user's stored messages of the run's turn are read, never anything the model says or read.
@@ -33,9 +33,11 @@ import java.util.regex.Pattern;
  *   add|attach|link|connect|move [the] [repo|repository|checkout] REPO [on node N] [to|into|in [the] [project] P | this project]
  *   track [the] [repo|repository|checkout] REPO
  *   set [the] evidence-docker [convention] [of|for|in [project] P] to true
+ *   set|change|make  [the] worker image [convention] [of|for|in [project] P] to IMAGE
  * </pre>
  * Words are case-insensitive, {@code base-branch} and {@code base_branch} are the same key (so are
- * {@code evidence-docker}, {@code evidence_docker} and {@code evidence docker}), a value may be
+ * {@code evidence-docker}, {@code evidence_docker} and {@code evidence docker}, and the same for
+ * {@code worker-image}), a value may be
  * wrapped in backticks or quotes, a bare {@code owner/name} without the noun is a repo only when orange knows it
  * (the caller passes those keys, lowercased; {@code track} names no project, so its owner/name needs no such
  * check: the verb says it is a repo), and a GitHub URL ({@code https://github.com/o/n[.git]}) is its {@code o/n}.
@@ -73,6 +75,10 @@ public final class TypedCommands {
             Pattern.CASE_INSENSITIVE);
     private static final Pattern SET_DOCKER = Pattern.compile(
             "set\\s+(?:the\\s+)?evidence[\\s_-]?docker(?:\\s+convention)?"
+                    + "(?:\\s+(?:of|for|in)\\s+(?:project\\s+)?" + WORD + ")?\\s+to\\s+" + WORD,
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern SET_IMAGE = Pattern.compile(
+            "(?:set|change|make)\\s+(?:the\\s+)?worker[\\s_-]?image(?:\\s+convention)?"
                     + "(?:\\s+(?:of|for|in)\\s+(?:project\\s+)?" + WORD + ")?\\s+to\\s+" + WORD,
             Pattern.CASE_INSENSITIVE);
     private static final Pattern TRACK = Pattern.compile(
@@ -132,6 +138,10 @@ public final class TypedCommands {
             return Optional.of(new Command("orange_set", "evidence-docker", Boolean.TRUE, unwrap(m.group(1)), null,
                     null));
         }
+        if ((m = SET_IMAGE.matcher(s)).matches()) {
+            return Optional.of(new Command("orange_set", "worker-image", unwrap(m.group(2)), unwrap(m.group(1)), null,
+                    null));
+        }
         if ((m = ADD_REPO.matcher(s)).matches()) {
             // "add tests", "move docs to x": without the noun, only a value shaped as a repo is a repo.
             String word = unwrap(m.group(1));
@@ -175,7 +185,9 @@ public final class TypedCommands {
         if (!sameOptional(c.session(), args, "session", false)) return false;
         JsonNode value = args.get("value");
         if (value == null) return false;
-        if ("base-branch".equals(c.key())) return value.isTextual() && value.asText().equals(c.value());
+        if ("base-branch".equals(c.key()) || "worker-image".equals(c.key())) {
+            return value.isTextual() && value.asText().equals(c.value());
+        }
         if ("evidence-docker".equals(c.key())) {
             return value.isBoolean() ? value.asBoolean() : value.isTextual() && "true".equalsIgnoreCase(value.asText().strip());
         }
