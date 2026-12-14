@@ -1,0 +1,6 @@
+#1 [internal] load build definition from Dockerfile
+#1 DONE 0.0s
+#6 exporting to image
+#6 ERROR: write /var/lib/docker/tmp/layer-1234: no space left on device
+------
+ERROR: failed to solve: write /var/lib/docker/tmp/layer-1234: no space left on device

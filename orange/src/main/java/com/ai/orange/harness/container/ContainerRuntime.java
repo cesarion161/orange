@@ -41,8 +41,13 @@ public class ContainerRuntime {
     /** How much of a command's output (the end) is kept. */
     private static final int OUTPUT_TAIL = 64 * 1024;
 
+    /** The runtime image builds and evidence-docker runs need (R5 spec §7.2). */
+    public static final String SYSBOX_RUNTIME = "sysbox-runc";
+
     private final RunnerProperties props;
     private final Supplier<Map<String, String>> hostEnv;
+    /** Whether docker had {@link #SYSBOX_RUNTIME} when last asked; null until asked. */
+    private volatile Boolean sysbox;
     private volatile List<String> subnets = List.of();
     /** Whether docker has answered for the run network since this coordinator started. */
     private volatile boolean networkSeen;
@@ -91,11 +96,34 @@ public class ContainerRuntime {
     }
 
     /**
+     * The docker client that runs the system container {@code c} ({@link DockerCommand#runSystem}, attached:
+     * {@code -i}), not started. It joins the run network, which is created when missing.
+     *
+     * @param entrypoint what the container starts with
+     */
+    public ProcessBuilder systemCommand(ContainerSpec c, String entrypoint) throws ContainerUnavailableException {
+        ensureNetwork();
+        ProcessBuilder pb = new ProcessBuilder(DockerCommand.runSystem(c, settings(), entrypoint, false));
+        clientEnvironment(pb);
+        pb.environment().putAll(c.secretEnv());
+        return pb;
+    }
+
+    /** A docker client command ({@code docker <args>}) with the client's cleared environment, not started. */
+    public ProcessBuilder client(List<String> args) {
+        List<String> argv = new ArrayList<>(settings().docker());
+        argv.addAll(args);
+        ProcessBuilder pb = new ProcessBuilder(argv);
+        clientEnvironment(pb);
+        return pb;
+    }
+
+    /**
      * Runs {@code c} to its end with nothing on stdin. At the timeout the container is removed and
      * the exit code is -1.
      */
     public Result run(ContainerSpec c, Duration timeout) throws ContainerUnavailableException {
-        ProcessBuilder pb = command(c).redirectErrorStream(true);
+        ProcessBuilder pb = command(c);
         Process client;
         try {
             client = pb.start();
@@ -103,24 +131,90 @@ public class ContainerRuntime {
             throw new ContainerUnavailableException("could not start " + pb.command().getFirst() + ": " + e.getMessage(), e);
         }
         closeStdin(client);
-        Tail out = new Tail(client.getInputStream(), OUTPUT_TAIL);
-        Thread reader = Thread.ofVirtual().name("container-out-" + c.name()).start(out);
+        // stdout and stderr read apart: the nonce is the first line of stderr, whatever stdout does meanwhile.
+        ContainerOutput out = new ContainerOutput(OUTPUT_TAIL, c.nonce());
+        Thread[] readers = out.readBoth(client, "container-" + c.name());
         try {
             if (!client.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 log.warn("container {} did not end within {}: removing it", c.name(), timeout);
                 kill(c.name(), client);
-                reader.join(1000);
-                return new Result(-1, out.text());
+                ContainerOutput.join(readers, 1000);
+                return new Result(-1, out.text(), out.nonceSeen());
             }
-            reader.join(TimeUnit.SECONDS.toMillis(10));
+            ContainerOutput.join(readers, TimeUnit.SECONDS.toMillis(10));
         } catch (InterruptedException e) {
             kill(c.name(), client);
             Thread.currentThread().interrupt();
-            return new Result(-1, out.text());
+            return new Result(-1, out.text(), out.nonceSeen());
         }
         // The client's end is not always the container's (a client that was killed, or lost its daemon).
         remove(c.name());
-        return new Result(client.exitValue(), out.text());
+        return new Result(client.exitValue(), out.text(), out.nonceSeen());
+    }
+
+    /** Whether the Docker daemon answers: {@code docker version} succeeds within 15 seconds. */
+    public boolean answers() {
+        try {
+            return exec(docker("version"), SHORT).exitCode() == 0;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether the daemon has the runtime {@code name} ({@code docker info}'s runtimes, e.g. {@code sysbox-runc}).
+     * False when docker does not answer.
+     */
+    public boolean hasRuntime(String name) {
+        try {
+            Ran info = exec(docker("info", "--format", "{{json .Runtimes}}"), SHORT);
+            return info.exitCode() == 0 && info.stdout().contains("\"" + name + "\"");
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether docker has {@link #SYSBOX_RUNTIME}, as last seen: asked at the start and every 5 minutes
+     * ({@link #recheckSysbox}), so a "no" is asked again and a runtime that went away is noticed. Never in
+     * process mode.
+     */
+    public boolean sysboxAvailable() {
+        if (!enabled()) return false;
+        Boolean known = sysbox;
+        return known != null ? known : refreshSysbox();
+    }
+
+    /** Asks docker again whether it has {@link #SYSBOX_RUNTIME}; says so in the log when the answer changes. */
+    public boolean refreshSysbox() {
+        boolean now = hasRuntime(SYSBOX_RUNTIME);
+        Boolean before = sysbox;
+        sysbox = now;
+        if (before == null ? !now : before != now) {
+            if (now) log.info("docker has the {} runtime: image builds and evidence-docker runs go ahead", SYSBOX_RUNTIME);
+            else log.warn("docker has no {} runtime: image builds and evidence-docker runs wait", SYSBOX_RUNTIME);
+        }
+        return now;
+    }
+
+    @Scheduled(fixedDelayString = "5m", initialDelayString = "5m")
+    void recheckSysbox() {
+        if (enabled()) refreshSysbox();
+    }
+
+    /**
+     * One short docker command ({@code docker <args>}) with the client's cleared environment.
+     *
+     * @return its exit code (-1 at the timeout, or when it could not be started) and its stdout, followed by its
+     *         stderr (its last 64 KiB): docker's reason comes before the pointer to its help
+     */
+    public Result call(List<String> args, Duration timeout) {
+        try {
+            Ran ran = exec(docker(args.toArray(String[]::new)), timeout);
+            return new Result(ran.exitCode(), ran.stdout() + ran.stderr());
+        } catch (IOException | RuntimeException e) {
+            return new Result(-1, "could not run docker: " + e.getMessage() + "\n");
+        }
     }
 
     /** {@code docker rm -f}: kills and removes the container, if there is one. Never throws. */
@@ -189,9 +283,14 @@ public class ContainerRuntime {
 
     /**
      * @param exitCode the command's, or docker's own (125, 126, 127: {@link DockerCommand#dockerFailed}); -1 at the timeout
-     * @param output   the last 64 KiB of stdout and stderr
+     * @param output   the last 64 Ki characters of stdout and stderr, in the order they came, without the nonce line
+     * @param nonceSeen whether the first line of stderr was the container's nonce: then the exit code is the command's
      */
-    public record Result(int exitCode, String output) {}
+    public record Result(int exitCode, String output, boolean nonceSeen) {
+        public Result(int exitCode, String output) {
+            this(exitCode, output, false);
+        }
+    }
 
     /**
      * Looks at the run network before the web server takes its first request: a container that
@@ -224,6 +323,7 @@ public class ContainerRuntime {
     @EventListener(ApplicationReadyEvent.class)
     void onReady() {
         if (!enabled()) return;
+        refreshSysbox();
         String image = settings().image();
         try {
             Ran inspected = exec(docker("image", "inspect", "--format", "{{.Id}}", image), SHORT);
@@ -313,19 +413,21 @@ public class ContainerRuntime {
                 p.destroyForcibly();
                 outThread.join(1000);
                 errThread.join(1000);
-                return new Ran(-1, out.text(), "timed out after " + timeout.toSeconds() + "s");
+                String why = "timed out after " + timeout.toSeconds() + "s";
+                return new Ran(-1, out.text(), why, why);
             }
             outThread.join(1000);
             errThread.join(1000);
         } catch (InterruptedException e) {
             p.destroyForcibly();
             Thread.currentThread().interrupt();
-            return new Ran(-1, out.text(), "interrupted");
+            return new Ran(-1, out.text(), "interrupted", "interrupted");
         }
-        return new Ran(p.exitValue(), out.text(), lastLine(err.text()));
+        String stderr = err.text();
+        return new Ran(p.exitValue(), out.text(), lastLine(stderr), stderr);
     }
 
-    private record Ran(int exitCode, String stdout, String lastStderrLine) {}
+    private record Ran(int exitCode, String stdout, String lastStderrLine, String stderr) {}
 
     private static void closeStdin(Process p) {
         try {

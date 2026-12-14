@@ -58,6 +58,9 @@ public class SessionChecks {
         /** @param n the command's number in the check, from 1: it names the command's container */
         Result run(Path dir, int n, String command, Duration budget);
 
+        /** The check is over: what the commands held of the clone goes, before the clone does. */
+        default void close() {}
+
         record Result(int exitCode, String outputTail) {}
     }
 
@@ -178,7 +181,9 @@ public class SessionChecks {
         return Git.exitCode(repo, Git.QUICK, "merge-base", "--is-ancestor", ancestor, of) == 0;
     }
 
-    RunOutcome.SessionCheck check(Run run, Commands commands, long deadlineNanos) {
+    /** @param kindTimeout the verify's timeout, which the commands' own may stretch ({@link EvidenceRunner#deadline}) */
+    RunOutcome.SessionCheck check(Run run, Commands commands, Duration kindTimeout) {
+        long started = System.nanoTime();
         Session s = sessions.findById(run.attendedSessionId()).orElse(null);
         if (s == null) return RunOutcome.SessionCheck.unavailable("the session is gone");
         Located located = locate(s);
@@ -262,6 +267,8 @@ public class SessionChecks {
         }
         if (required.isEmpty()) return outcome(RunOutcome.SessionCheck.PASSED, p, head, baseSha, List.of());
 
+        long deadlineNanos = started + EvidenceRunner.deadline(kindTimeout,
+                required.stream().map(EvidenceProperties.Command::timeout).toList()).toNanos();
         Path where;
         try {
             where = workspaces.cloneRef(p.mirror(), checkRef(s.id()), runDir);
@@ -284,6 +291,7 @@ public class SessionChecks {
             }
             return outcome(RunOutcome.SessionCheck.PASSED, p, head, baseSha, List.of());
         } finally {
+            commands.close();
             workspaces.discard(run.id(), runDir);
         }
     }

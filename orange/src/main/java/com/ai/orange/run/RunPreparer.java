@@ -89,7 +89,8 @@ public class RunPreparer {
         String stat = Git.run(cwd, Git.QUICK, "diff", "--stat", range);
         Git.Output diff = Git.runCapped(cwd, Git.QUICK, MAX_REVIEW_PROMPT + 1, "diff", range);
         JsonNode meta = json(task.metadata());
-        return prepared(run, task, meta, cwd, reviewPrompt(task, baseRef, head, stat, diff));
+        return prepared(run, task, meta, cwd, reviewPrompt(task, baseRef, head, stat, diff)
+                + imageNote(json(run.input())));
     }
 
     /**
@@ -112,7 +113,8 @@ public class RunPreparer {
         String intent = s.intent() == null ? "(the session stated no intent)" : s.intent().strip();
         String prompt = reviewPrompt("Work of an interactive session", "What the user asked the session for:\n\n"
                 + intent + "\n\nYou have no file tools here: judge from the diff below alone.", base, head, stat, diff,
-                "The rest of the diff is not shown: review what is shown and say in your summary that it was cut.");
+                "The rest of the diff is not shown: review what is shown and say in your summary that it was cut.")
+                + imageNote(in);
         Path cwd = Files.createDirectories(harness.runRoot().resolve(run.id().toString()).resolve("empty"));
         return new PreparedRun(cwd, prompt, run.role(), DEFAULT_DIFFICULTY, false, 0, null);
     }
@@ -127,6 +129,34 @@ public class RunPreparer {
         String difficulty = meta.path("difficulty").asText("");
         return new PreparedRun(cwd, prompt, run.role(), difficulty.isBlank() ? DEFAULT_DIFFICULTY : difficulty,
                 meta.path("risk").asBoolean(false), task.failures(), null);
+    }
+
+    /**
+     * What the reviewer is told when the change touches the worker image's inputs (R5 spec §6.5): the review was
+     * asked for because of them, whatever the project's {@code review} setting, and why they matter. Empty when
+     * the run's input names none.
+     */
+    static String imageNote(JsonNode input) {
+        JsonNode paths = input == null ? null : input.path("image_inputs");
+        if (paths == null || !paths.isArray() || paths.isEmpty()) return "";
+        StringBuilder b = new StringBuilder("\n## This change changes the worker image\n\n")
+                .append("It touches files the project's worker image is built from:\n\n");
+        int n = 0;
+        for (JsonNode p : paths) {
+            if (++n > 50) {
+                b.append("- and ").append(paths.size() - 50).append(" more\n");
+                break;
+            }
+            b.append("- `").append(p.asText()).append("`\n");
+        }
+        b.append("\nOnce merged, every later run of this project (its agents and its evidence commands) starts in ")
+                .append("the image these files make, and orange's checks run inside it. A line there can make `java`, ")
+                .append("`node`, a test runner or `git` report success without doing the work, and no check of ")
+                .append("orange's can see that. That is why orange asks for this review whatever the project's review ")
+                .append("setting says. Read these files line by line. Give a gap for anything that replaces, wraps or ")
+                .append("shadows a toolchain binary, the test runner or a system tool; that fetches from an unpinned ")
+                .append("or unexpected source; that weakens the sandbox; or that does more than the task needs.\n");
+        return b.toString();
     }
 
     /** The intent, the range under review, its stat and its diff; cut at {@link #MAX_REVIEW_PROMPT}. */

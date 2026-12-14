@@ -21,6 +21,8 @@ TimeoutStopSec=60
 LimitNOFILE=65536
 NoNewPrivileges=yes
 ProtectSystem=full
+# Without swap, the kernel's OOM killer picks among orange, Postgres and the runs: never orange first (R5 spec §6.7).
+OOMScoreAdjust=-800
 
 [Install]
 WantedBy=multi-user.target

@@ -17,7 +17,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
+import com.ai.orange.harness.container.Nonce;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,13 +43,15 @@ public final class ProcessRunHandle implements RunHandle {
 
     private final Process process;
     private final Runnable alsoKill;
+    private final Nonce.Watch nonce;
     private final CompletableFuture<RunExit> exit = new CompletableFuture<>();
     private final AtomicReference<String> killReason = new AtomicReference<>();
     private final AtomicReference<RunEvent.Result> lastResult = new AtomicReference<>();
 
-    private ProcessRunHandle(Process process, Runnable alsoKill) {
+    private ProcessRunHandle(Process process, Runnable alsoKill, String nonce) {
         this.process = process;
         this.alsoKill = alsoKill;
+        this.nonce = new Nonce.Watch(nonce);
     }
 
     /**
@@ -79,9 +83,20 @@ public final class ProcessRunHandle implements RunHandle {
                                          Function<String, List<RunEvent>> parser,
                                          Consumer<RunEvent> sink, UnaryOperator<String> redact,
                                          Runnable alsoKill) throws IOException {
+        return start(pb, stdin, runDir, parser, sink, redact, alsoKill, null);
+    }
+
+    /**
+     * As above, for a container whose entrypoint prints {@code nonce} as the first line of its stderr:
+     * that line is read here ({@link #nonceSeen}) and dropped, before redaction, the copy on disk and the sink.
+     */
+    public static ProcessRunHandle start(ProcessBuilder pb, String stdin, Path runDir,
+                                         Function<String, List<RunEvent>> parser,
+                                         Consumer<RunEvent> sink, UnaryOperator<String> redact,
+                                         Runnable alsoKill, String nonce) throws IOException {
         Files.createDirectories(runDir);
         Process process = pb.start();
-        ProcessRunHandle handle = new ProcessRunHandle(process, alsoKill);
+        ProcessRunHandle handle = new ProcessRunHandle(process, alsoKill, nonce);
         handle.supervise(stdin, runDir, parser, sink, redact);
         return handle;
     }
@@ -91,14 +106,14 @@ public final class ProcessRunHandle implements RunHandle {
         Thread.ofVirtual().name("run-stdin-" + process.pid()).start(() -> writeStdin(stdin));
 
         Thread stdout = Thread.ofVirtual().name("run-stdout-" + process.pid()).start(() ->
-                pump(process.getInputStream(), runDir.resolve("stream.jsonl"), redact, line -> {
+                pump(process.getInputStream(), runDir.resolve("stream.jsonl"), redact, raw -> false, line -> {
                     for (RunEvent event : parser.apply(line)) {
                         if (event instanceof RunEvent.Result r) lastResult.set(r);
                         deliver(sink, event);
                     }
                 }));
         Thread stderr = Thread.ofVirtual().name("run-stderr-" + process.pid()).start(() ->
-                pump(process.getErrorStream(), runDir.resolve("stderr.log"), redact,
+                pump(process.getErrorStream(), runDir.resolve("stderr.log"), redact, nonce::accept,
                         line -> deliver(sink, new RunEvent.Stderr(line))));
 
         Thread.ofVirtual().name("run-wait-" + process.pid()).start(() -> {
@@ -127,12 +142,15 @@ public final class ProcessRunHandle implements RunHandle {
         }
     }
 
-    private static void pump(InputStream in, Path copy, UnaryOperator<String> redact, Consumer<String> onLine) {
+    /** @param drop sees each raw line first, in order; a line it takes is neither written nor delivered */
+    private static void pump(InputStream in, Path copy, UnaryOperator<String> redact, Predicate<String> drop,
+                             Consumer<String> onLine) {
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
              BufferedWriter writer = Files.newBufferedWriter(copy, StandardCharsets.UTF_8,
                      StandardOpenOption.CREATE, StandardOpenOption.APPEND)) {
             String raw;
             while ((raw = reader.readLine()) != null) {
+                if (drop.test(raw)) continue;
                 String line = redact.apply(raw);
                 writer.write(line);
                 writer.newLine();
@@ -188,6 +206,11 @@ public final class ProcessRunHandle implements RunHandle {
             }
             alsoKill();
         });
+    }
+
+    @Override
+    public boolean nonceSeen() {
+        return nonce.seen();
     }
 
     @Override

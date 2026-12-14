@@ -51,7 +51,66 @@ class ContainerRuntimeIT {
     ContainerSpec spec(boolean online, Map<String, String> secretEnv, String... command) {
         return new ContainerSpec(DockerCommand.runName(runId), DockerCommand.labels(runId, "verify", "test-worker"), dir,
                 List.of(new Mount(dir, false)), Map.of("HOME", runtime.settings().home()), secretEnv, online,
-                List.of(command));
+                List.of(command), null, runtime.settings().limits("verify"), null, false);
+    }
+
+    ContainerSpec withNonce(ContainerSpec c, String nonce) {
+        return new ContainerSpec(c.name(), c.labels(), c.workdir(), c.mounts(), c.env(), c.secretEnv(), c.online(),
+                c.command(), c.image(), c.limits(), nonce, c.system());
+    }
+
+    ContainerSpec withImage(ContainerSpec c, String image) {
+        return new ContainerSpec(c.name(), c.labels(), c.workdir(), c.mounts(), c.env(), c.secretEnv(), c.online(),
+                c.command(), image, c.limits(), c.nonce(), c.system());
+    }
+
+    @Test
+    void entryPrintsTheNonceFirst() throws Exception {
+        ContainerRuntime.Result r = runtime.run(withNonce(spec(false, Map.of(), "sh", "-c", "echo out"), "n1"),
+                Duration.ofSeconds(60));
+
+        assertThat(r.exitCode()).as(r.output()).isZero();
+        // The runtime read the nonce line (the first of stderr) and took it out of the output.
+        assertThat(r.nonceSeen()).isTrue();
+        assertThat(r.output().lines().toList()).containsExactly("out");
+    }
+
+    static final int ITERATIONS = Integer.getInteger("orange.test.nonce-iterations", 20);
+
+    @Test
+    void theNonceIsSeenHoweverMuchTheCommandWritesToStdoutAtOnce() throws Exception {
+        // stdout and stderr reach orange on two streams with no order between them: lots of stdout at once
+        // must never hide the nonce on stderr, nor make the command's 126 look like docker's.
+        for (int i = 0; i < ITERATIONS; i++) {
+            // A short line written the moment the command starts, and a flood of it.
+            String command = i % 2 == 0 ? "id -u; echo out-end; exit 126"
+                    : "yes 0123456789 | head -c 200000; echo out-end; exit 126";
+            ContainerRuntime.Result r = runtime.run(withNonce(spec(false, Map.of(), "sh", "-c", command), "race" + i),
+                    Duration.ofSeconds(60));
+
+            assertThat(r.nonceSeen()).as("iteration %d: %s", i, r.output().lines().limit(3).toList()).isTrue();
+            assertThat(r.exitCode()).isEqualTo(126);
+            assertThat(DockerCommand.dockerFailed(r.exitCode(), r.nonceSeen())).isFalse();
+            assertThat(r.output()).contains("out-end").doesNotContain("orange-entry");
+        }
+    }
+
+    @Test
+    void entrypointOfTheImageNeverWraps() throws Exception {
+        String image = "orange-worker-test-entrypoint-false:local";
+        Path context = Files.createDirectories(tmp.resolve("ctx"));
+        Files.writeString(context.resolve("Dockerfile"), "FROM " + ContainerTestSupport.IMAGE + "\nENTRYPOINT [\"false\"]\n");
+        ContainerTestSupport.docker("build", "-q", "-t", image, context.toString());
+        try {
+            ContainerRuntime.Result r = runtime.run(withImage(withNonce(spec(false, Map.of(), "sh", "-c", "exit 3"), "n2"), image),
+                    Duration.ofSeconds(60));
+
+            assertThat(r.exitCode()).as(r.output()).isEqualTo(3);
+            assertThat(r.nonceSeen()).as(r.output()).isTrue();
+            assertThat(r.output()).doesNotContain("orange-entry");
+        } finally {
+            ContainerTestSupport.docker("rmi", "-f", image);
+        }
     }
 
     @Test
@@ -185,13 +244,13 @@ class ContainerRuntimeIT {
         RunnerProperties.Container d = ContainerTestSupport.settings();
         ContainerRuntime noImage = new ContainerRuntime(new RunnerProperties(Isolation.CONTAINER,
                 new RunnerProperties.Container(d.docker(), "orange-worker-test-missing:nope", d.claudeCommand(), d.network(),
-                        d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(), d.volumes())));
+                        d.user(), d.home(), d.pidsLimit(), d.volumes())));
 
         ContainerRuntime.Result r = noImage.run(spec(false, Map.of(), "true"), Duration.ofSeconds(60));
 
         // --pull never: orange does not go looking for an image it was not given.
         assertThat(r.exitCode()).isEqualTo(125);
-        assertThat(DockerCommand.dockerFailed(r.exitCode())).isTrue();
+        assertThat(DockerCommand.dockerFailed(r.exitCode(), r.nonceSeen())).isTrue();
         assertThat(r.output()).contains("No such image");
         noImage.onReady();
     }
@@ -201,7 +260,7 @@ class ContainerRuntimeIT {
         ContainerRuntime.Result r = runtime.run(spec(false, Map.of(), "no-such-command-in-the-image"), Duration.ofSeconds(60));
 
         assertThat(r.exitCode()).isEqualTo(127);
-        assertThat(DockerCommand.dockerFailed(r.exitCode())).isTrue();
+        assertThat(DockerCommand.dockerFailed(r.exitCode(), r.nonceSeen())).isTrue();
     }
 
     @Test
@@ -209,7 +268,7 @@ class ContainerRuntimeIT {
         RunnerProperties.Container d = ContainerTestSupport.settings();
         ContainerRuntime noDocker = new ContainerRuntime(new RunnerProperties(Isolation.CONTAINER,
                 new RunnerProperties.Container(List.of(dir.resolve("no-such-docker").toString()), d.image(), d.claudeCommand(),
-                        d.network(), d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(), d.volumes())));
+                        d.network(), d.user(), d.home(), d.pidsLimit(), d.volumes())));
 
         assertThatThrownBy(() -> noDocker.run(spec(true, Map.of(), "true"), Duration.ofSeconds(10)))
                 .isInstanceOf(ContainerUnavailableException.class).hasMessageContaining("no-such-docker");

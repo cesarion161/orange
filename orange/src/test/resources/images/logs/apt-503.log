@@ -1,0 +1,9 @@
+#5 [2/6] RUN apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep  && rm -rf /var/lib/apt/lists/*
+#5 0.402 Get:1 http://deb.debian.org/debian bookworm InRelease [151 kB]
+#5 2.118 Err:7 http://deb.debian.org/debian bookworm/main amd64 ripgrep amd64 13.0.0-4+b2
+#5 2.118   503  Service Unavailable [IP: 151.101.2.132 80]
+#5 2.131 E: Failed to fetch http://deb.debian.org/debian/pool/main/r/rust-ripgrep/ripgrep_13.0.0-4%2bb2_amd64.deb  503  Service Unavailable [IP: 151.101.2.132 80]
+#5 2.131 E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?
+#5 ERROR: process "/bin/sh -c apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep  && rm -rf /var/lib/apt/lists/*" did not complete successfully: exit code: 100
+------
+ERROR: failed to solve: process "/bin/sh -c apt-get update  && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep  && rm -rf /var/lib/apt/lists/*" did not complete successfully: exit code: 100

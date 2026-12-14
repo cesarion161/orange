@@ -118,6 +118,23 @@ public class TaskRepository {
                 .fetch(TASKS.ID);
     }
 
+    /** Every task that is not integrated, failed or cancelled. */
+    public java.util.Set<UUID> openIds() {
+        return new java.util.HashSet<>(dsl.select(TASKS.ID).from(TASKS)
+                .where(TASKS.STATUS.notIn(TaskStatus.INTEGRATED.dbValue(), TaskStatus.FAILED.dbValue(),
+                        TaskStatus.CANCELLED.dbValue()))
+                .fetch(TASKS.ID));
+    }
+
+    /** The project's tasks of these statuses, oldest first. */
+    public List<Task> findByProjectAndStatus(UUID projectId, TaskStatus... statuses) {
+        return dsl.selectFrom(TASKS)
+                .where(TASKS.PROJECT_ID.eq(projectId)
+                        .and(TASKS.STATUS.in(java.util.Arrays.stream(statuses).map(TaskStatus::dbValue).toList())))
+                .orderBy(TASKS.CREATED_AT.asc(), TASKS.ID.asc())
+                .fetch().map(TaskRepository::toDomain);
+    }
+
     /**
      * Atomically transitions a task's status. Returns true if the row was
      * updated; false if the current status no longer matches {@code expected}.

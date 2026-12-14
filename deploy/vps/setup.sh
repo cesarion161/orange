@@ -21,10 +21,60 @@ RUN_NETWORK=orange-runs
 RUN_BRIDGE=orange-runs0
 RUN_SUBNET=10.213.0.0/24
 RUN_GATEWAY=10.213.0.1
-CLAUDE_CODE_VERSION=$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' "$OPT/worker/Dockerfile")
+CLAUDE_CODE_VERSION=$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' "$OPT/worker/orange-layer.Dockerfile")
+# R5 (docs/superpowers/notes/2026-12-13-r5-spike.md has the pins and what the spike settled): sysbox runs the
+# containers that have a Docker daemon of their own (image builds, evidence-docker runs).
+SYSBOX_VERSION=0.7.2
+SYSBOX_DEB=sysbox-ce_${SYSBOX_VERSION}.linux_amd64.deb
+SYSBOX_URL=https://github.com/nestybox/sysbox/releases/download/v$SYSBOX_VERSION/$SYSBOX_DEB
+SYSBOX_SHA256=50cde0e1124c2f028792ca66ab6b3949730ec38768dca1ef93d669802275ddd9
+# Docker's own bridge and the pools its networks come from, set before sysbox is installed: without them its
+# installer restarts Docker. The run subnet is outside them.
+DOCKER_BIP=172.17.0.1/16
+DOCKER_POOLS='[{"base": "172.18.0.0/15", "size": 16}, {"base": "172.20.0.0/14", "size": 16}]'
+# The image the sysbox builder container runs (orange.runner.container.builder-image's default).
+BUILDER_PIN=docker:29.9.3-dind@sha256:7bf70dcb85c822e3fa6f2d332143e474b99147b9d7b39102b0cfe8b04a7dd61b
+BUILDER_IMAGE=orange-builder:local
+# The registry mirror: a pull-through cache of Docker Hub on the run gateway, as orange's user.
+MIRROR_IMAGE=registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+MIRROR_PORT=5000
+MIRROR_CONTAINER=orange-mirror
+MIRROR_DIR=$HOME_DIR/mirror
+MIRROR_CONFIG=$ETC/mirror.yml
+# The optional Docker Hub read-only token: put in orange.env, moved here, never in orange's environment.
+MIRROR_HUB=$ETC/mirror-hub.env
 
 say() { printf '\n== %s\n' "$*"; }
 fail() { printf 'setup: %s\n' "$*" >&2; exit 1; }
+
+# What an exit, early or not, must undo or put back. A step that stops orange (a restart of Docker, an upgrade
+# of sysbox) says so in ORANGE_STOPPED; until the "orange" step starts it again, any exit brings compose and
+# orange back, so a failed setup never leaves the host without orange.
+ORANGE_STOPPED=0
+DROPIN=
+SYSCHK=
+CHECK_DIR=
+DEB_DIR=
+on_exit() {
+  [ -z "$DROPIN" ] || rm -f "$DROPIN.new"
+  [ -z "$SYSCHK" ] || docker rm -f "$SYSCHK" >/dev/null 2>&1 || true
+  [ -z "$CHECK_DIR" ] || rm -rf "$CHECK_DIR"
+  [ -z "$DEB_DIR" ] || rm -rf "$DEB_DIR"
+  if [ "$ORANGE_STOPPED" = 1 ]; then
+    echo "setup: starting orange again after a failed setup" >&2
+    if [ -f "$ENV_FILE" ] && [ -f "$OPT/deploy/compose.yaml" ]; then
+      docker compose -p orange --env-file "$ENV_FILE" -f "$OPT/deploy/compose.yaml" up -d >/dev/null 2>&1 || true
+    fi
+    systemctl start orange.service 2>/dev/null || true
+  fi
+}
+trap on_exit EXIT
+stop_orange() {
+  if systemctl is-active -q orange.service 2>/dev/null; then
+    ORANGE_STOPPED=1
+    systemctl stop orange.service
+  fi
+}
 
 [ "$(id -u)" = 0 ] || fail "run me as root"
 [ -f "$OPT/orange.jar.new" ] || [ -f "$OPT/orange.jar" ] || fail "no jar under $OPT"
@@ -41,9 +91,84 @@ if ! id orange >/dev/null 2>&1; then
   useradd --system --create-home --home-dir "$HOME_DIR" --shell /usr/sbin/nologin orange
 fi
 usermod -aG docker orange
-install -d -o orange -g orange -m 0750 "$HOME_DIR" "$HOME_DIR/runs" "$HOME_DIR/worktrees" "$HOME_DIR/repos" "$HOME_DIR/logs"
+install -d -o orange -g orange -m 0750 "$HOME_DIR" "$HOME_DIR/runs" "$HOME_DIR/worktrees" "$HOME_DIR/repos" "$HOME_DIR/logs" \
+  "$MIRROR_DIR"
 install -d -o root -g root -m 0700 "$ETC"
 install -d -o root -g root -m 0755 "$ETC/ntfy"
+ORANGE_UID_GID="$(id -u orange):$(id -g orange)"
+
+wait_docker() {
+  for _ in $(seq 1 60); do docker version >/dev/null 2>&1 && return 0; sleep 1; done
+  fail "docker does not answer"
+}
+
+say "Docker's address pools and sysbox $SYSBOX_VERSION"
+[ "$(uname -m)" = x86_64 ] || fail "the pinned sysbox package is for x86_64"
+install -d -m 0755 /etc/docker
+# Merged into what daemon.json holds (the sysbox installer adds its runtime there): only keys that are missing.
+daemon_json=$(DOCKER_BIP="$DOCKER_BIP" DOCKER_POOLS="$DOCKER_POOLS" python3 - <<'PY'
+import json, os
+path = "/etc/docker/daemon.json"
+current = {}
+if os.path.exists(path):
+    with open(path) as f:
+        text = f.read().strip()
+    current = json.loads(text) if text else {}
+wanted = dict(current)
+wanted.setdefault("bip", os.environ["DOCKER_BIP"])
+wanted.setdefault("default-address-pools", json.loads(os.environ["DOCKER_POOLS"]))
+if wanted != current:
+    with open(path + ".tmp", "w") as f:
+        json.dump(wanted, f, indent=2)
+        f.write("\n")
+    os.replace(path + ".tmp", path)
+    print("changed")
+PY
+)
+if [ "$daemon_json" = changed ]; then
+  # A bridge address and address pools take a restart of Docker: orange stops first (it comes back below,
+  # Postgres and ntfy with compose), so no run dies under it.
+  echo "daemon.json changed: restarting Docker"
+  stop_orange
+  systemctl restart docker.service
+  wait_docker
+fi
+sysbox_package() { dpkg-query -W -f='${Status} ${Version}' sysbox-ce 2>/dev/null || true; }
+sysbox_at_pin() {
+  case "$(sysbox_package)" in "install ok installed "*) ;; *) return 1;; esac
+  sysbox_package | grep -E " ([0-9]+:)?${SYSBOX_VERSION}([.-]|\$)" >/dev/null \
+    || sysbox-runc --version 2>/dev/null | grep -E "version:[[:space:]]+${SYSBOX_VERSION}([^0-9.]|\$)" >/dev/null
+}
+if ! sysbox_at_pin; then
+  # The package first, checked, and the package lists: nothing is stopped or removed before they are here.
+  DEB_DIR=$(mktemp -d)
+  curl -fsSL -o "$DEB_DIR/$SYSBOX_DEB" "$SYSBOX_URL"
+  echo "$SYSBOX_SHA256  $DEB_DIR/$SYSBOX_DEB" | sha256sum -c --quiet - \
+    || fail "$SYSBOX_DEB does not match its pinned sha256"
+  apt-get update -qq
+  case "$(sysbox_package)" in
+    "install ok installed "*)
+      # An upgrade is a removal and an install, with no sysbox container left: those are orange's runs (and
+      # its builds), so orange stops first and its run containers go.
+      echo "sysbox: replacing $(sysbox_package | awk '{print $NF}') with $SYSBOX_VERSION"
+      stop_orange
+      docker ps -aq --filter label=orange.run | xargs -r docker rm -f >/dev/null
+      DEBIAN_FRONTEND=noninteractive apt-get remove -y --purge sysbox-ce >/dev/null
+      ;;
+  esac
+  # The spike: with bip and the pools in place the installer adds its runtime to daemon.json and reloads
+  # Docker, without a restart.
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$DEB_DIR/$SYSBOX_DEB" >/dev/null
+  rm -rf "$DEB_DIR"
+  DEB_DIR=
+  sysbox_at_pin || fail "sysbox is not at $SYSBOX_VERSION after its install"
+fi
+wait_docker
+
+say "the builder image"
+# The pinned dind image under the name orange starts builds from; orange never pulls it itself.
+docker image inspect "$BUILDER_PIN" >/dev/null 2>&1 || docker pull -q "$BUILDER_PIN" >/dev/null
+docker tag "$BUILDER_PIN" "$BUILDER_IMAGE"
 
 say "the run network"
 if ip -4 route | grep -v "dev $RUN_BRIDGE" | grep -q "^${RUN_SUBNET%.*}\."; then
@@ -69,9 +194,11 @@ say "the environment file"
 NTFY_TOKEN_IN_FILE=$(sed -n 's/^ORANGE_NTFY_TOKEN=//p' "$ENV_FILE" 2>/dev/null || true)
 ENV_FILE="$ENV_FILE" SECRETS="$SECRETS" PUBLIC_URL="$PUBLIC_URL" PORT="$PORT" NTFY_PORT="$NTFY_PORT" \
 RUN_GATEWAY="$RUN_GATEWAY" HOME_DIR="$HOME_DIR" ORANGE_ZONE="${ORANGE_ZONE:-}" NTFY_IMAGE="$NTFY_IMAGE" \
+MIRROR_IMAGE="$MIRROR_IMAGE" MIRROR_PORT="$MIRROR_PORT" MIRROR_CONTAINER="$MIRROR_CONTAINER" MIRROR_DIR="$MIRROR_DIR" \
+MIRROR_USER="$ORANGE_UID_GID" MIRROR_HUB="$MIRROR_HUB" \
 python3 - <<'PY'
 import os, secrets
-path, sec = os.environ["ENV_FILE"], os.environ["SECRETS"]
+path, sec, hub_path = os.environ["ENV_FILE"], os.environ["SECRETS"], os.environ["MIRROR_HUB"]
 
 def read(p):
     out = {}
@@ -85,6 +212,19 @@ def read(p):
 
 env = read(path)
 env.update({k: v for k, v in read(sec).items() if v})
+# The Docker Hub token is the mirror's alone: moved out of orange's environment into a file of its own.
+hub = read(hub_path)
+for k in ("ORANGE_MIRROR_HUB_USER", "ORANGE_MIRROR_HUB_TOKEN"):
+    if env.get(k):
+        hub[k] = env[k]
+    env.pop(k, None)
+if hub:
+    fd = os.open(hub_path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("# The registry mirror's Docker Hub login (read-only token). Only setup.sh reads it.\n")
+        for k in sorted(hub):
+            f.write(f"{k}={hub[k]}\n")
+    os.replace(hub_path + ".tmp", hub_path)
 generated = {
     "POSTGRES_PASSWORD": lambda: secrets.token_hex(24),
     "ORANGE_API_TOKEN": lambda: secrets.token_urlsafe(32),
@@ -113,6 +253,15 @@ env.update({
     "ORANGE_PUBLIC_URL": os.environ["PUBLIC_URL"],
     "ORANGE_NTFY_URL": "http://127.0.0.1:" + os.environ["NTFY_PORT"],
     "NTFY_IMAGE": os.environ["NTFY_IMAGE"],
+    # The registry mirror: what compose starts, where sysbox daemons pull through, what ImageRetention caps.
+    # orange.runner.memory-budget (ORANGE_RUNNER_MEMORY_BUDGET) is added once orange runs, below; the
+    # per-kind container limits stay at orange's defaults.
+    "MIRROR_IMAGE": os.environ["MIRROR_IMAGE"],
+    "MIRROR_USER": os.environ["MIRROR_USER"],
+    "MIRROR_ADDR": gw + ":" + os.environ["MIRROR_PORT"],
+    "ORANGE_RUNNER_MIRROR": "http://" + gw + ":" + os.environ["MIRROR_PORT"],
+    "ORANGE_IMAGES_MIRROR_DIR": os.environ["MIRROR_DIR"],
+    "ORANGE_IMAGES_MIRROR_CONTAINER": os.environ["MIRROR_CONTAINER"],
     # No OpenTelemetry collector here (the laptop's Grafana LGTM is for development).
     "MANAGEMENT_OTLP_METRICS_EXPORT_ENABLED": "false",
     "MANAGEMENT_OTLP_TRACING_EXPORT_ENABLED": "false",
@@ -134,11 +283,54 @@ os.replace(tmp, path)
 PY
 get() { sed -n "s/^$1=//p" "$ENV_FILE"; }
 
-say "Postgres and ntfy"
+say "Postgres, ntfy and the registry mirror"
 sed "s|@BASE_URL@|$NTFY_PUBLIC_URL|" "$OPT/deploy/ntfy/server.yml.tmpl" > "$ETC/ntfy/server.yml"
 chmod 0644 "$ETC/ntfy/server.yml"
+# The mirror's config, with the Docker Hub login when there is one: readable by root and by the mirror
+# (which runs as orange's uid and gid), by nobody else.
+mirror_config=$(MIRROR_TEMPLATE="$OPT/deploy/mirror.yml" MIRROR_CONFIG="$MIRROR_CONFIG" MIRROR_HUB="$MIRROR_HUB" \
+  ORANGE_GID="$(id -g orange)" python3 - <<'PY'
+import json, os
+path, hub_path = os.environ["MIRROR_CONFIG"], os.environ["MIRROR_HUB"]
+text = open(os.environ["MIRROR_TEMPLATE"]).read()
+hub = {}
+if os.path.exists(hub_path):
+    for line in open(hub_path):
+        line = line.rstrip("\n")
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            hub[k] = v
+user, token = hub.get("ORANGE_MIRROR_HUB_USER", ""), hub.get("ORANGE_MIRROR_HUB_TOKEN", "")
+if user and token:
+    # proxy is the template's last block; JSON strings are YAML strings.
+    text = text.rstrip("\n") + "\n  username: " + json.dumps(user) + "\n  password: " + json.dumps(token) + "\n"
+elif user or token:
+    print("setup: warning: the mirror needs both ORANGE_MIRROR_HUB_USER and ORANGE_MIRROR_HUB_TOKEN; pulling anonymously",
+          file=__import__("sys").stderr)
+old = open(path).read() if os.path.exists(path) else None
+fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+with os.fdopen(fd, "w") as f:
+    f.write(text)
+os.chown(path + ".tmp", 0, int(os.environ["ORANGE_GID"]))
+os.chmod(path + ".tmp", 0o640)
+os.replace(path + ".tmp", path)
+if old is not None and old != text:
+    print("changed")
+PY
+)
 compose() { docker compose -p orange --env-file "$ENV_FILE" -f "$OPT/deploy/compose.yaml" "$@"; }
 compose up -d --wait --quiet-pull
+# compose does not see a bind-mounted file change: the mirror reads its config again only when restarted.
+if [ "$mirror_config" = changed ]; then
+  docker restart "$MIRROR_CONTAINER" >/dev/null
+  compose up -d --wait mirror
+fi
+# The weekly garbage-collect, with the mirror's user and image filled in.
+sed -e "s|@MIRROR_USER@|$ORANGE_UID_GID|" -e "s|@MIRROR_IMAGE@|$MIRROR_IMAGE|" \
+  "$OPT/deploy/orange-mirror-gc.service" > /etc/systemd/system/orange-mirror-gc.service
+install -m 0644 "$OPT/deploy/orange-mirror-gc.timer" /etc/systemd/system/orange-mirror-gc.timer
+systemctl daemon-reload
+systemctl enable --now orange-mirror-gc.timer >/dev/null 2>&1
 ntfy_cli() { compose exec -T ntfy ntfy "$@"; }
 TOPIC=$(get ORANGE_NTFY_ATTENTION_TOPIC)
 users=$(ntfy_cli user list 2>&1 || true)
@@ -165,7 +357,7 @@ if ! /usr/local/bin/claude --version 2>/dev/null | grep -qF "$CLAUDE_CODE_VERSIO
 fi
 
 say "the worker image"
-want=$(cat "$OPT/worker/Dockerfile" "$OPT/worker/build.sh" | sha256sum | cut -c1-16)
+want=$(cat "$OPT/worker/orange-layer.Dockerfile" "$OPT/worker/entry" "$OPT/worker/build.sh" | sha256sum | cut -c1-16)
 have=$(cat "$HOME_DIR/.worker-inputs" 2>/dev/null || true)
 if [ "$want" != "$have" ] || ! docker image inspect orange-worker:local >/dev/null 2>&1; then
   # As orange: the image's agent user gets orange's uid.
@@ -192,6 +384,8 @@ healthy() {
   return 1
 }
 systemctl restart orange.service
+# From here on orange is this run's to keep up: the jar swap below and the checks say what failed.
+ORANGE_STOPPED=0
 if ! healthy; then
   journalctl -u orange.service -n 40 --no-pager >&2 || true
   if [ -f "$OPT/orange.jar.prev" ]; then
@@ -202,6 +396,26 @@ if ! healthy; then
     healthy || fail "the previous jar is not healthy either"
   fi
   fail "orange is not healthy"
+fi
+
+say "the memory budget"
+# The sum of the memory limits of the containers orange runs at once (R5 spec §6.7): what is available now,
+# with orange, Postgres and ntfy up, less 1.5 GiB for the runs on the host (judge, decide, chat, brief) and
+# orange's heap growth, rounded down to 0.5 GiB. Computed once; delete the line from the environment file and
+# rerun to compute it again.
+if [ -z "$(get ORANGE_RUNNER_MEMORY_BUDGET)" ]; then
+  sleep 10  # orange settles after its start
+  avail_kb=$(sed -n 's/^MemAvailable: *\([0-9]*\) kB$/\1/p' /proc/meminfo)
+  budget_mb=$(( (avail_kb / 1024 - 1536) / 512 * 512 ))
+  echo "MemAvailable with orange up: $((avail_kb / 1024)) MiB"
+  if [ "$budget_mb" -ge 1024 ]; then
+    printf 'ORANGE_RUNNER_MEMORY_BUDGET=%sMB\n' "$budget_mb" >> "$ENV_FILE"
+    systemctl restart orange.service
+    healthy || fail "orange is not healthy with its memory budget"
+  else
+    # Not a reason to leave the firewall and the checks undone: the budget stays unset (no memory gate).
+    echo "setup: warning: too little memory available for a budget; ORANGE_RUNNER_MEMORY_BUDGET is not set" >&2
+  fi
 fi
 
 say "the tailnet entry"
@@ -215,6 +429,7 @@ ufw allow 22/tcp >/dev/null                  # the way back in when Tailscale br
 ufw allow 41641/udp >/dev/null               # Tailscale's direct connections
 ufw allow in on tailscale0 >/dev/null
 ufw allow in on "$RUN_BRIDGE" to "$RUN_GATEWAY" port "$PORT" proto tcp >/dev/null  # runs reach /mcp/worker
+ufw allow in on "$RUN_BRIDGE" to "$RUN_GATEWAY" port "$MIRROR_PORT" proto tcp >/dev/null  # and the mirror
 ufw insert 1 deny in on "$RUN_BRIDGE" to any port 22 proto tcp >/dev/null  # but not sshd
 ufw --force enable >/dev/null
 install -m 0644 "$OPT/deploy/orange-run-egress.service" /etc/systemd/system/orange-run-egress.service
@@ -228,7 +443,6 @@ has_key=0
 for f in $keys; do [ -s "$f" ] && has_key=1; done
 [ "$has_key" = 1 ] || fail "root has no authorized key ($keys); refusing to turn passwords off"
 DROPIN=/etc/ssh/sshd_config.d/00-orange.conf
-trap 'rm -f "$DROPIN.new"' EXIT
 cat > "$DROPIN.new" <<'SSHD'
 # Written by orange's setup.sh: keys only.
 PermitRootLogin prohibit-password
@@ -264,7 +478,71 @@ check "sshd: keys only" "passwordauthentication no permitrootlogin without-passw
   "$(sshd -T 2>/dev/null | grep -E '^(permitrootlogin|passwordauthentication) ' | sort | tr '\n' ' ' | sed 's/ $//')"
 check "ufw is active" active "$(ufw status | sed -n 's/^Status: //p')"
 
+# R5: the mirror, sysbox, the limits and the disk.
+check "the mirror answers on the run gateway" 200 "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://$RUN_GATEWAY:$MIRROR_PORT/v2/")"
+check "the mirror is not on loopback" 000 "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$MIRROR_PORT/v2/")"
+check "a run reaches the mirror" 200 "$(probe "http://$RUN_GATEWAY:$MIRROR_PORT/v2/")"
+check "a run container's --memory is its cgroup's memory.max" 536870912 \
+  "$(docker run --rm --network none --memory 512m --memory-swap 512m --cap-drop ALL --security-opt no-new-privileges \
+      --entrypoint cat orange-worker:local /sys/fs/cgroup/memory.max 2>&1 || true)"
+check "sysbox runs" active "$(systemctl is-active sysbox 2>/dev/null || true)"
+check "docker info lists sysbox-runc" yes \
+  "$(docker info --format '{{json .Runtimes}}' 2>/dev/null | grep '"sysbox-runc"' >/dev/null && echo yes || echo no)"
+# A sysbox container as an evidence-docker run is one: on the run network, its own dockerd pulling through the
+# mirror, a host directory mounted read-only.
+SYSCHK=orange-setup-sysbox
+CHECK_DIR=$(mktemp -d)
+docker rm -f "$SYSCHK" >/dev/null 2>&1 || true
+sysbox_up=no
+if docker run -d --rm --runtime=sysbox-runc --name "$SYSCHK" --network "$RUN_NETWORK" \
+    --add-host "host.docker.internal:$RUN_GATEWAY" --memory 1g --memory-swap 1g \
+    --mount "type=bind,src=$CHECK_DIR,dst=/mnt/ro,readonly" --entrypoint dockerd "$BUILDER_IMAGE" \
+    --registry-mirror="http://$RUN_GATEWAY:$MIRROR_PORT" --feature containerd-snapshotter=false >/dev/null; then
+  for _ in $(seq 1 60); do
+    if docker exec "$SYSCHK" docker version >/dev/null 2>&1; then sysbox_up=yes; break; fi
+    sleep 1
+  done
+fi
+sysprobe() { # sysprobe <wget args...>: the HTTP status a request from inside the sysbox container gets (000: none)
+  # shellcheck disable=SC2016  # expanded by the container's shell
+  docker exec "$SYSCHK" sh -c 'code=$(wget -q -S -O /dev/null -T 5 "$@" 2>&1 | sed -n "s|^ *HTTP/[0-9.]* \([0-9][0-9]*\).*|\1|p" | tail -n1); echo "${code:-000}"' \
+    sysprobe "$@" 2>/dev/null || echo 000
+}
+check "a sysbox container on the run network starts dockerd" yes "$sysbox_up"
+check "its dockerd pulls hello-world and runs it" yes \
+  "$(docker exec "$SYSCHK" docker run --rm hello-world 2>&1 | grep 'Hello from Docker!' >/dev/null && echo yes || echo no)"
+check "the pull went through the mirror" yes \
+  "$(curl -s --max-time 5 "http://$RUN_GATEWAY:$MIRROR_PORT/v2/_catalog" | grep '"library/hello-world"' >/dev/null && echo yes || echo no)"
+check "a sysbox container is refused the operator API, token or not" 403 \
+  "$(sysprobe --header "Authorization: Bearer $API_TOKEN" "http://host.docker.internal:$PORT/tasks")"
+check "a sysbox container does not reach Postgres" 000 "$(sysprobe "http://$RUN_GATEWAY:5432/")"
+check "a sysbox container does not reach the tailnet (MagicDNS)" 000 "$(sysprobe http://100.100.100.100/)"
+check "a sysbox container does not reach link-local (metadata)" 000 "$(sysprobe http://169.254.169.254/)"
+ro=$(docker exec "$SYSCHK" sh -c 'touch /mnt/ro/x 2>/dev/null && echo written || echo refused' 2>/dev/null || echo "no answer")
+[ -z "$(ls -A "$CHECK_DIR")" ] || ro=written
+check "its root cannot write its read-only mount" refused "$ro"
+docker rm -f "$SYSCHK" >/dev/null 2>&1 || true
+# The disk (R5 spec §8): orange's own images beside 30 GB of project images, the mirror's cap, and sysbox's
+# inner stores (transient, one sysbox container at a time).
+docker_bytes=$(docker system df --format '{{json .}}' | python3 -c '
+import json, re, sys
+units = {"B": 1, "kB": 1e3, "KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
+total = 0
+for line in sys.stdin:
+    row = json.loads(line)
+    if row.get("Type") in ("Images", "Build Cache"):
+        m = re.match(r"([0-9.]+)\s*([kKMGT]?B)", row.get("Size", "0B"))
+        if m:
+            total += float(m.group(1)) * units[m.group(2)]
+print(int(total))')
+bytes_of() { du -sb "$1" 2>/dev/null | cut -f1 || true; }
+within() { if [ "${1:-0}" -le "$2" ]; then echo within; else echo "over: $(( ${1:-0} / 1000000000 )) GB"; fi; }
+check "Docker's images and build cache within 32 GB" within "$(within "$docker_bytes" 32000000000)"
+check "the mirror within 15 GB" within "$(within "$(bytes_of "$MIRROR_DIR")" 15000000000)"
+check "sysbox's inner stores within 8 GB" within "$(within "$(bytes_of /var/lib/sysbox)" 8000000000)"
+
 echo
+echo "memory-budget: $(get ORANGE_RUNNER_MEMORY_BUDGET)"
 echo "public-url: $PUBLIC_URL"
 echo "ntfy-url: $NTFY_PUBLIC_URL"
 [ "$ok" = 1 ] || fail "some checks failed"

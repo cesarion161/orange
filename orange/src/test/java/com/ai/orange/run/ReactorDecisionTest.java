@@ -2,6 +2,7 @@ package com.ai.orange.run;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.ai.orange.images.HeadImage;
 import com.ai.orange.json.Json;
 import com.ai.orange.run.ReactorDecision.Action;
 import com.ai.orange.run.ReactorDecision.LastRun;
@@ -32,6 +33,8 @@ class ReactorDecisionTest {
         boolean review;
         boolean evidenceMissing;
         boolean integrationHeld;
+        HeadImage image = HeadImage.SAME;
+        boolean imageBackoff;
 
         S(TaskStatus status) {
             this.status = status;
@@ -48,10 +51,13 @@ class ReactorDecisionTest {
         S reviewPassed() { review = true; return this; }
         S evidenceMissing() { evidenceMissing = true; return this; }
         S integrationHeld() { integrationHeld = true; return this; }
+        S image(HeadImage i) { image = i; return this; }
+        S imageBackoff() { imageBackoff = true; return this; }
 
         Action decide() {
             return ReactorDecision.decide(new TaskSnapshot(status, failures, active, paused, workspace, head, last,
-                    verify, reviewRequired, review, evidenceMissing, integrationHeld), NEEDS_HUMAN_AFTER);
+                    verify, reviewRequired, review, evidenceMissing, integrationHeld, image, imageBackoff),
+                    NEEDS_HUMAN_AFTER);
         }
     }
 
@@ -264,5 +270,61 @@ class ReactorDecisionTest {
     @Test
     void aVerifiedTaskWhoseProjectDoesNotPushStaysVerified() {
         assertThat(task(TaskStatus.VERIFIED).head(HEAD).integrationHeld().decide()).isEqualTo(new Action.None());
+    }
+
+    // ── a head whose image inputs differ from the project's (R5 spec §6.5) ──
+
+    @Test
+    void newImageInputsBuildACandidateFirst() {
+        assertThat(task(TaskStatus.VERIFYING).head(HEAD).image(HeadImage.NEEDED).decide())
+                .isEqualTo(new Action.QueueImageBuild(HEAD));
+    }
+
+    @Test
+    void pendingCandidateWaits() {
+        assertThat(task(TaskStatus.VERIFYING).head(HEAD).image(HeadImage.PENDING).decide()).isEqualTo(new Action.None());
+    }
+
+    @Test
+    void readyOrFailedCandidateQueuesVerify() {
+        // A failed candidate is verified too: the verify records the image's gap.
+        for (HeadImage i : List.of(HeadImage.READY, HeadImage.FAILED)) {
+            assertThat(task(TaskStatus.VERIFYING).head(HEAD).image(i).decide()).as(i.name())
+                    .isEqualTo(new Action.QueueVerify(HEAD));
+        }
+    }
+
+    @Test
+    void sameImageQueuesVerifyAsBefore() {
+        assertThat(task(TaskStatus.VERIFYING).head(HEAD).image(HeadImage.SAME).decide())
+                .isEqualTo(new Action.QueueVerify(HEAD));
+        // Once its checks passed, the image is not asked again.
+        assertThat(task(TaskStatus.VERIFYING).head(HEAD).verifyPassed().image(HeadImage.NEEDED).decide())
+                .isEqualTo(new Action.MarkVerified());
+    }
+
+    // ── R5 final review I3: an image docker could not start is no hot loop ──
+
+    @Test
+    void aMomentAfterAnImageUnavailableRunNothingIsQueued() {
+        assertThat(task(TaskStatus.VERIFYING).head("abc").imageBackoff().decide()).isEqualTo(new Action.None());
+        assertThat(task(TaskStatus.RUNNING).imageBackoff().decide()).isEqualTo(new Action.None());
+        assertThat(task(TaskStatus.VERIFYING).head("abc").decide()).isEqualTo(new Action.QueueVerify("abc"));
+    }
+
+    @Test
+    void theBackoffLastsAWhileAfterTheRunEnded() {
+        java.time.OffsetDateTime now = java.time.OffsetDateTime.now();
+        assertThat(TaskReactor.imageBackoff(ended("image_unavailable", now.minusSeconds(10)), now)).isTrue();
+        assertThat(TaskReactor.imageBackoff(ended("image_unavailable", now.minus(TaskReactor.IMAGE_BACKOFF)
+                .minusSeconds(1)), now)).as("its time has come").isFalse();
+        assertThat(TaskReactor.imageBackoff(ended("container_unavailable", now.minusSeconds(10)), now)).isFalse();
+        assertThat(TaskReactor.imageBackoff(ended(null, now.minusSeconds(10)), now)).isFalse();
+    }
+
+    static Run ended(String error, java.time.OffsetDateTime finishedAt) {
+        return new Run(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(), RunKind.VERIFY, RunStatus.FAILED,
+                "verify", 100, 1, null, null, null, null, null, null, null, null, null, null, null, error, finishedAt,
+                finishedAt, finishedAt, null, null);
     }
 }

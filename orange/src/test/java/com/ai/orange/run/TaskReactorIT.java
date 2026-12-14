@@ -58,6 +58,8 @@ class TaskReactorIT {
     @Autowired TaskEventRepository taskEvents;
     @Autowired SchedulerPause pause;
     @Autowired DSLContext dsl;
+    @Autowired com.ai.orange.project.SpaceService space;
+    @Autowired com.ai.orange.project.ProjectRepository projects;
 
     @BeforeEach
     void clean() {
@@ -207,6 +209,28 @@ class TaskReactorIT {
         complete(RunKind.VERIFY, new RunOutcome.Verification(false, true, List.of()));
         reactor.react(task.id());
         assertThat(onlyRun(task.id()).kind()).isEqualTo(RunKind.DIFF_REVIEW);
+    }
+
+    @Test
+    void aDiffThatCannotBeReadIsReviewedEvenUnderNever() throws Exception {
+        // A diff git cannot read may change the worker image's inputs too (R5 spec §6.5): reviewed whatever
+        // the review convention says. The task's project says never.
+        com.ai.orange.project.Project p = projects.insert("never-" + UUID.randomUUID().toString().substring(0, 8),
+                com.ai.orange.project.Project.ACTIVE, null);
+        space.setConvention(p.id(), null, "review", com.fasterxml.jackson.databind.node.TextNode.valueOf("never"),
+                com.ai.orange.project.SpaceService.Author.USER);
+        space.setConvention(p.id(), null, "evidence", Json.mapper().readTree("[\"true\"]"),
+                com.ai.orange.project.SpaceService.Author.USER);
+        Task task = readyTask();
+        dsl.update(com.ai.orange.db.jooq.Tables.TASKS).set(com.ai.orange.db.jooq.Tables.TASKS.PROJECT_ID, p.id())
+                .where(com.ai.orange.db.jooq.Tables.TASKS.ID.eq(task.id())).execute();
+        task = verifying(task, HEAD);
+        reactor.react(task.id());
+        complete(RunKind.VERIFY, new RunOutcome.Verification(false, true, List.of()));
+        reactor.react(task.id());
+        Run review = onlyRun(task.id());
+        assertThat(review.kind()).isEqualTo(RunKind.DIFF_REVIEW);
+        assertThat(json(review.input()).has("image_inputs")).as("no paths to name").isFalse();
     }
 
     @Test

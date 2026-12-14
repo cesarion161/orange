@@ -1,6 +1,8 @@
 package com.ai.orange.run;
 
 import static com.ai.orange.db.jooq.Tables.RUNS;
+import static com.ai.orange.db.jooq.Tables.SESSIONS;
+import static com.ai.orange.db.jooq.Tables.TASKS;
 
 import com.ai.orange.db.jooq.tables.records.RunsRecord;
 import java.math.BigDecimal;
@@ -11,6 +13,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
+import org.jooq.Field;
 import org.jooq.JSONB;
 import org.jooq.impl.DSL;
 import org.springframework.stereotype.Repository;
@@ -154,6 +157,53 @@ public class RunRepository {
                         .where(RUNS.STATUS.eq(RunStatus.QUEUED.dbValue()).and(RUNS.KIND.eq(kind.dbValue())))
                         .orderBy(RUNS.PRIORITY.asc(), RUNS.QUEUED_AT.asc())
                         .limit(1)
+                        .forUpdate()
+                        .skipLocked()))
+                .and(RUNS.STATUS.eq(RunStatus.QUEUED.dbValue()))
+                .returning()
+                .fetchOptional()
+                .map(RunRepository::toDomain);
+    }
+
+    /**
+     * A queued run as the scheduler weighs it.
+     *
+     * @param projectId its task's project, its session's, or the project its input names (a trial, a build);
+     *                  null when it has none
+     */
+    public record QueuedRun(UUID id, RunKind kind, int priority, OffsetDateTime queuedAt, UUID projectId) {}
+
+    private static final String UUID_PATTERN =
+            "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
+
+    /** Up to {@code limit} queued runs, by priority (lowest value first), then oldest. */
+    public List<QueuedRun> queuedInOrder(int limit) {
+        // A malformed project_id in a detached run's input is no project, not a failed query.
+        // (The pattern is an argument: its braces would read as placeholders in the template.)
+        Field<UUID> inputProject = DSL.field("CASE WHEN {0} ->> 'project_id' ~* {1} THEN ({0} ->> 'project_id')::uuid END",
+                UUID.class, RUNS.INPUT, DSL.inline(UUID_PATTERN));
+        Field<UUID> project = DSL.coalesce(TASKS.PROJECT_ID, SESSIONS.PROJECT_ID, inputProject);
+        return dsl.select(RUNS.ID, RUNS.KIND, RUNS.PRIORITY, RUNS.QUEUED_AT, project)
+                .from(RUNS)
+                .leftJoin(TASKS).on(TASKS.ID.eq(RUNS.TASK_ID))
+                .leftJoin(SESSIONS).on(SESSIONS.ID.eq(RUNS.ATTENDED_SESSION_ID))
+                .where(RUNS.STATUS.eq(RunStatus.QUEUED.dbValue()))
+                .orderBy(RUNS.PRIORITY.asc(), RUNS.QUEUED_AT.asc(), RUNS.ID.asc())
+                .limit(limit)
+                .fetch(r -> new QueuedRun(r.get(RUNS.ID), RunKind.fromDb(r.get(RUNS.KIND)), r.get(RUNS.PRIORITY),
+                        r.get(RUNS.QUEUED_AT), r.get(project)));
+    }
+
+    /** Claims the run {@code id}, only while it is queued; empty when another claim or a cancel came first. */
+    public Optional<Run> claim(UUID id, String workerId, Duration leaseTtl) {
+        OffsetDateTime now = OffsetDateTime.now();
+        return dsl.update(RUNS)
+                .set(RUNS.STATUS, RunStatus.RUNNING.dbValue())
+                .set(RUNS.WORKER_ID, workerId)
+                .set(RUNS.LEASE_EXPIRES_AT, now.plus(leaseTtl))
+                .set(RUNS.STARTED_AT, now)
+                .where(RUNS.ID.eq(dsl.select(RUNS.ID).from(RUNS)
+                        .where(RUNS.ID.eq(id).and(RUNS.STATUS.eq(RunStatus.QUEUED.dbValue())))
                         .forUpdate()
                         .skipLocked()))
                 .and(RUNS.STATUS.eq(RunStatus.QUEUED.dbValue()))

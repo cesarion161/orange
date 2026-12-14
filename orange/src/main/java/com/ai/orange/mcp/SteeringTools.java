@@ -170,7 +170,8 @@ public class SteeringTools {
                         + "and open attention items it has. A proposed project is a repo the user worked in that "
                         + "orange does not track (orange_track tracks it).", "{\"type\":\"object\",\"properties\":{}}", this::projects),
                 spec("orange_project", "Show one project's space: its repos, goals, milestones, conventions, "
-                        + "decisions, notes, open questions and proposals, and its recent sessions.",
+                        + "decisions, notes, open questions and proposals, its recent sessions, and the worker image "
+                        + "its runs start from.",
                         "{\"type\":\"object\",\"properties\":{" + PROJECT_ARG + "},\"required\":[\"project\"]}",
                         this::project),
                 spec("orange_project_update", "Create a project (give only name) or change one: rename it, set its "
@@ -194,7 +195,10 @@ public class SteeringTools {
                 spec("orange_set", "Set a convention for a project (or for one session of it, as an override). "
                         + "Keys include done, integration, evidence, base-branch, remote-push, review (never, risky, always), "
                         + "plan-approval (auto, always, never: whether a plan asks before it dispatches), "
-                        + "auto-answer, always-ask, auto-answer-confidence, cadence; value is any JSON.",
+                        + "auto-answer, always-ask, auto-answer-confidence, cadence, "
+                        + "worker-image (an image reference, or default: the image the project's runs start from), "
+                        + "evidence-docker (true: its evidence commands run with Docker, under sysbox), "
+                        + "risk-paths (globs whose diffs get a review, added to orange's own); value is any JSON.",
                         "{\"type\":\"object\",\"properties\":{" + PROJECT_ARG + ","
                                 + "\"key\":{\"type\":\"string\"},\"value\":{},"
                                 + "\"session\":{\"type\":\"string\",\"description\":\"orange's session id, for a per-session override.\"}},"
@@ -325,6 +329,7 @@ public class SteeringTools {
         out.putAll(byKind);
         out.put("proposals", proposals);
         out.put("global_conventions", Json.mapper().convertValue(conventions.globals(), Map.class));
+        out.put("image", tasks.status().imageLine(p.id()));
         out.put("sessions", sessions.findRecent(false, p.id(), 20).stream().map(SpaceViews::of).toList());
         return out;
     }
@@ -769,10 +774,14 @@ public class SteeringTools {
         return new Outcome(!Boolean.TRUE.equals(result.isError()), text.toString());
     }
 
-    /** An {@code orange_set} the audit log records: base-branch and done, the keys the user may type. */
+    /**
+     * An {@code orange_set} the audit log records: base-branch, done, evidence-docker and worker-image, the keys the
+     * user may type.
+     */
     private static boolean audited(CallToolRequest req) {
         String key = string(req, "key").toLowerCase(java.util.Locale.ROOT);
-        return "base-branch".equals(key) || "done".equals(key);
+        return "base-branch".equals(key) || "done".equals(key) || WorkConventions.EVIDENCE_DOCKER.equals(key)
+                || WorkConventions.WORKER_IMAGE.equals(key);
     }
 
     private static JsonNode args(CallToolRequest req) {
@@ -834,6 +843,22 @@ public class SteeringTools {
             return space.find(id).filter(i -> SpaceItem.CONVENTION.equals(i.kind())
                             && SpaceItem.ACTIVE.equals(i.status()))
                     .map(i -> new CriticalActions.Convention(i.key(), conventionValue(i)));
+        }
+
+        @Override
+        public Optional<CriticalActions.Proposed> proposedConvention(UUID id) {
+            return space.find(id).filter(i -> SpaceItem.CONVENTION.equals(i.kind())
+                            && SpaceItem.PROPOSED.equals(i.status()) && i.key() != null)
+                    .map(i -> new CriticalActions.Proposed(i.key(), conventionValue(i),
+                            tasks.spaceItems().activeConvention(i.projectId(), i.sessionId(), i.key())
+                                    .map(SteeringTools::conventionValue).orElse(null)));
+        }
+
+        @Override
+        public Optional<JsonNode> activeConvention(String project, String key) {
+            return projectService.find(project)
+                    .flatMap(p -> tasks.spaceItems().activeConvention(p.id(), null, key))
+                    .map(SteeringTools::conventionValue);
         }
 
         @Override

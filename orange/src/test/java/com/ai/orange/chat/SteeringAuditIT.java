@@ -171,6 +171,24 @@ class SteeringAuditIT {
         assertThat(answer.path("status").asText()).isEqualTo("needs_confirmation");
     }
 
+    @Test
+    void workerImageWaitsForATapOrIsTypedAndIsAuditedWithItsUndo() throws Exception {
+        // R5 final review I6: the base under every run of the project, like a fragment: the user's alone.
+        JsonNode asked = call(reply("what image do my runs use?"), "orange_set", setArgs("worker-image", "\"node:22\""));
+        assertThat(asked.path("status").asText()).as(asked.toString()).isEqualTo("needs_confirmation");
+        assertThat(value("worker-image")).isEmpty();
+
+        JsonNode typed = call(reply("set the worker image to node:22"), "orange_set",
+                setArgs("worker-image", "\"node:22\""));
+        assertThat(typed.path("status").asText()).as(typed.toString()).isEqualTo(SpaceItem.ACTIVE);
+        assertThat(value("worker-image")).contains("\"node:22\"");
+        AuditEntry entry = single();
+        assertThat(entry.provenance()).isEqualTo(AuditEntry.TYPED);
+        assertThat(entry.summary()).contains("worker-image").contains("node:22");
+        assertThat(audit.undo(entry.id(), "user:web").done()).isTrue();
+        assertThat(value("worker-image")).isEmpty();
+    }
+
     // ── undo ──
 
     @Test

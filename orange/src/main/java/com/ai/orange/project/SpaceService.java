@@ -1,5 +1,6 @@
 package com.ai.orange.project;
 
+import com.ai.orange.images.ImageDetector;
 import com.ai.orange.json.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -22,10 +23,12 @@ public class SpaceService {
 
     private final SpaceRepository items;
     private final ProjectRepository projects;
+    private final ProjectEvents events;
 
-    public SpaceService(SpaceRepository items, ProjectRepository projects) {
+    public SpaceService(SpaceRepository items, ProjectRepository projects, ProjectEvents events) {
         this.items = items;
         this.projects = projects;
+        this.events = events;
     }
 
     /** One writer per project at a time: two changes to the same item or key must not both win. */
@@ -86,6 +89,7 @@ public class SpaceService {
         if (Conventions.GLOBAL_ONLY.contains(key.strip())) {
             throw new IllegalArgumentException(key.strip() + " is global only: set it under orange.conventions");
         }
+        refuseBadValue(key.strip(), value);
         lock(projectId);
         String status = author.initialStatus();
         UUID supersedes = null;
@@ -98,8 +102,10 @@ public class SpaceService {
         }
         ObjectNode body = Json.mapper().createObjectNode();
         body.set("value", value);
-        return items.insert(projectId, sessionId, SpaceItem.CONVENTION, key.strip(), JSONB.valueOf(body.toString()),
-                status, author.kind(), author.ref(), null, supersedes);
+        SpaceItem set = items.insert(projectId, sessionId, SpaceItem.CONVENTION, key.strip(),
+                JSONB.valueOf(body.toString()), status, author.kind(), author.ref(), null, supersedes);
+        if (SpaceItem.ACTIVE.equals(status)) events.conventionChanged(projectId, set.key());
+        return set;
     }
 
     /**
@@ -120,6 +126,23 @@ public class SpaceService {
                 SpaceItem.PROPOSED, SpaceItem.ORANGE, null, null, null);
     }
 
+    /**
+     * A value no convention of its key can hold: a {@code worker-image} must be an image reference or
+     * {@code default} ({@link ImageDetector#validConvention}), so a run never starts from what it refuses.
+     *
+     * @throws IllegalArgumentException saying why
+     */
+    static void refuseBadValue(String key, JsonNode value) {
+        if (!WorkConventions.WORKER_IMAGE.equals(key)) return;
+        if (value == null || !value.isTextual()) {
+            throw new IllegalArgumentException("worker-image must be an image reference (such as \"node:22\") or "
+                    + "\"default\"");
+        }
+        ImageDetector.validConvention(value.asText().strip()).ifPresent(why -> {
+            throw new IllegalArgumentException("worker-image refused: " + why);
+        });
+    }
+
     /** Makes a proposal active. A proposed convention replaces the active value of its key. */
     @Transactional
     public SpaceItem accept(UUID id) {
@@ -130,6 +153,7 @@ public class SpaceService {
             throw new IllegalArgumentException("only a proposal can be accepted; this item is " + item.status());
         }
         if (SpaceItem.CONVENTION.equals(item.kind())) {
+            refuseBadValue(item.key(), Conventions.value(item));
             items.activeConvention(item.projectId(), item.sessionId(), item.key())
                     .ifPresent(old -> items.setStatus(old.id(), Set.of(SpaceItem.ACTIVE), SpaceItem.SUPERSEDED));
         } else if (item.supersedesId() != null
@@ -139,6 +163,7 @@ public class SpaceService {
                     + "proposal, or propose against the current item");
         }
         items.setStatus(id, Set.of(SpaceItem.PROPOSED), SpaceItem.ACTIVE);
+        if (SpaceItem.CONVENTION.equals(item.kind())) events.conventionChanged(item.projectId(), item.key());
         return items.findById(id).orElseThrow();
     }
 
@@ -159,6 +184,7 @@ public class SpaceService {
         }
         if (previous == null || previous.isNull() || previous.isMissingNode()) {
             items.setStatus(itemId, Set.of(SpaceItem.ACTIVE), SpaceItem.DROPPED);
+            events.conventionChanged(item.projectId(), item.key());
             return items.findById(itemId).orElseThrow();
         }
         return setConvention(item.projectId(), item.sessionId(), item.key(), previous, author);
@@ -182,6 +208,10 @@ public class SpaceService {
                 : Set.of(SpaceItem.ACTIVE, SpaceItem.PROPOSED);
         if (!items.setStatus(id, from, to)) {
             throw new IllegalArgumentException("this item is " + item.status() + " and cannot become " + to);
+        }
+        // A value in force went: the next scope's applies now. A dropped proposal changed nothing.
+        if (SpaceItem.CONVENTION.equals(item.kind()) && SpaceItem.ACTIVE.equals(item.status())) {
+            events.conventionChanged(item.projectId(), item.key());
         }
         return items.findById(id).orElseThrow();
     }

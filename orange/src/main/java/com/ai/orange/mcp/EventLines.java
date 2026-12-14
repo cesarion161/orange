@@ -36,6 +36,7 @@ public final class EventLines {
                     + (p.hasNonNull("cost_usd") ? ", $" + p.path("cost_usd").asText() : "");
             case "api_retry" -> "API retry " + p.path("attempt").asInt() + "/" + p.path("max_retries").asInt()
                     + (p.hasNonNull("error") ? ": " + p.path("error").asText() : "");
+            case "build_log" -> p.path("line").asText("");
             default -> p.toString();
         };
         return cut(line);

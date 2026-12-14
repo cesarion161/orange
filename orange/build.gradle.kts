@@ -119,6 +119,14 @@ fun parseDotEnv(): Map<String, String> {
         .toMap()
 }
 
+// orange's layer of every worker image: the image builder reads it from the classpath.
+tasks.named<ProcessResources>("processResources") {
+    from("worker") {
+        include("orange-layer.Dockerfile", "entry")
+        into("worker")
+    }
+}
+
 tasks.named<org.springframework.boot.gradle.tasks.run.BootRun>("bootRun") {
     parseDotEnv().forEach { (k, v) -> environment(k, v) }
 }

@@ -16,6 +16,14 @@ public interface RunHandle {
 
     boolean isAlive();
 
+    /**
+     * Whether orange's entrypoint printed the container's nonce as the first line of its stderr: then
+     * the process's exit code is the command's, never docker's own. False for a process on the host.
+     */
+    default boolean nonceSeen() {
+        return false;
+    }
+
     /** The operating-system process id of the harness process; for a contained run, the docker client's. */
     long pid();
 }

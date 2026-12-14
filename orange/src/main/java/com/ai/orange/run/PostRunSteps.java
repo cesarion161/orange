@@ -5,6 +5,7 @@ import com.ai.orange.session.SessionJudgement;
 import org.springframework.context.annotation.Lazy;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.evidence.EvidenceTrials;
+import com.ai.orange.images.ProjectImages;
 import com.ai.orange.inbox.InboxDecisions;
 import com.ai.orange.json.Json;
 import com.ai.orange.task.StuckBranches;
@@ -39,6 +40,7 @@ import org.springframework.stereotype.Component;
  *       counts), or a person;</li>
  *   <li>evidence_trial: the trial's result, and the commands in force when it passed ({@link EvidenceTrials});</li>
  *   <li>decide: orange acts on its answer about a plan or a stuck task, or files the item ({@link InboxDecisions});</li>
+ *   <li>image_build: the project's {@code worker_image_failed} item is filed, rewritten or resolved ({@link ProjectImages});</li>
  *   <li>any run: model failures count, a {@code blocked} report asks a person, infra failures
  *       pause the scheduler.</li>
  * </ul>
@@ -61,11 +63,14 @@ public class PostRunSteps {
     private final StuckBranches stuckBranches;
     private final EvidenceTrials trials;
     private final InboxDecisions decisions;
+    private final ProjectImages images;
 
     public PostRunSteps(TaskRepository tasks, TaskEventRepository taskEvents, SchedulerPause pause,
                         WorktreeService worktrees, EvidenceRepository evidence, RunRepository runs,
                         @Lazy SessionJudgement judgement, @Lazy SessionClosing closing, TaskAttention taskAttention,
-                        StuckBranches stuckBranches, @Lazy EvidenceTrials trials, @Lazy InboxDecisions decisions) {
+                        StuckBranches stuckBranches, @Lazy EvidenceTrials trials, @Lazy InboxDecisions decisions,
+                        @Lazy ProjectImages images) {
+        this.images = images;
         this.decisions = decisions;
         this.trials = trials;
         this.taskAttention = taskAttention;
@@ -86,6 +91,7 @@ public class PostRunSteps {
         if (run.kind() == RunKind.JUDGE) judgement.after(run, r);
         else if (run.kind() == RunKind.EVIDENCE_TRIAL) trials.after(run, r);
         else if (run.kind() == RunKind.DECIDE) decisions.after(run, r);
+        else if (run.kind() == RunKind.IMAGE_BUILD) images.after(run, r);
         else if (run.attendedSessionId() != null) closing.after(run, r);
         if (run.taskId() != null) {
             r = switch (run.kind()) {

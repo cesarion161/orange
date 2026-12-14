@@ -32,17 +32,30 @@ class EvidenceTrialRepositoryIT {
     @Test
     void aHeadIsTriedOnce() {
         Repo repo = newRepo();
-        assertThat(trials.insert(repo.projectId(), repo.id(), "abc", List.of("make test"), null)).isPresent();
-        assertThat(trials.insert(repo.projectId(), repo.id(), "abc", List.of("make test"), null)).isEmpty();
-        assertThat(trials.insert(repo.projectId(), repo.id(), "def", List.of("make test"), null)).isPresent();
+        assertThat(trials.insert(repo.projectId(), repo.id(), "abc", List.of("make test"), null, null)).isPresent();
+        assertThat(trials.insert(repo.projectId(), repo.id(), "abc", List.of("make test"), null, null)).isEmpty();
+        assertThat(trials.insert(repo.projectId(), repo.id(), "def", List.of("make test"), null, null)).isPresent();
+    }
+
+    @Test
+    void aHeadIsTriedOncePerImage() {
+        Repo repo = newRepo();
+        assertThat(trials.insert(repo.projectId(), repo.id(), "abc", List.of("x"), null, "a")).isPresent();
+        assertThat(trials.insert(repo.projectId(), repo.id(), "abc", List.of("x"), null, "b")).isPresent();
+        assertThat(trials.insert(repo.projectId(), repo.id(), "abc", List.of("x"), null, "a")).isEmpty();
+        assertThat(trials.insert(repo.projectId(), repo.id(), "abc", List.of("x"), null, null)).isPresent();
+        assertThat(trials.insert(repo.projectId(), repo.id(), "abc", List.of("x"), null, null)).isEmpty();
+        assertThat(trials.findByHead(repo.projectId(), repo.id(), "abc", "b").orElseThrow().imageTag())
+                .isEqualTo("b");
+        assertThat(trials.findByHead(repo.projectId(), repo.id(), "abc", null).orElseThrow().imageTag()).isNull();
     }
 
     @Test
     void latestIsTheNewest() {
         Repo repo = newRepo();
         assertThat(trials.latest(repo.projectId(), repo.id())).isEmpty();
-        trials.insert(repo.projectId(), repo.id(), "one", List.of("a", "b"), null);
-        EvidenceTrial second = trials.insert(repo.projectId(), repo.id(), "two", List.of("c"), null).orElseThrow();
+        trials.insert(repo.projectId(), repo.id(), "one", List.of("a", "b"), null, null);
+        EvidenceTrial second = trials.insert(repo.projectId(), repo.id(), "two", List.of("c"), null, null).orElseThrow();
         assertThat(second.result()).isEqualTo("running");
         assertThat(trials.finish(second.id(), null, "passed", "ok")).isTrue();
 
@@ -58,14 +71,14 @@ class EvidenceTrialRepositoryIT {
     void finishTakesOnlyTheCurrentRunOfARunningTrial() {
         Repo repo = newRepo();
         UUID oldRun = UUID.randomUUID();
-        EvidenceTrial t = trials.insert(repo.projectId(), repo.id(), "abc", List.of("make test"), null).orElseThrow();
+        EvidenceTrial t = trials.insert(repo.projectId(), repo.id(), "abc", List.of("make test"), null, null).orElseThrow();
         assertThat(trials.finish(t.id(), null, EvidenceTrial.UNAVAILABLE, "restart")).isTrue();
         assertThat(trials.retry(t.id(), List.of("make test"), null)).isTrue();
         // The retry carries no run in this test; an ender naming another run is stale.
         assertThat(trials.finish(t.id(), oldRun, EvidenceTrial.UNAVAILABLE, "old run")).isFalse();
         assertThat(trials.finish(t.id(), null, EvidenceTrial.PASSED, null)).isTrue();
         assertThat(trials.finish(t.id(), null, EvidenceTrial.UNAVAILABLE, "late")).as("no longer running").isFalse();
-        assertThat(trials.findByHead(repo.projectId(), repo.id(), "abc").orElseThrow().result())
+        assertThat(trials.findByHead(repo.projectId(), repo.id(), "abc", null).orElseThrow().result())
                 .isEqualTo(EvidenceTrial.PASSED);
     }
 }

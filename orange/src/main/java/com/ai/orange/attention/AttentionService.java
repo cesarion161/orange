@@ -72,6 +72,17 @@ public class AttentionService {
         return items.findByKey(dedupeKey).orElseThrow();
     }
 
+    /**
+     * Rewrites the title and body of an item that is not resolved yet, in place: its key, urgency and push
+     * stay as they are, so the rewrite neither pushes again nor raises it.
+     *
+     * @return false when the item is resolved (or gone)
+     */
+    @Transactional
+    public boolean rewrite(UUID itemId, String title, String body) {
+        return items.updateText(itemId, title, body);
+    }
+
     public List<AttentionItem> list(String status, int limit) {
         return items.find(status, Math.clamp(limit, 1, 200));
     }

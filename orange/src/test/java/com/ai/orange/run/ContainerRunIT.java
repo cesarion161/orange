@@ -208,12 +208,43 @@ class ContainerRunIT {
         assertThat(pause.current()).isEmpty();
     }
 
+    private static final String CONTAINER_HOME = "/home/agent";
+    private static Map<String, String> imageEnv;
+
+    /**
+     * Whether the container has this variable with this value of its own: the image's environment, or the home
+     * orange gives it. A suite that runs as the agent user in the JDK image has the same HOME and JAVA_HOME,
+     * which is no leak; a value the image does not set still is.
+     */
+    private static synchronized boolean imageSets(String name, String value) {
+        if (imageEnv == null) {
+            Map<String, String> env = new java.util.HashMap<>();
+            env.put("HOME", CONTAINER_HOME);
+            try {
+                JsonNode vars = Json.mapper().readTree(docker("image", "inspect", "--format", "{{json .Config.Env}}",
+                        ContainerTestSupport.image()));
+                vars.forEach(v -> {
+                    String line = v.asText();
+                    int eq = line.indexOf('=');
+                    if (eq > 0) env.put(line.substring(0, eq), line.substring(eq + 1));
+                });
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            imageEnv = env;
+        }
+        return value.equals(imageEnv.get(name));
+    }
+
     @Test
     void theAgentSeesItsCloneAndNothingElseOfTheHost() throws Exception {
         Task task = runningTask(taskService, tasks, "[[fake:probe]]");
-        List<String> hostOnly = List.of(CANARY.toString(), BASE_REPO.toString(),
-                worktrees.resolve(task.id()).toString(), WORKTREES.toString(), System.getProperty("user.home"),
-                "/var/run/docker.sock");
+        List<String> hostOnly = new ArrayList<>(List.of(CANARY.toString(), BASE_REPO.toString(),
+                worktrees.resolve(task.id()).toString(), WORKTREES.toString(), "/var/run/docker.sock"));
+        // The host's home is hidden too, unless it is the path the container has as its own home (a suite
+        // that runs as the agent user on Linux): then it is visible there by design.
+        String hostHome = System.getProperty("user.home");
+        if (!hostHome.equals(CONTAINER_HOME)) hostOnly.add(hostHome);
         List<String> probes = new ArrayList<>(hostOnly);
         probes.add(".");
         StringBuilder detail = new StringBuilder();
@@ -240,6 +271,7 @@ class ContainerRunIT {
         List<String> inherited = new ArrayList<>();
         for (Map.Entry<String, String> host : System.getenv().entrySet()) {
             if (imagesOwn.contains(host.getKey())) continue;
+            if (imageSets(host.getKey(), host.getValue())) continue;
             // Names only: a value here may be a credential of whoever runs the tests.
             if (env.has(host.getKey()) && env.get(host.getKey()).asText().equals(host.getValue())) inherited.add(host.getKey());
         }
@@ -387,7 +419,7 @@ class ContainerRunIT {
         RunnerProperties.Container d = containers.settings();
         ContainerRuntime noImage = new ContainerRuntime(new RunnerProperties(RunnerProperties.Isolation.CONTAINER,
                 new RunnerProperties.Container(d.docker(), "orange-worker-test-missing:nope", d.claudeCommand(),
-                        d.network(), d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(), d.volumes())));
+                        d.network(), d.user(), d.home(), d.pidsLimit(), d.volumes())));
         WorkerRunner withoutImage = new WorkerRunner(routing, routingProps,
                 new HarnessRegistry(List.of(new ClaudeCodeAdapter(harnessProps, noImage))), harnessProps, gateway,
                 gatewayProps, billing, costs, props, runs, runEvents, lifecycle, preparer, rolePrompts, mcpConfigs,
@@ -590,7 +622,7 @@ class ContainerRunIT {
         RunnerProperties.Container d = containers.settings();
         ContainerRuntime silent = new ContainerRuntime(new RunnerProperties(RunnerProperties.Isolation.CONTAINER,
                 new RunnerProperties.Container(List.of(RUN_ROOT.resolve("no-such-docker").toString()), d.image(),
-                        d.claudeCommand(), d.network(), d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(), d.volumes())));
+                        d.claudeCommand(), d.network(), d.user(), d.home(), d.pidsLimit(), d.volumes())));
 
         // Docker does not answer: a container may still be writing the clone, where a directory can
         // turn into a link between two looks. orange does not walk it.
@@ -688,6 +720,7 @@ class ContainerRunIT {
         List<String> inherited = new ArrayList<>();
         for (Map.Entry<String, String> host : System.getenv().entrySet()) {
             if (itsOwn.contains(host.getKey())) continue;
+            if (imageSets(host.getKey(), host.getValue())) continue;
             // Names only: a value here may be a credential of whoever runs the tests.
             if (host.getValue().equals(env.get(host.getKey()))) inherited.add(host.getKey());
         }
@@ -791,18 +824,91 @@ class ContainerRunIT {
     }
 
     @Test
+    void anEvidenceCommandThatExits125IsAFailedCommand() {
+        Task task = taskWithHello();
+
+        RunResult result = evidenceRunner(containers, command("tests", "exit 125")).execute(verifyRun(task));
+
+        // The entrypoint printed the nonce first: 125 is the command's own, a failed check and no pause.
+        assertThat(result.status()).as(String.valueOf(result.reason())).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(evidence.findByTaskAndHead(task.id(), task.headSha())).singleElement().satisfies(e -> {
+            assertThat(e.exitCode()).isEqualTo(125);
+            assertThat(e.passed()).isFalse();
+        });
+        assertThat(pause.current()).isEmpty();
+        Task after = tasks.findById(task.id()).orElseThrow();
+        assertThat(after.status()).isEqualTo(TaskStatus.RUNNING);
+        assertThat(after.failures()).isEqualTo(1);
+    }
+
+    @Test
+    void nonceLineIsNotInTheEvidenceOutput() {
+        Task task = taskWithHello();
+
+        RunResult result = evidenceRunner(containers, command("tests", "echo hello-out; echo hello-err >&2; exit 2"))
+                .execute(verifyRun(task));
+
+        assertThat(result.status()).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(evidence.findByTaskAndHead(task.id(), task.headSha())).singleElement().satisfies(e -> {
+            assertThat(e.outputTail()).contains("hello-out", "hello-err").doesNotContain("orange-entry");
+        });
+        assertThat(((RunOutcome.Verification) result.outcome()).gaps().getFirst().outputTail())
+                .doesNotContain("orange-entry");
+    }
+
+    @Test
+    void aBrokenShellIsNotAPause() throws Exception {
+        // An image whose /bin/sh is gone: orange's entrypoint cannot start, so no nonce, and docker says 127 or 126.
+        Path context = RunTestSupport.tempDir("no-shell-image-");
+        Files.writeString(context.resolve("Dockerfile"), "FROM " + ContainerTestSupport.image() + "\nUSER root\nRUN rm /bin/sh\n");
+        String tag = "orange-worker-test-noshell:local";
+        docker("build", "-q", "-t", tag, context.toString());
+        Task task = taskWithHello();
+        Run run = verifyRun(task);
+        List<String> unavailable = new ArrayList<>();
+        // The task's project's image, as ProjectImages would name it.
+        RunImages projectImage = new RunImages() {
+            @Override
+            public String imageFor(Run r) {
+                return tag;
+            }
+
+            @Override
+            public void unavailable(Run r, String image) {
+                unavailable.add(image);
+            }
+        };
+        EvidenceRunner runner = new EvidenceRunner(runs, evidence, worktrees,
+                new EvidenceProperties(List.of(command("tests", "true")), 4000), harnessProps, props, lifecycle,
+                System::getenv, null, containers, new RunWorkspaces(worktrees, containers, props), id -> List.of(
+                        command("tests", "true")), null, projectImage);
+        try {
+            RunResult result = runner.execute(run);
+
+            assertThat(result.status()).isEqualTo(RunStatus.FAILED);
+            assertThat(result.reason()).isEqualTo("image_unavailable");
+            assertThat(unavailable).as("the image is to be built again").containsExactly(tag);
+            assertThat(evidence.findByTask(task.id())).isEmpty();
+            assertThat(pause.current()).isEmpty();
+            assertThat(tasks.findById(task.id()).orElseThrow().failures()).isZero();
+        } finally {
+            docker("rmi", "-f", tag);
+        }
+    }
+
+    @Test
     void aMissingImageIsNoEvidenceAndPausesTheScheduler() {
         RunnerProperties.Container d = containers.settings();
         // docker run answers 125: there is no such image, and orange never pulls one.
         dockerCannotRunTheCommand(new RunnerProperties.Container(d.docker(), "orange-worker-test-missing:nope",
-                d.claudeCommand(), d.network(), d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(), d.volumes()), true);
+                d.claudeCommand(), d.network(), d.user(), d.home(), d.pidsLimit(), d.volumes()), true);
     }
 
     @Test
     void aMissingDockerIsNoEvidenceAndPausesTheScheduler() {
         RunnerProperties.Container d = containers.settings();
         dockerCannotRunTheCommand(new RunnerProperties.Container(List.of(RUN_ROOT.resolve("no-such-docker").toString()),
-                d.image(), d.claudeCommand(), d.network(), d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(),
+                d.image(), d.claudeCommand(), d.network(), d.user(), d.home(), d.pidsLimit(),
                 d.volumes()), false);
     }
 

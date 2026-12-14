@@ -248,6 +248,8 @@ This supersedes the project-space spec's goal 5 ("It also does an LLM read of th
 
 This replaces PR 6's "one worker image per deployment" and its "orange never builds or pulls the image itself".
 
+> **Amended by R5** (`2026-12-13-orange-r5-images-design.md`, built; where it and the code differ, `CLAUDE.md` "Worker images" is the code). Detection is not recorded as the `worker-image` convention: that stays the user's override and orange's guess lives in `worker_images`. A root `Dockerfile` is not an input. orange's layer goes after the repo's `.orange/worker.Dockerfile`, builds run in a sysbox builder container, a fragment's change gets its own candidate image before verify and always a diff review, `evidence-docker` is the user's to turn on (a tap) and runs one sysbox container per run, and every container has a memory limit with admission by budget (`risk-paths` is among the guard conventions that need a tap to loosen; `evidence-docker` is not: the R5 spec's §9 line saying so is superseded by its §7.1). The default image carries no JDK, Node or Python (see §11).
+
 - **Each project has a worker image**, held by a `worker-image` convention. When it's unset, orange works one out from the repo, records it as the project's convention (no acceptance needed: an image is not a command that runs on the host) and builds it:
   - a base image: the repo's `.devcontainer` image or Dockerfile `FROM` when there is one, else an official image for the language and version the build files name (`eclipse-temurin:27-jdk`, `node:22`, `python:3.13`, `rust:1`…);
   - orange's layer on top: Claude Code at the pinned version, git, ripgrep, the agent user with orange's uid. That's today's `worker/build.sh --base`, run by orange.
@@ -353,4 +355,5 @@ After these, the remaining v2 work follows, re-scoped by this spec: scope claims
 
 - **Internet egress from run containers is open** (no proxy; PR 6). On the VPS that matters less than on the laptop, because nothing private sits on its loopback address apart from Postgres and ntfy, which use passwords and tokens anyway.
 - **Until R5 lands, the default worker image is the only one.** It carries JDK 27, Node LTS and Python 3, and evidence that needs Docker can't run. So orange-ai's own work on the VPS starts with R5.
+  - *Amended by R5 (`2026-12-13-orange-r5-images-design.md`):* with R5 each project gets an image with its toolchain, and `evidence-docker` runs evidence that needs Docker. The default image is `debian:bookworm-slim` plus orange's layer: it never carried a JDK, Node or Python, and the sentence above was wrong about it.
 - **The Max plan is shared** between the user and orange (§3).

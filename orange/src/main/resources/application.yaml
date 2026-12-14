@@ -98,7 +98,9 @@ orange:
     risk:
       min-tier: large
       min-effort: high
-      paths: ["**/auth/**", "**/migrations/**", "**/db/migration/**", "**/payments/**", "infra/**", ".github/workflows/**"]
+      # The worker image's inputs (R5 spec §6.5) are reviewed whatever the review convention says; they are risky too.
+      paths: ["**/auth/**", "**/migrations/**", "**/db/migration/**", "**/payments/**", "infra/**", ".github/workflows/**",
+              ".orange/**", ".devcontainer/**", ".devcontainer.json"]
     escalation:
       tier-up-after-failures: 2
       needs-human-after-failures: 3
@@ -111,7 +113,8 @@ orange:
     worker-id: ${ORANGE_WORKER_ID:}
     max-concurrent: 6
     # Concurrent runs per kind. brief stays 0: brief runs start directly, like plans, and take no slot.
-    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0, decide: 1 }
+    # sysbox: containers under sysbox-runc at once (image builds first, then evidence-docker runs).
+    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0, decide: 1, sysbox: 1 }
     timeouts: { plan: 30m, implement: 60m, ci_fix: 40m, verify: 30m, diff_review: 20m, integrate: 10m, judge: 5m, brief: 5m, chat: 5m, decide: 3m }
     # A run's lease is renewed every heartbeat; one not renewed within lease-ttl is reaped.
     lease-ttl: 5m
@@ -261,12 +264,14 @@ orange:
     # container = every run of a task (the agent, the review of its diff, its evidence commands)
     #             runs in a container that holds one directory and none of orange's environment.
     isolation: ${ORANGE_RUNNER_ISOLATION:process}
+    # The sum of the memory limits of the containers running at once; blank = no memory gate (a Spring data size: 5GB).
+    memory-budget: ${ORANGE_RUNNER_MEMORY_BUDGET:}
     container:
       docker: [docker]
       # Built on this host with orange/worker/build.sh. orange never pulls it.
       image: ${ORANGE_WORKER_IMAGE:orange-worker:local}
-      # How the image starts Claude Code.
-      claude-command: [claude]
+      # How the image starts Claude Code: orange's own layer puts it here.
+      claude-command: [/opt/orange/bin/claude]
       # Created when missing: a bridge without traffic between containers.
       network: ${ORANGE_RUNNER_NETWORK:orange-runs}
       # What runs call host.docker.internal: Docker's host-gateway, or an IP. On Linux host-gateway is
@@ -275,13 +280,40 @@ orange:
       # uid:gid inside the container. Blank = orange's own, so what a run writes is orange's to read.
       user: ${ORANGE_RUNNER_USER:}
       home: /home/agent
-      # Per container, e.g. 6g and 2. Blank = no limit.
-      memory: ${ORANGE_RUNNER_MEMORY:}
-      cpus: ${ORANGE_RUNNER_CPUS:}
+      # --memory (and --memory-swap, the same) and --cpus per kind of container.
+      limits:
+        implement: {memory: 2560m, cpus: "2"}
+        ci_fix: {memory: 2560m, cpus: "2"}
+        verify: {memory: 3g, cpus: "2"}
+        evidence-docker: {memory: 4g, cpus: "3"}
+        builder: {memory: 3g, cpus: "3"}
+        diff_review: {memory: 1g, cpus: "1"}
+        plan: {memory: 1g, cpus: "1"}
+        export: {memory: 256m, cpus: "1"}
+        smoke: {memory: 256m, cpus: "1"}
+      # The image that builds project images under sysbox, and the registry mirror its daemon pulls through (blank = none).
+      builder-image: ${ORANGE_BUILDER_IMAGE:orange-builder:local}
+      mirror: ${ORANGE_RUNNER_MIRROR:}
+      # Docker's static binaries in the docker variant of a project image: version and archive checksum.
+      docker-static-version: 29.9.3
+      docker-static-sha256: 3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973
       pids-limit: 4096
       # Extra mounts for agent and evidence containers, "source:target[:ro]", e.g. a named volume
       # for a dependency cache. Whatever is mounted here is shared by every run.
       volumes: []
+  images:
+    # Where project images are built: sysbox (a builder container) or host (development only).
+    builder: ${ORANGE_IMAGES_BUILDER:sysbox}
+    # orange's layer on the classpath, and the Claude Code version it installs.
+    layer: worker/orange-layer.Dockerfile
+    claude-version: 2.1.322
+    max-disk: 30GB
+    mirror-max: 15GB
+    # The registry mirror's data directory and container; blank = no mirror (the deploy sets them).
+    mirror-dir: ${ORANGE_IMAGES_MIRROR_DIR:}
+    mirror-container: ${ORANGE_IMAGES_MIRROR_CONTAINER:}
+    # An image nothing used for this long may be removed.
+    unused-after: 7d
   gateway:
     # LiteLLM proxy for tiers with auth: gateway (start with: docker compose --profile gateway up -d litellm).
     base-url: ${LITELLM_BASE_URL:http://localhost:4000}

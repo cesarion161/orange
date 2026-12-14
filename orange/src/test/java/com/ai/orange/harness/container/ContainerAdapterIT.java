@@ -82,7 +82,8 @@ class ContainerAdapterIT {
         return new RunSpec(runId, prompt, "You are a test agent.", "claude-sonnet-5-5", "claude-haiku-5-5",
                 Effort.MEDIUM, repo, null, List.of("Read"), List.of(), "bypassPermissions", null,
                 new Credentials.Subscription(TOKEN), Duration.ofMinutes(1), List.of(),
-                new Sandbox(readOnly, DockerCommand.labels(runId, "implement", "test-worker")), true, false);
+                new Sandbox(readOnly, DockerCommand.labels(runId, "implement", "test-worker"), null,
+                        readOnly ? "diff_review" : "implement"), true, false);
     }
 
     @Test
@@ -217,14 +218,14 @@ class ContainerAdapterIT {
     void aMissingImageEndsTheClientWithDockersOwnExitCode() throws Exception {
         RunnerProperties.Container d = ContainerTestSupport.settings();
         RunnerProperties.Container noImage = new RunnerProperties.Container(d.docker(), "orange-no-such-image:local",
-                d.claudeCommand(), d.network(), d.user(), d.home(), d.memory(), d.cpus(), d.pidsLimit(), d.volumes());
+                d.claudeCommand(), d.network(), d.user(), d.home(), d.pidsLimit(), d.volumes());
 
         RunExit exit = adapter(noImage).start(spec("Write the output file.", false), events::add).exit().get(60, TimeUnit.SECONDS);
 
         // orange never pulls: the run ends at once, and stderr says what is missing.
         assertThat(exit.exitCode()).isEqualTo(125);
         assertThat(exit.result()).isNull();
-        assertThat(DockerCommand.dockerFailed(exit.exitCode())).isTrue();
+        assertThat(DockerCommand.dockerFailed(exit.exitCode(), false)).isTrue();
         assertThat(stderr()).contains("No such image: orange-no-such-image:local");
     }
 

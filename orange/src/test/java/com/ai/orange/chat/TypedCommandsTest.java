@@ -241,4 +241,46 @@ class TypedCommandsTest {
                 new TypedCommands.Turn(List.of("track me/site"), PROJECT, "web"), Set.of()))
                 .as("a track is not an attach").isFalse();
     }
+
+    static final String DOCKER = "{\"project\":\"web\",\"key\":\"evidence-docker\",\"value\":true}";
+
+    @Test
+    void setEvidenceDockerIsTyped() {
+        assertThat(typed("orange_set", DOCKER, "set evidence-docker to true")).isTrue();
+        assertThat(typed("orange_set", DOCKER, "Set evidence-docker of web to true.")).isTrue();
+        assertThat(typed("orange_set", DOCKER, "please set evidence-docker for project web to `true`")).isTrue();
+        assertThat(typed("orange_set", "{\"project\":\"web\",\"key\":\"evidence-docker\",\"value\":\"true\"}",
+                "set evidence-docker in web to true")).isTrue();
+        assertThat(typed("orange_set", DOCKER, "set evidence-docker to false")).as("another value").isFalse();
+        assertThat(typed("orange_set", DOCKER, "should I set evidence-docker to true?")).as("a question").isFalse();
+        assertThat(typed("orange_set", "{\"project\":\"web\",\"key\":\"evidence-docker\",\"value\":true,"
+                + "\"session\":\"s1\"}", "set evidence-docker to true")).as("a session override").isFalse();
+        assertThat(typed("orange_set", "{\"project\":\"web\",\"key\":\"evidence-docker\",\"value\":false}",
+                "set evidence-docker to true")).as("the call sets false").isFalse();
+    }
+
+    @Test
+    void setEvidenceDockerOfAnotherProjectIsNot() {
+        assertThat(typed("orange_set", DOCKER, "set evidence-docker of api to true")).isFalse();
+        assertThat(typed("orange_set", "{\"project\":\"api\",\"key\":\"evidence-docker\",\"value\":true}",
+                "set evidence-docker to true")).as("the chat's project is web").isFalse();
+        assertThat(typed("orange_set", "{\"project\":\"api\",\"key\":\"evidence-docker\",\"value\":true}",
+                "set evidence-docker of api to true")).as("named").isTrue();
+    }
+
+    static final String IMAGE = "{\"project\":\"web\",\"key\":\"worker-image\",\"value\":\"node:22\"}";
+
+    @Test
+    void setWorkerImageIsTyped() {
+        assertThat(typed("orange_set", IMAGE, "set the worker image to node:22")).isTrue();
+        assertThat(typed("orange_set", IMAGE, "Set worker-image of web to `node:22`.")).isTrue();
+        assertThat(typed("orange_set", IMAGE, "change the worker_image for project web to node:22")).isTrue();
+        assertThat(typed("orange_set", IMAGE, "set the worker image to node:20")).as("another value").isFalse();
+        assertThat(typed("orange_set", IMAGE, "set the worker image of api to node:22")).as("another project")
+                .isFalse();
+        assertThat(typed("orange_set", IMAGE, "should I set the worker image to node:22?")).as("a question")
+                .isFalse();
+        assertThat(typed("orange_set", "{\"project\":\"web\",\"key\":\"worker-image\",\"value\":\"node:22\","
+                + "\"session\":\"s1\"}", "set the worker image to node:22")).as("a session override").isFalse();
+    }
 }
