@@ -264,6 +264,11 @@ public final class CriticalActions {
             return Verdict.of("accept the proposal (" + id + ") to set evidence-docker to true: its evidence commands "
                     + "run with Docker, in a sysbox container");
         }
+        if ("self-deploy".equals(key) && !isOff(p.get().value())) {
+            return Verdict.of("accept the proposal (" + id + ") to set self-deploy to "
+                    + (p.get().value() == null ? "nothing" : bounded(p.get().value()))
+                    + ": orange may replace itself with its own new heads");
+        }
         if (WORKER_IMAGE.equals(key) && !isDefaultImage(p.get().value())) {
             return Verdict.of("accept the proposal (" + id + ") to set worker-image to "
                     + (p.get().value() == null ? "nothing" : bounded(p.get().value()))
@@ -332,7 +337,7 @@ public final class CriticalActions {
         boolean critical = switch (key) {
             case EVIDENCE, "remote-push", "integration", "base-branch", "done" -> true;
             // Raising it lets orange replace itself: only the user does that; off tightens.
-            case "self-deploy" -> value == null || !"off".equals(value.asText("").strip().toLowerCase(Locale.ROOT));
+            case "self-deploy" -> !isOff(value);
             case "review" -> value != null && "never".equals(value.asText("").strip().toLowerCase(Locale.ROOT));
             // Docker for evidence loosens a sandbox (R5 spec §7.1): only the user turns it on; off tightens.
             case EVIDENCE_DOCKER -> dockerOn(value);
@@ -351,6 +356,11 @@ public final class CriticalActions {
         String summary = "set " + key + " of project " + quote(text(args, "project"))
                 + (session.isEmpty() ? "" : " for session " + quote(session)) + to;
         return typable ? Verdict.typable(summary) : Verdict.of(summary);
+    }
+
+    /** Whether a {@code self-deploy} value is {@code off}. */
+    private static boolean isOff(JsonNode value) {
+        return value != null && "off".equals(value.asText("").strip().toLowerCase(Locale.ROOT));
     }
 
     /** Whether a {@code worker-image} value is {@code default}, orange's own image, as the space stores it. */

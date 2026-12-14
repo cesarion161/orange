@@ -29,6 +29,8 @@ class CriticalActionsTest {
     static final UUID ACTIVE_LONG_EVIDENCE = UUID.randomUUID();
     static final UUID ACTIVE_RISK_PATHS = UUID.randomUUID();
     static final UUID ACTIVE_EVIDENCE_DOCKER = UUID.randomUUID();
+    static final UUID PROPOSED_SELF_DEPLOY_AUTO = UUID.randomUUID();
+    static final UUID PROPOSED_SELF_DEPLOY_OFF = UUID.randomUUID();
     static final UUID PROPOSED_DOCKER_ON = UUID.randomUUID();
     static final UUID PROPOSED_DOCKER_OFF = UUID.randomUUID();
     static final UUID PROPOSED_IMAGE = UUID.randomUUID();
@@ -77,6 +79,12 @@ class CriticalActionsTest {
         @Override
         public Optional<CriticalActions.Proposed> proposedConvention(UUID id) {
             JsonNode active = Json.mapper().valueToTree(AI_RISK_PATHS);
+            if (PROPOSED_SELF_DEPLOY_AUTO.equals(id)) {
+                return Optional.of(new CriticalActions.Proposed("self-deploy", Json.mapper().valueToTree("auto"), null));
+            }
+            if (PROPOSED_SELF_DEPLOY_OFF.equals(id)) {
+                return Optional.of(new CriticalActions.Proposed("self-deploy", Json.mapper().valueToTree("off"), null));
+            }
             if (PROPOSED_DOCKER_ON.equals(id)) {
                 return Optional.of(new CriticalActions.Proposed("evidence-docker", Json.mapper().valueToTree(true), null));
             }
@@ -321,6 +329,12 @@ class CriticalActionsTest {
         critical("orange_set", "{\"project\":\"x\",\"key\":\"self-deploy\",\"value\":\"auto\"}");
         critical("orange_set", "{\"project\":\"x\",\"key\":\"self-deploy\",\"value\":\"ask\"}");
         notCritical("orange_set", "{\"project\":\"x\",\"key\":\"self-deploy\",\"value\":\"off\"}");
+    }
+
+    @Test
+    void acceptingASelfDeployProposalIsCriticalUnlessOff() {
+        critical("orange_accept", "{\"id\":\"" + PROPOSED_SELF_DEPLOY_AUTO + "\"}");
+        notCritical("orange_accept", "{\"id\":\"" + PROPOSED_SELF_DEPLOY_OFF + "\"}");
     }
 
     @Test
