@@ -29,6 +29,8 @@ public class RiskPaths {
     private final RoutingTable routing;
     /** A project's own globs ({@link WorkConventions#riskPaths}). */
     private final Function<UUID, List<String>> projectPaths;
+    /** The bad globs already logged, as {@code project NUL glob}. */
+    private final java.util.Set<String> warned = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     @Autowired
     public RiskPaths(RoutingTable routing, WorkConventions conventions) {
@@ -59,8 +61,11 @@ public class RiskPaths {
             try {
                 own.add(FileSystems.getDefault().getPathMatcher("glob:" + glob));
             } catch (RuntimeException e) {
-                log.warn("risk-paths of project {}: {} is not a glob ({}): counting every path as risky",
-                        projectIdOrNull, glob, e.getMessage());
+                // Said once per project and value, not at every decision.
+                if (warned.add(projectIdOrNull + "\u0000" + glob)) {
+                    log.warn("risk-paths of project {}: {} is not a glob ({}): counting every path as risky",
+                            projectIdOrNull, glob, e.getMessage());
+                }
                 return true;
             }
         }

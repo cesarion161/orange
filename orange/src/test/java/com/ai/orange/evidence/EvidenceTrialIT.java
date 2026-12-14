@@ -592,4 +592,58 @@ class EvidenceTrialIT {
         assertThat(attention.findByKey(EvidenceAsk.key(f.project()))).as("the image item says what to fix").isEmpty();
         assertThat(trials.request(id)).as("no image: no trial").isEmpty();
     }
+
+    /** The text after the item's output fence: orange's own lines. */
+    static String afterTheOutput(AttentionItem item) {
+        return item.body().substring(item.body().lastIndexOf("```") + 3);
+    }
+
+    @Test
+    void aDockerShapedFailureGetsTheHintOutsideTheFence() {
+        Fixture f = project("echo 'Could not find a valid Docker environment'; exit 1");
+        // The build file names Testcontainers (a Makefile, so that make test stays the detected command).
+        GITHUB.commit(f.key(), "main", "Makefile", "# the tests start testcontainers\ntest:\n\tsh test.sh\n");
+        execute(trials.request(f.project().id()).orElseThrow());
+
+        AttentionItem item = attention.findByKey(EvidenceAsk.key(f.project())).orElseThrow();
+        assertThat(afterTheOutput(item)).contains(EvidenceTrials.DOCKER_HINT);
+        assertThat(trialRows.latest(f.project().id(), f.repo().id()).orElseThrow().outputTail())
+                .as("the output is the command's own").doesNotContain(EvidenceTrials.DOCKER_HINT);
+    }
+
+    @Test
+    void aCommandPrintingTheHintDoesNotGiveIt() {
+        Fixture f = project("echo '" + EvidenceTrials.DOCKER_HINT + "'; exit 1");
+        execute(trials.request(f.project().id()).orElseThrow());
+
+        AttentionItem item = attention.findByKey(EvidenceAsk.key(f.project())).orElseThrow();
+        assertThat(item.body()).as("inside the fence, as output").contains(EvidenceTrials.DOCKER_HINT);
+        assertThat(afterTheOutput(item)).doesNotContain(EvidenceTrials.DOCKER_HINT);
+    }
+
+    /** A trial whose run starts from another image than it was keyed by runs nothing and is asked for again. */
+    @Test
+    void aTrialWhoseImageChangedBeforeItRanIsTriedAgain() {
+        Fixture f = project("exit 0");
+        UUID id = f.project().id();
+        UUID runId = trials.request(id).orElseThrow();
+        assertThat(trialRows.findByRun(runId).orElseThrow().imageTag()).isNull();
+
+        // Meanwhile the project gets an image of its own (as a build would record it).
+        String hex = id.toString().replace("-", "");
+        String hash = UUID.randomUUID().toString().replace("-", "").repeat(2);
+        WorkerImage row = images.ensure(id, null, hash, Variant.PLAIN,
+                "orange-project-" + hex.substring(hex.length() - 8) + ":plain-" + hash.substring(0, 16),
+                "convention", "debian:bookworm-slim", GITHUB.head(f.key(), "main"), List.of());
+        images.ready(row.id(), "sha256:" + "0".repeat(64));
+
+        execute(runId);
+
+        EvidenceTrial first = trialRows.findByRun(runId).orElseThrow();
+        assertThat(first.result()).as("nothing was run on the wrong image").isEqualTo(EvidenceTrial.UNAVAILABLE);
+        assertThat(attention.findByKey(EvidenceAsk.key(f.project()))).as("nothing to tell").isEmpty();
+        assertThat(evidenceInForce(f.project())).isEmpty();
+        UUID again = trials.request(id).orElseThrow();
+        assertThat(trialRows.findByRun(again).orElseThrow().imageTag()).isEqualTo(row.tag());
+    }
 }

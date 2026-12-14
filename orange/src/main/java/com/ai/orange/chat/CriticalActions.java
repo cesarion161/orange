@@ -76,6 +76,14 @@ public final class CriticalActions {
             return Optional.empty();
         }
 
+        /**
+         * When the space item is a proposed convention: its key, its value, and the value in force of that key in
+         * its scope (null when none; a missing node when either cannot be read). Empty for any other item.
+         */
+        default Optional<Proposed> proposedConvention(UUID spaceItemId) {
+            return Optional.empty();
+        }
+
         /** The attention item is a {@code project_proposed} item that is still open. */
         boolean isProjectProposal(UUID attentionId);
 
@@ -107,6 +115,9 @@ public final class CriticalActions {
 
     /** A convention in force: its key and its value (a missing node when it cannot be read). */
     public record Convention(String key, JsonNode value) {}
+
+    /** A proposed convention: its key, its value, and the value in force it would replace (null when none). */
+    public record Proposed(String key, JsonNode value, JsonNode active) {}
 
     static final String EVIDENCE = "evidence";
     static final String EVIDENCE_DOCKER = "evidence-docker";
@@ -234,9 +245,44 @@ public final class CriticalActions {
         UUID id = uuid(args, "id");
         if (id == null) return Verdict.NONE;
         Optional<JsonNode> value = lookups.evidenceConvention(id);
-        if (value.isEmpty()) return Verdict.NONE;
+        if (value.isEmpty()) return proposal(id, lookups);
         return Verdict.of("put the proposed evidence commands (" + id + ") in force: they run the project's code."
                 + commands(value.get()));
+    }
+
+    /**
+     * Accepting a proposed {@code evidence-docker} or {@code risk-paths} is the same change as setting it: on
+     * true, or a list that lacks an entry in force, it waits for a tap. ({@code worker-image}'s value is refused
+     * by the space itself, on an accept as on a set.)
+     */
+    private static Verdict proposal(UUID id, Lookups lookups) {
+        Optional<Proposed> p = lookups.proposedConvention(id);
+        if (p.isEmpty() || p.get().key() == null) return Verdict.NONE;
+        String key = p.get().key().strip().toLowerCase(Locale.ROOT);
+        if (EVIDENCE_DOCKER.equals(key) && dockerOn(p.get().value())) {
+            return Verdict.of("accept the proposal (" + id + ") to set evidence-docker to true: its evidence commands "
+                    + "run with Docker, in a sysbox container");
+        }
+        if (RISK_PATHS.equals(key) && p.get().active() != null) {
+            List<String> removed = removed(p.get().active(), p.get().value());
+            if (removed != null && removed.isEmpty()) return Verdict.NONE;
+            return Verdict.of("accept the proposal (" + id + ") to set risk-paths to "
+                    + (p.get().value() == null ? "nothing" : bounded(p.get().value()))
+                    + ": it removes guard paths in force, " + removedWords(removed)
+                    + "; diffs there are no longer reviewed for that");
+        }
+        return Verdict.NONE;
+    }
+
+    /** The entries of {@code active} that {@code next} lacks; null when {@code active} cannot be read. */
+    private static List<String> removed(JsonNode active, JsonNode next) {
+        if (active.isMissingNode()) return null;
+        List<String> kept = WorkConventions.riskPathList(next);
+        return WorkConventions.riskPathList(active).stream().filter(x -> !kept.contains(x)).toList();
+    }
+
+    private static String removedWords(List<String> removed) {
+        return removed == null ? "(the value in force could not be read)" : bounded(Json.mapper().valueToTree(removed));
     }
 
     /**
@@ -309,21 +355,13 @@ public final class CriticalActions {
         Optional<JsonNode> active = project.isEmpty() ? Optional.empty()
                 : lookups.activeConvention(project, RISK_PATHS);
         if (active.isEmpty()) return Verdict.NONE;
-        List<String> removed;
-        if (active.get().isMissingNode()) {
-            removed = null;
-        } else {
-            List<String> next = WorkConventions.riskPathList(value);
-            removed = WorkConventions.riskPathList(active.get()).stream().filter(p -> !next.contains(p)).toList();
-            if (removed.isEmpty()) return Verdict.NONE;
-        }
+        List<String> removed = removed(active.get(), value);
+        if (removed != null && removed.isEmpty()) return Verdict.NONE;
         String session = text(args, "session");
         return Verdict.of("set risk-paths of project " + quote(project)
                 + (session.isEmpty() ? "" : " for session " + quote(session)) + " to "
                 + (value == null ? "nothing" : bounded(value)) + ": it removes guard paths in force, "
-                + (removed == null ? "(the value in force could not be read)"
-                        : bounded(Json.mapper().valueToTree(removed)))
-                + "; diffs there are no longer reviewed for that");
+                + removedWords(removed) + "; diffs there are no longer reviewed for that");
     }
 
     private static Verdict resolve(JsonNode args, Lookups lookups) {

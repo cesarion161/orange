@@ -343,7 +343,7 @@ public class EvidenceRunner implements RunExecutor {
                 };
         RunOutcome.Verification outcome;
         try {
-            outcome = trials.check(run, commands, runsProps.timeout(RunKind.VERIFY));
+            outcome = trials.check(run, commands, runsProps.timeout(RunKind.VERIFY), image, dockerProject != null);
         } finally {
             commands.close();
         }

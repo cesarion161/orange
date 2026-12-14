@@ -60,6 +60,14 @@ public class EvidenceAsk {
      * trials resume and fail, a new item is filed, keyed by the one orange resolved.
      */
     public void trialFailed(Project project, EvidenceTrial trial) {
+        trialFailed(project, trial, false);
+    }
+
+    /**
+     * @param dockerHint orange detected that the tests need Docker ({@link EvidenceTrials#dockerHint}): the item says
+     *                   so on a line of its own, outside the output
+     */
+    public void trialFailed(Project project, EvidenceTrial trial, boolean dockerHint) {
         if (project == null || trial == null || !Project.ACTIVE.equals(project.status())) return;
         if (imageAsk.open(project.id())) return;
         String commands = String.join(", ", trial.commands());
@@ -67,9 +75,6 @@ public class EvidenceAsk {
         StringBuilder body = new StringBuilder("orange cannot tell when work in ").append(project.name())
                 .append(" is done: the project has no evidence commands, so its work is not verified or integrated.\n");
         String tail = trial.outputTail() == null ? "" : trial.outputTail().strip();
-        // The Docker hint is orange's own line: outside the output's fence.
-        boolean dockerHint = tail.endsWith(EvidenceTrials.DOCKER_HINT);
-        if (dockerHint) tail = tail.substring(0, tail.length() - EvidenceTrials.DOCKER_HINT.length()).strip();
         if (EvidenceTrial.FAILED.equals(trial.result())) {
             body.append("orange tried the commands it found in the repo (").append(commands)
                     .append(") on the head of its base (").append(head).append("), in a container, and they failed:\n");

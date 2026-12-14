@@ -364,7 +364,7 @@ public class EvidenceTrials {
     public void sweep() {
         for (EvidenceTrialRepository.Ended e : trials.runningWithEndedRun()) {
             try {
-                ended(e.trial(), EvidenceTrial.UNAVAILABLE, unavailable(e.runError()), e.runError());
+                ended(e.trial(), EvidenceTrial.UNAVAILABLE, unavailable(e.runError()), e.runError(), false);
             } catch (RuntimeException ex) {
                 log.warn("could not finish evidence trial {}: {}", e.trial().id(), ex.toString());
             }
@@ -393,10 +393,20 @@ public class EvidenceTrials {
      *
      * @throws RepoUnavailableException when the repo's mirror or the head cannot be read
      */
-    public RunOutcome.Verification check(Run run, SessionChecks.Commands commands, Duration kindTimeout) {
+    public RunOutcome.Verification check(Run run, SessionChecks.Commands commands, Duration kindTimeout,
+                                         String image, boolean evidenceDocker) {
         long started = System.nanoTime();
         EvidenceTrial trial = trials.findByRun(run.id())
                 .orElseThrow(() -> new IllegalStateException("run " + run.id() + " carries no evidence trial"));
+        // The trial is keyed by the image it was requested for: run on another, its result would be recorded under the
+        // wrong one. It ends unjudged (IMAGE_CHANGED) and the head is asked for again on the image of now.
+        if (!java.util.Objects.equals(image, trial.imageTag()) || (evidenceDocker && image == null)) {
+            log.info("evidence trial {}: requested for {}, but its run starts from {}: not run", trial.id(),
+                    trial.imageTag() == null ? "the default image" : trial.imageTag(),
+                    image == null ? "the default image" : image);
+            commands.close();
+            return new RunOutcome.Verification(true, false, List.of());
+        }
         Repo repo = repos.findById(trial.repoId())
                 .orElseThrow(() -> new RepoUnavailableException("the trial's repo is gone", null));
         Path mirror;
@@ -426,13 +436,11 @@ public class EvidenceTrials {
                         Math.min(COMMAND_TIMEOUT.toNanos(), deadlineNanos - System.nanoTime())));
                 SessionChecks.Commands.Result r = commands.run(where, n, command, budget);
                 if (r.exitCode() != 0) {
-                    // Read before the clone goes; a command may have written it, but it only words a hint.
-                    String tail = r.outputTail();
-                    Optional<String> hint = work.evidenceDocker(trial.projectId()) ? Optional.empty()
-                            : dockerHint(tail, where);
-                    if (hint.isPresent()) tail = (tail == null ? "" : tail.stripTrailing()) + "\n" + hint.get();
-                    return new RunOutcome.Verification(false, false,
-                            List.of(new EvidenceGap("tests", command, r.exitCode(), tail)));
+                    // Read before the clone goes; a command may have written it, but it only words a hint. Whether
+                    // orange gives the hint is the gap's source, orange's own word: never read from the output.
+                    boolean hint = !evidenceDocker && dockerHint(r.outputTail(), where).isPresent();
+                    return new RunOutcome.Verification(false, false, List.of(new EvidenceGap(
+                            hint ? NEEDS_DOCKER : "tests", command, r.exitCode(), r.outputTail())));
                 }
             }
             return new RunOutcome.Verification(false, true, List.of());
@@ -454,14 +462,20 @@ public class EvidenceTrials {
     public void after(Run run, RunResult result) {
         EvidenceTrial trial = trials.findByRun(run.id()).orElse(null);
         if (trial == null || !EvidenceTrial.RUNNING.equals(trial.result())) return;
-        if (result.reason() == null && result.outcome() instanceof RunOutcome.Verification v && !v.stale()) {
+        if (result.reason() == null && result.outcome() instanceof RunOutcome.Verification v && v.stale()) {
+            // Its run started from another image than the trial was keyed by: nothing was run, the head is tried again.
+            ended(trial, EvidenceTrial.UNAVAILABLE, unavailable(IMAGE_CHANGED), IMAGE_CHANGED, false);
+            askAgain(trial.projectId());
+        } else if (result.reason() == null && result.outcome() instanceof RunOutcome.Verification v) {
             if (v.passed()) {
                 passed(trial, inputBase(run));
             } else {
-                ended(trial, EvidenceTrial.FAILED, failedTail(v.gaps().isEmpty() ? null : v.gaps().getFirst()), null);
+                EvidenceGap gap = v.gaps().isEmpty() ? null : v.gaps().getFirst();
+                ended(trial, EvidenceTrial.FAILED, failedTail(gap), null,
+                        gap != null && NEEDS_DOCKER.equals(gap.source()));
             }
         } else {
-            ended(trial, EvidenceTrial.UNAVAILABLE, unavailable(result.reason()), result.reason());
+            ended(trial, EvidenceTrial.UNAVAILABLE, unavailable(result.reason()), result.reason(), false);
         }
     }
 
@@ -513,7 +527,7 @@ public class EvidenceTrials {
      *
      * @param runError how the run ended when it could not run the trial; null for a trial that failed
      */
-    private void ended(EvidenceTrial trial, String result, String outputTail, String runError) {
+    private void ended(EvidenceTrial trial, String result, String outputTail, String runError, boolean dockerHint) {
         UUID projectId = trial.projectId();
         tx.executeWithoutResult(s -> {
             projects.lock(projectId);
@@ -525,7 +539,8 @@ public class EvidenceTrials {
             if (p != null && Project.ACTIVE.equals(p.status()) && !evidenceInForce(projectId)
                     && !retried(runError)) {
                 ask.trialFailed(p, new EvidenceTrial(trial.id(), projectId, trial.repoId(), trial.headSha(),
-                        trial.commands(), result, outputTail, trial.runId(), trial.createdAt(), trial.imageTag()));
+                        trial.commands(), result, outputTail, trial.runId(), trial.createdAt(), trial.imageTag()),
+                        dockerHint);
             }
             log.info("evidence trial {} of {}: {}", trial.id(), p == null ? projectId : p.name(), result);
             finished(new TrialFinished(projectId, false));
@@ -534,9 +549,14 @@ public class EvidenceTrials {
 
     /** Run ends that say nothing about the commands or the setup: the run stopped, and the sweep retries it. */
     static boolean retried(String runError) {
-        return runError != null && Set.of("coordinator_restart", "lease_expired", "lease_lost", "cancelled")
-                .contains(runError);
+        return runError != null && Set.of("coordinator_restart", "lease_expired", "lease_lost", "cancelled",
+                IMAGE_CHANGED).contains(runError);
     }
+
+    /** A trial whose run started from another image than it was requested for: not run, and asked for again. */
+    static final String IMAGE_CHANGED = "image_changed";
+    /** The source of a failed command's gap when orange detected that the tests need Docker ({@link #dockerHint}). */
+    static final String NEEDS_DOCKER = "tests_need_docker";
 
     /** What exit code 127 means in a trial: the command is not in the project's image. */
     public static final String EXIT_127 = "the image lacks this tool: add it in .orange/worker.Dockerfile, or set "
@@ -611,6 +631,7 @@ public class EvidenceTrials {
             case "repo_unavailable" -> "the repo's mirror or the head could not be read";
             case "lease_expired", "coordinator_restart", "lease_lost" -> "its run ended before it finished";
             case "cancelled" -> "its run was cancelled";
+            case IMAGE_CHANGED -> "the project's image changed before it ran";
             default -> "its run failed";
         };
         return why + " (" + (reason == null ? "no_result" : reason) + ")";

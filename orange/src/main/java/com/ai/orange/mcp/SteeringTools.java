@@ -842,6 +842,15 @@ public class SteeringTools {
         }
 
         @Override
+        public Optional<CriticalActions.Proposed> proposedConvention(UUID id) {
+            return space.find(id).filter(i -> SpaceItem.CONVENTION.equals(i.kind())
+                            && SpaceItem.PROPOSED.equals(i.status()) && i.key() != null)
+                    .map(i -> new CriticalActions.Proposed(i.key(), conventionValue(i),
+                            tasks.spaceItems().activeConvention(i.projectId(), i.sessionId(), i.key())
+                                    .map(SteeringTools::conventionValue).orElse(null)));
+        }
+
+        @Override
         public Optional<JsonNode> activeConvention(String project, String key) {
             return projectService.find(project)
                     .flatMap(p -> tasks.spaceItems().activeConvention(p.id(), null, key))
