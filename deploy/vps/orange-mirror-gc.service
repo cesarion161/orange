@@ -1,0 +1,14 @@
+# The registry mirror's weekly garbage-collect (R5 spec §7.3), run by orange-mirror-gc.timer. The registry
+# must not serve while it collects: it is stopped, collected by a one-off container with its mounts and its
+# user, and started again whatever the collection did. Installed by setup.sh, which fills in the user and
+# the pinned image.
+[Unit]
+Description=orange: garbage-collect the registry mirror
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/bin/docker stop orange-mirror
+ExecStart=/usr/bin/docker run --rm --pull never --network none --user @MIRROR_USER@ --volumes-from orange-mirror --entrypoint registry @MIRROR_IMAGE@ garbage-collect /etc/docker/registry/config.yml
+ExecStopPost=/usr/bin/docker start orange-mirror

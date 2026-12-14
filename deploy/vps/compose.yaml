@@ -1,10 +1,14 @@
-# orange's stateful neighbours on the VPS: Postgres and ntfy, published on 127.0.0.1 only.
+# orange's stateful neighbours on the VPS: Postgres and ntfy, published on 127.0.0.1 only, and the registry
+# mirror, on the run network's gateway only.
 # setup.sh runs this as: docker compose -p orange --env-file /etc/orange/orange.env -f compose.yaml up -d
 name: orange
 services:
   postgres:
     image: postgres:18
     restart: unless-stopped
+    # Without swap, the kernel's OOM killer picks among orange, Postgres and the runs: never Postgres first
+    # (orange.service has the same; the runs have their own memory limits).
+    oom_score_adj: -800
     environment:
       POSTGRES_DB: orange
       POSTGRES_USER: orange
@@ -31,6 +35,28 @@ services:
       - ntfy:/var/lib/ntfy
     healthcheck:
       test: ["CMD-SHELL", "wget -q --tries=1 http://localhost:80/v1/health -O - | grep -q true"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  mirror:
+    # A pull-through cache of Docker Hub for the daemons of sysbox containers (R5 spec §7.3). Host networking,
+    # bound to the run gateway only: a host process as far as runs can tell, like orange, and ufw admits the run
+    # bridge to its port. It runs as orange, so that ImageRetention (as orange) can empty it past its cap; it
+    # stops and starts it by this name.
+    image: ${MIRROR_IMAGE:?set by setup.sh}
+    container_name: orange-mirror
+    restart: unless-stopped
+    network_mode: host
+    user: ${MIRROR_USER:?set by setup.sh}
+    environment:
+      REGISTRY_HTTP_ADDR: ${MIRROR_ADDR:?set by setup.sh}
+    volumes:
+      # Rendered by setup.sh from mirror.yml, with the optional Docker Hub token: root:orange, 640.
+      - /etc/orange/mirror.yml:/etc/docker/registry/config.yml:ro
+      - /var/lib/orange/mirror:/var/lib/registry
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://$$REGISTRY_HTTP_ADDR/v2/ || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10

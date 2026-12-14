@@ -1,0 +1,25 @@
+# The registry mirror's config (R5 spec §7.3): a pull-through cache of Docker Hub that the Docker daemons of
+# sysbox containers (image builds, evidence-docker runs) pull through. It only proxies: it stores upstream
+# content by digest, so no run can plant an image for another. setup.sh renders it to
+# /etc/orange/mirror.yml (root:orange, 640) and appends the optional Docker Hub read-only token to the proxy
+# block; nothing else ever holds that token. compose.yaml sets the address (REGISTRY_HTTP_ADDR: the run
+# gateway and the mirror's port, nowhere else).
+version: 0.1
+log:
+  level: warn
+  accesslog:
+    disabled: true
+storage:
+  filesystem:
+    rootdirectory: /var/lib/registry
+  delete:
+    enabled: true
+  cache:
+    blobdescriptor: inmemory
+http:
+  addr: 127.0.0.1:5000
+proxy:
+  remoteurl: https://registry-1.docker.io
+  # Unused content goes after a week; the weekly garbage-collect and ImageRetention's cap
+  # (orange.images.mirror-max) bound the rest.
+  ttl: 168h

@@ -1,0 +1,11 @@
+# Weekly: the registry mirror's garbage-collect (orange-mirror-gc.service). Installed by setup.sh.
+[Unit]
+Description=orange: garbage-collect the registry mirror weekly
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

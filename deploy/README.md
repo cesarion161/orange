@@ -16,11 +16,39 @@ Nothing host-specific is in this repo: the tailnet name and addresses are read o
 
 - **The user `orange`** (system user, home `/var/lib/orange`, in the `docker` group). orange runs
   as it, never as root.
+- **sysbox** (R5 spec §4, §11; the pins and what the spike settled are in
+  `docs/superpowers/notes/2026-12-13-r5-spike.md`): sysbox CE 0.7.2 from its release's `.deb`, checked
+  against its pinned sha256. It runs the containers that have a Docker daemon of their own: image builds
+  and evidence-docker runs. First `bip` and `default-address-pools` go into `/etc/docker/daemon.json`
+  (merged: only missing keys are added; Docker is restarted, with orange stopped, only when the file
+  changed): with them in place the installer adds its `sysbox-runc` runtime and reloads Docker without
+  restarting it. Nothing happens when 0.7.2 is installed. Another version is an upgrade: orange stops,
+  its `orange.run` containers are removed, sysbox is removed and the pinned one installed.
+- **The builder image** `orange-builder:local`: the pinned `docker:29.9.3-dind` digest, pulled and
+  tagged. Project images are built in it, under sysbox; orange never pulls it itself.
 - **`orange.service`** (systemd): `java -jar /opt/orange/orange.jar` with
   `/etc/orange/orange.env`, in container mode. A new jar that does not get healthy is swapped back
-  for the previous one.
+  for the previous one. `OOMScoreAdjust=-800`.
 - **Postgres 18 and ntfy** (`compose.yaml`, project `orange`), published on 127.0.0.1 only.
   ntfy needs an account for everything: the user `orange` publishes, the user `phone` reads.
+  Postgres has `oom_score_adj: -800`: without swap the kernel's OOM killer would otherwise choose
+  among orange, Postgres and the runs; the runs have memory limits of their own.
+- **The registry mirror** `orange-mirror` (`compose.yaml`, `mirror.yml`; R5 spec §7.3): the pinned
+  `registry:2` as a pull-through cache of Docker Hub, which the daemons in sysbox containers pull through
+  (`ORANGE_RUNNER_MIRROR`). Host networking, bound to the run gateway at port 5000 only, so runs reach it
+  as they reach orange (ufw admits the run bridge to that port) and nothing else does. It runs as
+  `orange`, with its data in `/var/lib/orange/mirror`. It only proxies: content is stored by digest, so
+  no run can plant an image for another. Its size is bounded three ways: `ttl: 168h`, a weekly
+  `garbage-collect` (`orange-mirror-gc.timer`: stop, collect, start), and orange's `ImageRetention`,
+  which empties it when it passes `orange.images.mirror-max` (15 GB; `ORANGE_IMAGES_MIRROR_DIR`,
+  `ORANGE_IMAGES_MIRROR_CONTAINER`).
+- **The memory budget** `ORANGE_RUNNER_MEMORY_BUDGET` (R5 spec §6.7): the sum of the memory limits of
+  the containers orange runs at once. Computed at the first deploy that has none, once orange is up:
+  `MemAvailable` with orange, Postgres and ntfy running, less 1.5 GiB (for the runs on the host, judge,
+  decide, chat and brief, and orange's heap growth), rounded down to 0.5 GiB: 5 GiB on a host with
+  6.5 GiB available. It is kept after that; delete its line from `/etc/orange/orange.env` and rerun
+  `setup.sh` to compute it again. The deploy prints it as `memory-budget`. The per-kind container
+  limits stay at orange's defaults (`orange.runner.container.limits`).
 - **The run network** `orange-runs`: a fixed subnet, bridge `orange-runs0`, ICC off. orange listens
   on 127.0.0.1 and on that bridge's gateway, and runs call the gateway `host.docker.internal`.
 - **Claude Code** at the worker image's pinned version as `/usr/local/bin/claude`, for the runs
@@ -39,9 +67,22 @@ Nothing host-specific is in this repo: the tailnet name and addresses are read o
 - **Checks**:
   - the API wants the token;
   - a container on the run network gets 403 everywhere but `/mcp/worker`, and cannot reach
-    Postgres, ntfy, sshd, the tailnet or link-local addresses, but does reach the internet;
+    Postgres, ntfy, sshd, the tailnet or link-local addresses, but does reach the internet and the
+    mirror (which is not on loopback);
   - ntfy wants an account;
-  - sshd and ufw are as above.
+  - sshd and ufw are as above;
+  - sysbox runs and `docker info` lists `sysbox-runc`; a sysbox container on the run network starts
+    `dockerd`, pulls `hello-world` through the mirror (the mirror's catalog then has it) and runs it,
+    gets 403 from the operator API, reaches neither Postgres, the tailnet nor link-local addresses,
+    and its root cannot write its read-only mount;
+  - a run container's `--memory` is its cgroup's `memory.max`;
+  - the disk (R5 spec §8): Docker's images and build cache within 32 GB (30 for project images),
+    the mirror within 15 GB, `/var/lib/sysbox` within 8 GB.
+
+  `SysboxLiveIT` covers what these do not (orange's own entrypoint under sysbox, Testcontainers in
+  it, the builder and its smoke checks): on the VPS, as `orange`, from a checkout,
+  `cd orange && ./gradlew liveTest --tests '*SysboxLiveIT'`; with `SYSBOX_IT_MIRROR=http://<run
+  gateway>:5000` it pulls through the mirror.
 
 ## Where things are
 
@@ -51,6 +92,10 @@ Nothing host-specific is in this repo: the tailnet name and addresses are read o
 | orange's whole environment (generated passwords, the API token, ntfy's token and topic) | `/etc/orange/orange.env` on the VPS (root, 600) |
 | The API token the plugin needs | `ORANGE_API_TOKEN` in that file |
 | The phone's ntfy login | user `phone`, password `NTFY_PHONE_PASSWORD` in that file |
+| The memory budget | `ORANGE_RUNNER_MEMORY_BUDGET` in that file (computed once, kept) |
+| An optional Docker Hub login for the mirror (200 pulls per 6 hours instead of 100) | put `ORANGE_MIRROR_HUB_USER` and `ORANGE_MIRROR_HUB_TOKEN` (a read-only token) in `/etc/orange/orange.env` and rerun `setup.sh`: it moves them to `/etc/orange/mirror-hub.env` (root, 600), out of orange's environment, and writes them only into the mirror's config, `/etc/orange/mirror.yml` (root:orange, 640) |
+| The mirror's cache | `/var/lib/orange/mirror` |
+| sysbox's inner stores | `/var/lib/sysbox` |
 | Logs | `journalctl -u orange` and `/var/lib/orange/logs/orange.log` |
 | Mirrors, worktrees, runs | `/var/lib/orange/{repos,worktrees,runs}` |
 
