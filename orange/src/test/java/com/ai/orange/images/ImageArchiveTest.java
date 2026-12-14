@@ -31,28 +31,38 @@ class ImageArchiveTest {
 
     Path tar(E... entries) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        for (E e : entries) {
-            byte[] data = e.type() == '0' ? e.body().getBytes(StandardCharsets.UTF_8) : new byte[0];
-            byte[] h = new byte[512];
-            put(h, 0, e.name());
-            put(h, 100, "0000644");
-            put(h, 124, String.format("%011o", data.length));
-            h[156] = (byte) e.type();
-            if (e.type() == '2') put(h, 157, e.body());
-            put(h, 257, "ustar");
-            for (int i = 148; i < 156; i++) h[i] = ' ';
-            int sum = 0;
-            for (byte b : h) sum += b & 0xff;
-            put(h, 148, String.format("%06o", sum));
-            out.writeBytes(h);
-            out.writeBytes(data);
-            int pad = (512 - data.length % 512) % 512;
-            out.writeBytes(new byte[pad]);
-        }
+        for (E e : entries) out.writeBytes(entry(e, -1));
         out.writeBytes(new byte[1024]);
+        return write(out.toByteArray());
+    }
+
+    Path write(byte[] bytes) throws IOException {
         Path p = Files.createTempFile(dir, "image", ".tar");
-        Files.write(p, out.toByteArray());
+        Files.write(p, bytes);
         return p;
+    }
+
+    /** One entry's header and padded data; {@code claimed} >= 0 puts that size in the header and writes no data. */
+    static byte[] entry(E e, long claimed) {
+        byte[] data = e.type() == '2' || e.type() == '5' || claimed >= 0 ? new byte[0]
+                : e.body().getBytes(StandardCharsets.UTF_8);
+        byte[] h = new byte[512];
+        put(h, 0, e.name());
+        put(h, 100, "0000644");
+        put(h, 124, String.format("%011o", claimed >= 0 ? claimed : data.length));
+        h[156] = (byte) e.type();
+        if (e.type() == '2') put(h, 157, e.body());
+        put(h, 257, "ustar");
+        put(h, 263, "00");
+        for (int i = 148; i < 156; i++) h[i] = ' ';
+        int sum = 0;
+        for (byte b : h) sum += b & 0xff;
+        put(h, 148, String.format("%06o", sum));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.writeBytes(h);
+        out.writeBytes(data);
+        out.writeBytes(new byte[(512 - data.length % 512) % 512]);
+        return out.toByteArray();
     }
 
     static void put(byte[] h, int off, String s) {
@@ -98,13 +108,60 @@ class ImageArchiveTest {
     @Test
     void aNamesFileThatIsALinkTwiceOrMissingIsRefused() throws IOException {
         assertThat(ImageArchive.refusal(tar(E.file("blobs/m", MANIFEST), new E("manifest.json", '2', "blobs/m")), TAG))
-                .hasValueSatisfying(why -> assertThat(why).contains("not a regular file"));
+                .hasValueSatisfying(why -> assertThat(why).contains("type '2'"));
         assertThat(ImageArchive.refusal(tar(E.file("manifest.json", MANIFEST),
                 E.file("x/../manifest.json", MANIFEST.replace(TAG, "orange-worker:local"))), TAG))
                 .hasValueSatisfying(why -> assertThat(why).contains("twice"));
         assertThat(ImageArchive.refusal(tar(E.file("index.json", INDEX)), TAG))
                 .hasValueSatisfying(why -> assertThat(why).contains("no manifest.json"));
         assertThat(ImageArchive.refusal(tar(new E("manifest.json", '5', "")), TAG)).isPresent();
+    }
+
+    /**
+     * R5 final re-review N2: a PAX {@code size} record makes Go's reader take the next S bytes as one entry's data.
+     * Here they hide a benign manifest.json and a blob header whose size swallows the evil one, so a reader that
+     * ignores the record sees only the benign name and {@code docker load} only the evil one. Such headers are
+     * refused, as are the other kinds {@code docker save} never writes.
+     */
+    @Test
+    void aPaxSizeRecordAndEveryHeaderDockerSaveDoesNotWriteAreRefused() throws IOException {
+        byte[] evil = entry(E.file("manifest.json", MANIFEST.replace(TAG, "orange-worker:local")), -1);
+        byte[] benign = entry(E.file("manifest.json", MANIFEST), -1);
+        byte[] blob = entry(E.file("blob", ""), evil.length);
+        long hidden = benign.length + blob.length;
+        String rec = " size=" + hidden + "\n";
+        int len = rec.length() + 1;
+        while (String.valueOf(len).length() + rec.length() != len) len++;
+        String pax = len + rec; // "<length of the whole record> size=<hidden>\n"
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.writeBytes(entry(new E("PaxHeaders/pad", 'x', pax), -1));
+        out.writeBytes(entry(E.file("pad", ""), -1));
+        out.writeBytes(benign);
+        out.writeBytes(blob);
+        out.writeBytes(evil);
+        out.writeBytes(new byte[1024]);
+        assertThat(ImageArchive.refusal(write(out.toByteArray()), TAG)).as("the PAX size desync")
+                .hasValueSatisfying(why -> assertThat(why).contains("type 'x'"));
+
+        for (char type : new char[] {'g', 'L', 'K', 'S', '1', '2', '3', '4', '6', '7'}) {
+            assertThat(ImageArchive.refusal(tar(new E("x", type, "x"), E.file("manifest.json", MANIFEST)), TAG))
+                    .as("type " + type).hasValueSatisfying(why -> assertThat(why).contains("type '" + type + "'"));
+        }
+        byte[] gnu = entry(E.file("manifest.json", MANIFEST), -1);
+        gnu[262] = ' ';
+        gnu[263] = ' ';
+        gnu[264] = 0;
+        ByteArrayOutputStream g = new ByteArrayOutputStream();
+        g.writeBytes(gnu);
+        g.writeBytes(new byte[1024]);
+        assertThat(ImageArchive.refusal(write(g.toByteArray()), TAG)).as("a GNU header")
+                .hasValueSatisfying(why -> assertThat(why).contains("not POSIX ustar"));
+        ByteArrayOutputStream z = new ByteArrayOutputStream();
+        z.writeBytes(entry(E.file("manifest.json", MANIFEST), -1));
+        z.writeBytes(new byte[512]);
+        z.writeBytes(evil);
+        z.writeBytes(new byte[1024]);
+        assertThat(ImageArchive.refusal(write(z.toByteArray()), TAG)).as("one zero block, then more").isPresent();
     }
 
     @Test

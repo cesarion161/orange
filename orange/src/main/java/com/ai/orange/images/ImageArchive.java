@@ -121,38 +121,50 @@ final class ImageArchive {
         }
     }
 
-    /** The files of the archive whose names {@code docker load} reads, by name; a refusal as {@link Bad}. */
+    /**
+     * The files of the archive whose names {@code docker load} reads, by name; a refusal as {@link Bad}. Only what
+     * {@code docker save} writes is read (R5 final re-review N2): POSIX ustar headers ({@code ustar\0} {@code 00}) of
+     * regular files and directories, ended by two zero blocks. Every other header (PAX {@code x}/{@code g}, GNU
+     * {@code L}/{@code K}/{@code S}, links, devices, the GNU or V7 formats) is refused rather than parsed: each of them
+     * could make Go's reader, which {@code docker load} uses, see other entries than this one does.
+     */
     private static Map<String, byte[]> namesFiles(InputStream in) throws IOException {
         Map<String, byte[]> found = new HashMap<>();
         byte[] header = new byte[BLOCK];
-        String longName = null;
         while (true) {
             if (!readFully(in, header)) throw new Bad("the image archive ended before its end");
-            if (isZero(header)) return found;
+            if (isZero(header)) {
+                if (!readFully(in, header) || !isZero(header)) {
+                    throw new Bad("the image archive has a zero block that does not end it");
+                }
+                return found;
+            }
+            if (!ustar(header)) throw new Bad("the image archive has a header that is not POSIX ustar");
             char type = (char) header[156];
+            if (type != '0' && type != 0 && type != '5') {
+                throw new Bad("the image archive holds an entry of type '" + printable(type) + "', which orange does not"
+                        + " load");
+            }
             long size = octal(header, 124, 12);
-            if (type == 'x' || type == 'L') {
-                byte[] data = read(in, size, "a long name");
-                longName = type == 'x' ? paxPath(data) : cString(data, 0, data.length);
-                continue;
-            }
-            if (type == 'g') {
-                skip(in, size);
-                continue;
-            }
-            String name = longName != null ? longName : prefixed(header);
-            longName = null;
-            String key = normalized(name);
+            String key = normalized(prefixed(header));
             if (key != null && NAMES_FILES.contains(key)) {
-                if (type != '0' && type != 0) throw new Bad("the image archive's " + key + " is not a regular file");
+                if (type == '5') throw new Bad("the image archive's " + key + " is not a regular file");
                 if (found.containsKey(key)) throw new Bad("the image archive holds " + key + " twice");
                 if (size > MAX_NAMES_FILE) throw new Bad("the image archive's " + key + " is too large");
                 found.put(key, read(in, size, key));
             } else {
-                // Links, directories and blobs: their data (none for a link or a directory) is skipped.
                 skip(in, size);
             }
         }
+    }
+
+    private static boolean ustar(byte[] h) {
+        return h[257] == 'u' && h[258] == 's' && h[259] == 't' && h[260] == 'a' && h[261] == 'r' && h[262] == 0
+                && h[263] == '0' && h[264] == '0';
+    }
+
+    private static String printable(char c) {
+        return c >= 0x21 && c < 0x7f ? String.valueOf(c) : String.format("\\x%02x", (int) c);
     }
 
     /** {@code name} as the path it lands on when the archive is unpacked, or null when it leaves the archive. */
@@ -170,12 +182,8 @@ final class ImageArchive {
 
     private static String prefixed(byte[] header) {
         String name = cString(header, 0, 100);
-        String magic = cString(header, 257, 6);
-        if (magic.startsWith("ustar")) {
-            String prefix = cString(header, 345, 155);
-            if (!prefix.isEmpty()) return prefix + "/" + name;
-        }
-        return name;
+        String prefix = cString(header, 345, 155);
+        return prefix.isEmpty() ? name : prefix + "/" + name;
     }
 
     private static byte[] read(InputStream in, long size, String what) throws IOException {
@@ -239,26 +247,5 @@ final class ImageArchive {
         int end = off;
         while (end < off + len && h[end] != 0) end++;
         return new String(h, off, end - off, StandardCharsets.UTF_8);
-    }
-
-    /** The {@code path} of PAX records ({@code <len> key=value\n}…); null when they hold none. */
-    private static String paxPath(byte[] records) throws Bad {
-        String path = null;
-        int i = 0;
-        while (i < records.length) {
-            int space = i;
-            while (space < records.length && records[space] != ' ') space++;
-            int len;
-            try {
-                len = Integer.parseInt(new String(records, i, space - i, StandardCharsets.US_ASCII));
-            } catch (NumberFormatException e) {
-                throw new Bad("a broken PAX record in the image archive");
-            }
-            if (len <= space - i + 1 || i + len > records.length) throw new Bad("a broken PAX record in the image archive");
-            String record = new String(records, space + 1, i + len - space - 2, StandardCharsets.UTF_8);
-            if (record.startsWith("path=")) path = record.substring("path=".length());
-            i += len;
-        }
-        return path;
     }
 }
