@@ -244,8 +244,15 @@ public final class BriefFixtures {
         private final List<BriefSnapshot.Decided> decided = new ArrayList<>();
         private Integer elsewhereTotal;
         private TaskFacts tasks = new TaskFacts(Map.of(), 0, List.of());
+        private com.ai.orange.deploy.DeployFacts deploys;
 
         private SnapshotBuilder() {}
+
+        /** orange's own deploys (R7 spec §5.7). */
+        public SnapshotBuilder deploys(com.ai.orange.deploy.DeployFacts deploys) {
+            this.deploys = deploys;
+            return this;
+        }
 
         public SnapshotBuilder at(String at) {
             this.at = at;
@@ -303,7 +310,7 @@ public final class BriefFixtures {
             int prompts = projects.stream().mapToInt(ProjectFacts::prompts).sum();
             return new BriefSnapshot(at, since, zone, projects, otherProjects, proposedProjects, pausedProjects,
                     promptsTotal != null ? promptsTotal : prompts, elsewhere,
-                    elsewhereTotal != null ? elsewhereTotal : elsewhere.size(), tasks, decided);
+                    elsewhereTotal != null ? elsewhereTotal : elsewhere.size(), tasks, decided, deploys);
         }
     }
 }

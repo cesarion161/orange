@@ -530,6 +530,131 @@ class DeployServiceIT {
         assertThat(d.reason()).isEqualTo("unknown_base");
     }
 
+    // ───────────── what the user sees (R7 spec §5.7) ─────────────
+
+    @Autowired com.ai.orange.status.StatusService status;
+
+    UUID row(Project p, String head, String status, String note) {
+        return dsl.insertInto(DEPLOYS).set(DEPLOYS.PROJECT_ID, p.id()).set(DEPLOYS.HEAD_SHA, head)
+                .set(DEPLOYS.STATUS, status).set(DEPLOYS.NOTE, note).set(DEPLOYS.REASON, "auto")
+                .returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+    }
+
+    static String sha(int i) {
+        return String.format("%040x", i + 0xabc000L);
+    }
+
+    JsonNode steer(String tool, ObjectNode args) throws Exception {
+        McpTestClient client = new McpTestClient(url(), "t0ken");
+        client.initialize();
+        return client.callTool(tool, args);
+    }
+
+    @Test
+    void factsTellTheDeployedHeadWhatIsUnderWayAndTheLastFailure() throws Exception {
+        Self s = self("auto", false);
+        row(s.project(), sha(1), Deploy.BUILD_FAILED, "an old failure");
+        laptop(s.project(), s.deployed());
+        row(s.project(), sha(2), Deploy.BUILD_FAILED, "gradle exited 1");
+        row(s.project(), sha(3), Deploy.ASKING, null);
+
+        DeployFacts f = service.facts().orElseThrow();
+
+        assertThat(f.deployed().head()).isEqualTo(s.deployed());
+        assertThat(f.deployed().status()).isEqualTo(Deploy.LAPTOP);
+        assertThat(f.open()).extracting(DeployFacts.Line::head).containsExactly(sha(3));
+        assertThat(f.failed().head()).as("the newest failure since the deployed head").isEqualTo(sha(2));
+        assertThat(f.failed().note()).isEqualTo("gradle exited 1");
+        String text = com.ai.orange.status.StatusText.text(status.report());
+        assertThat(text).contains("deployed " + s.deployed().substring(0, 8) + " just now from the laptop")
+                .contains("deploy " + sha(3).substring(0, 8) + ": asking")
+                .contains("last failed deploy: " + sha(2).substring(0, 8) + " build failed just now: gradle exited 1");
+    }
+
+    @Test
+    void aFailureBeforeTheDeployedHeadIsNotShownAndTheFileCounts() throws Exception {
+        Self s = self("auto", false);
+        Files.writeString(DEPLOYED, s.deployed() + "\n");
+        DeployFacts fromFile = service.facts().orElseThrow();
+        assertThat(fromFile.deployed().head()).isEqualTo(s.deployed());
+        assertThat(fromFile.deployed().status()).isEqualTo(DeployFacts.FILE);
+        assertThat(fromFile.deployed().at()).as("the file's time").isNotNull();
+
+        row(s.project(), sha(1), Deploy.ROLLED_BACK, "not healthy");
+        laptop(s.project(), sha(4));
+
+        DeployFacts f = service.facts().orElseThrow();
+        assertThat(f.deployed().head()).isEqualTo(sha(4));
+        assertThat(f.failed()).isNull();
+    }
+
+    @Test
+    void orangeDeploysListsTheLatestNewestFirst() throws Exception {
+        Self s = self("auto", false);
+        for (int i = 0; i < 22; i++) row(s.project(), sha(i), Deploy.DROPPED, "note " + i);
+
+        JsonNode res = steer("orange_deploys", Json.mapper().createObjectNode());
+
+        assertThat(McpTestClient.failed(res)).as(res.toString()).isFalse();
+        JsonNode list = Json.mapper().readTree(McpTestClient.text(res));
+        assertThat(list).hasSize(5);
+        assertThat(list.get(0).path("head").asText()).isEqualTo(sha(21));
+        assertThat(list.get(0).path("status").asText()).isEqualTo(Deploy.DROPPED);
+        assertThat(list.get(0).path("note").asText()).isEqualTo("note 21");
+        assertThat(list.get(0).path("project").asText()).isEqualTo(s.project().name());
+        assertThat(list.get(4).path("head").asText()).isEqualTo(sha(17));
+
+        JsonNode many = Json.mapper().readTree(McpTestClient.text(
+                steer("orange_deploys", Json.mapper().createObjectNode().put("limit", 50))));
+        assertThat(many).as("at most 20").hasSize(20);
+        assertThat(many.get(19).path("head").asText()).isEqualTo(sha(2));
+    }
+
+    @Test
+    void deployNowWhenNoProjectDeploysItselfSaysSo() throws Exception {
+        Self off = self("off", true);
+        GITHUB.commit(off.key(), "main", "README.md", "# changed\n");
+
+        JsonNode res = steer("orange_deploy_now", Json.mapper().createObjectNode());
+
+        assertThat(McpTestClient.failed(res)).as(res.toString()).isTrue();
+        assertThat(McpTestClient.text(res)).contains("self-deploy").contains("off");
+        assertThat(rows(off)).extracting(Deploy::status).containsOnly(Deploy.LAPTOP);
+    }
+
+    @Test
+    void deployNowOnAutoWithAGuardChangeAsks() throws Exception {
+        Self s = self("auto", true);
+        String head = GITHUB.commit(s.key(), "main", "deploy/README.md", "# changed\n");
+
+        JsonNode res = steer("orange_deploy_now", Json.mapper().createObjectNode());
+
+        assertThat(McpTestClient.failed(res)).as(res.toString()).isFalse();
+        JsonNode out = Json.mapper().readTree(McpTestClient.text(res));
+        assertThat(out.path("status").asText()).isEqualTo(Deploy.ASKING);
+        assertThat(out.path("reason").asText()).isEqualTo("guard");
+        assertThat(out.path("head").asText()).isEqualTo(head);
+        assertThat(openItems(s)).singleElement().satisfies(i ->
+                assertThat(out.path("attention_id").asText()).isEqualTo(i.id().toString()));
+        assertThat(out.path("hint").asText()).contains("orange_attention");
+
+        JsonNode again = Json.mapper().readTree(McpTestClient.text(
+                steer("orange_deploy_now", Json.mapper().createObjectNode())));
+        assertThat(again.path("id").asText()).as("the same deploy").isEqualTo(out.path("id").asText());
+        assertThat(rows(s)).extracting(Deploy::status).containsExactlyInAnyOrder(Deploy.LAPTOP, Deploy.ASKING);
+    }
+
+    @Test
+    void deployNowOfTheDeployedHeadHasNothingToDo() throws Exception {
+        Self s = self("auto", true);
+
+        JsonNode res = steer("orange_deploy_now", Json.mapper().createObjectNode());
+
+        assertThat(McpTestClient.failed(res)).as(res.toString()).isFalse();
+        assertThat(Json.mapper().readTree(McpTestClient.text(res)).path("status").asText()).isEqualTo("deployed");
+        assertThat(rows(s)).extracting(Deploy::status).containsOnly(Deploy.LAPTOP);
+    }
+
     private String url() {
         return "http://127.0.0.1:" + port + SteeringMcpConfig.PATH;
     }

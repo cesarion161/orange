@@ -82,6 +82,22 @@ public class DeployRepository {
                 .fetchOptional().map(DeployRepository::toDomain);
     }
 
+    /** The newest {@code healthy} or {@code laptop} row of any project or none. */
+    public Optional<Deploy> deployed() {
+        return dsl.selectFrom(DEPLOYS).where(DEPLOYS.STATUS.in(Deploy.DEPLOYED))
+                .orderBy(DEPLOYS.DEPLOYED_AT.desc().nullsLast(), DEPLOYS.CREATED_AT.desc(), DEPLOYS.ID.desc())
+                .limit(1)
+                .fetchOptional().map(DeployRepository::toDomain);
+    }
+
+    /** The deploy in any of {@code statuses} that changed last, of any project. */
+    public Optional<Deploy> newestIn(java.util.Collection<String> statuses) {
+        return dsl.selectFrom(DEPLOYS).where(DEPLOYS.STATUS.in(statuses))
+                .orderBy(DEPLOYS.UPDATED_AT.desc(), DEPLOYS.CREATED_AT.desc(), DEPLOYS.ID.desc())
+                .limit(1)
+                .fetchOptional().map(DeployRepository::toDomain);
+    }
+
     /** Whether the project has a deploy of {@code headSha}, in any status. */
     public boolean hasHead(UUID projectId, String headSha) {
         return dsl.fetchExists(DEPLOYS, DEPLOYS.PROJECT_ID.eq(projectId).and(DEPLOYS.HEAD_SHA.eq(headSha)));

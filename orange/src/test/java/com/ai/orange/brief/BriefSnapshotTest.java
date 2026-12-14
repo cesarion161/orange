@@ -65,7 +65,7 @@ class BriefSnapshotTest {
         // Only the components are stored: no derived property sneaks in.
         assertThat(json.fieldNames()).toIterable().containsExactly("at", "since", "zone", "projects",
                 "otherProjects", "proposedProjects", "pausedProjects", "promptsTotal", "elsewhere", "elsewhereTotal",
-                "tasks", "decided");
+                "tasks", "decided", "deploys");
         assertThat(json.path("projects").get(1).path("quiet").fieldNames()).toIterable().containsExactly("verdict",
                 "activeDays", "lastActiveDay", "daysSince", "usualGap", "longestGap", "cadenceDays");
         assertThat(original.projectNames()).containsExactly("orange-ai", "blog");

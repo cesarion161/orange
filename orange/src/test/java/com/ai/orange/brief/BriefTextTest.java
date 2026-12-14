@@ -18,6 +18,7 @@ import com.ai.orange.brief.BriefContent.Focus;
 import com.ai.orange.brief.BriefContent.Line;
 import com.ai.orange.brief.BriefContent.Urgent;
 import com.ai.orange.brief.BriefFixtures.ProjectBuilder;
+import com.ai.orange.deploy.DeployFacts;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -377,5 +378,67 @@ class BriefTextTest {
         Brief empty = brief(slot, JSONB.valueOf("{}"), null, null);
         assertThat(BriefText.text(empty)).isEqualTo("Tue 10 Nov 08:05\n\nWaiting on you: 0 (0 urgent)");
         assertThat(BriefText.title(empty)).isEqualTo("orange brief · 08:00 · 0 projects · facts only");
+    }
+
+    static final String HEAD = "0123abcd" + "e".repeat(32);
+    static final String NEXT = "89abcdef" + "1".repeat(32);
+    static final String BROKEN = "4567cdef" + "2".repeat(32);
+
+    static DeployFacts deploys() {
+        return new DeployFacts(new DeployFacts.Line("d1", HEAD, "healthy", "auto", null, "2026-11-10T07:05+01:00"),
+                List.of(new DeployFacts.Line("d2", NEXT, "building", "auto", null, "2026-11-10T09:00+01:00")),
+                new DeployFacts.Line("d0", BROKEN, "build_failed", "auto", "gradle exited 1", "2026-11-10T06:05+01:00"));
+    }
+
+    @Test
+    void deploysArePrintedFromTheFacts() {
+        BriefSnapshot s = snapshot(project("orange-ai")).deploys(deploys()).build();
+        BriefContent content = new BriefContent(List.of(new Line("orange-ai", "deployed something, maybe")),
+                List.of(), List.of());
+
+        Brief b = brief(s, content, null);
+        String text = BriefText.text(b);
+
+        assertThat(text).contains("""
+
+                Deploys
+                deployed 0123abcd 2 h ago
+                deploy 89abcdef: building 5 min ago
+                last failed deploy: 4567cdef build failed 3 h ago: gradle exited 1
+                """);
+        assertThat(BriefText.html(b)).contains("<h2>Deploys</h2>").contains("<li>deployed 0123abcd 2 h ago</li>");
+    }
+
+    @Test
+    void theModelIsNeverToldTheDeploys() {
+        BriefSnapshot s = snapshot(project("orange-ai")).deploys(deploys()).build();
+
+        String prompt = BriefPrompt.prompt(s, "f3nce");
+
+        assertThat(prompt).doesNotContain("0123abcd").doesNotContain("89abcdef").doesNotContain("4567cdef")
+                .doesNotContain("deploy");
+    }
+
+    @Test
+    void aBriefWithoutDeploysHasNoDeploysSection() {
+        String text = BriefText.text(brief(snapshot(project("orange-ai")).build(), null, null));
+
+        assertThat(text).doesNotContain("Deploys");
+    }
+
+    @Test
+    void theDeploysOfASnapshotReadBackAndANewFailureIsNews() {
+        BriefSnapshot before = snapshot(project("orange-ai")).deploys(new DeployFacts(deploys().deployed(),
+                List.of(), null)).build();
+        BriefSnapshot now = snapshot(project("orange-ai")).deploys(deploys()).build();
+
+        assertThat(BriefSnapshot.parse(now.toJsonb()).deploys()).isEqualTo(now.deploys());
+        assertThat(BriefSnapshot.parse(JSONB.valueOf("{}")).deploys()).isNull();
+        assertThat(before.hasNews(before)).isFalse();
+        assertThat(now.hasNews(before)).as("a deploy failed since").isTrue();
+        assertThat(now.hasNews(now)).isFalse();
+        BriefSnapshot newer = snapshot(project("orange-ai")).deploys(new DeployFacts(new DeployFacts.Line("d2", NEXT,
+                "healthy", "auto", null, "2026-11-10T09:00+01:00"), List.of(), null)).build();
+        assertThat(newer.hasNews(before)).as("a new head went live").isTrue();
     }
 }

@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ai.orange.brief.BriefSnapshot.Milestone;
 import com.ai.orange.brief.OnTrack;
+import com.ai.orange.deploy.DeployFacts;
 import com.ai.orange.status.StatusReport.Pause;
 import com.ai.orange.status.StatusReport.PlanLine;
 import com.ai.orange.status.StatusReport.ProjectStatus;
@@ -138,6 +139,67 @@ class StatusTextTest {
         assertThat(StatusText.text(held)).contains("deploy hold: 0000cafe since 2026-11-16T09:55Z: a failed rollback "
                 + "holds orange until orange_resume").contains("run orange_resume").doesNotContain("deploying itself");
         assertThat(StatusText.startContext(held)).contains("a failed rollback holds orange until orange_resume");
+    }
+
+    static final String HEAD = "0123abcd" + "e".repeat(32);
+    static final String NEXT = "89abcdef" + "1".repeat(32);
+    static final String BROKEN = "4567cdef" + "2".repeat(32);
+
+    static StatusReport withDeploys(DeployFacts deploys) {
+        return new StatusReport("2026-11-16T10:00Z", null, List.of(project("quiet", 0, 0, null)), 0, 0, 0, List.of(),
+                Map.of(), null, null, deploys);
+    }
+
+    @Test
+    void theDeployedHeadAndItsAgeShow() {
+        DeployFacts f = new DeployFacts(new DeployFacts.Line("d1", HEAD, "healthy", "auto", null, "2026-11-16T07:00Z"),
+                List.of(), null);
+
+        String text = StatusText.text(withDeploys(f));
+
+        assertThat(text).contains("\ndeployed 0123abcd 3 h ago\n").doesNotContain(HEAD);
+    }
+
+    @Test
+    void aLaptopDeployAndAHeadFromTheDeployedFileSaySo() {
+        assertThat(StatusText.text(withDeploys(new DeployFacts(new DeployFacts.Line(null, HEAD, "laptop", null, null,
+                "2026-11-16T09:48Z"), List.of(), null)))).contains("deployed 0123abcd 12 min ago from the laptop");
+        assertThat(StatusText.text(withDeploys(new DeployFacts(new DeployFacts.Line(null, HEAD, DeployFacts.FILE, null,
+                null, null), List.of(), null)))).contains("deployed 0123abcd\n");
+    }
+
+    @Test
+    void aWaitingAndARunningDeployShowWithTheirState() {
+        DeployFacts f = new DeployFacts(new DeployFacts.Line("d1", HEAD, "healthy", "auto", null, "2026-11-16T07:00Z"),
+                List.of(new DeployFacts.Line("d2", NEXT, "building", "auto", null, "2026-11-16T09:56Z"),
+                        new DeployFacts.Line("d3", BROKEN, "asking", "migration", null, "2026-11-16T08:00Z")),
+                null);
+
+        String text = StatusText.text(withDeploys(f));
+
+        assertThat(text).contains("deploy 89abcdef: building 4 min ago");
+        assertThat(text).contains("deploy 4567cdef: asking (migration) 2 h ago; approve or drop it in orange_attention");
+        assertThat(text.indexOf("deploy 89abcdef")).as("running first").isLessThan(text.indexOf("deploy 4567cdef"));
+    }
+
+    @Test
+    void theLastFailureShowsWithItsNoteOnOneLine() {
+        DeployFacts f = new DeployFacts(new DeployFacts.Line("d1", HEAD, "healthy", "auto", null, "2026-11-14T10:00Z"),
+                List.of(), new DeployFacts.Line("d4", BROKEN, "rolled_back", "auto",
+                        "not healthy\nafter 180 s\u202e", "2026-11-15T10:00Z"));
+
+        String text = StatusText.text(withDeploys(f));
+
+        assertThat(text).contains("last failed deploy: 4567cdef rolled back 24 h ago: not healthy after 180 s?");
+        assertThat(text).contains("deployed 0123abcd 2 d ago");
+    }
+
+    @Test
+    void noDeployFactsNoDeployLines() {
+        String text = StatusText.text(withDeploys(null));
+
+        assertThat(text).doesNotContain("deploy");
+        assertThat(withDeploys(null).toJson().has("deploys")).isTrue();
     }
 
     @Test

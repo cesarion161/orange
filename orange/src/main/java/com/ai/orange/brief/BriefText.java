@@ -5,6 +5,7 @@ import com.ai.orange.brief.BriefSnapshot.Item;
 import com.ai.orange.brief.BriefSnapshot.Milestone;
 import com.ai.orange.brief.BriefSnapshot.ProjectFacts;
 import com.ai.orange.brief.BriefSnapshot.SessionFacts;
+import com.ai.orange.deploy.DeployText;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
@@ -18,7 +19,7 @@ import org.springframework.web.util.HtmlUtils;
 
 /**
  * A brief as the user reads it: the push, the {@code orange_focus} text and the page. The
- * model's lines are shown where it wrote them; every count, date and "quiet" is read from the
+ * model's lines are shown where it wrote them; every count, date, "quiet" and deploy is read from the
  * snapshot again and printed beside them, whatever the lines say, and a brief with no model
  * lines is written from the counts by rule. The page then shows the facts the lines were
  * written from, so the words can be checked against them.
@@ -75,6 +76,10 @@ public final class BriefText {
         if (!v.decided().isEmpty()) {
             t.append("\nDecided by orange\n");
             for (String d : v.decided()) t.append("- ").append(d).append('\n');
+        }
+        if (!v.deploys().isEmpty()) {
+            t.append("\nDeploys\n");
+            for (String d : v.deploys()) t.append(d).append('\n');
         }
         t.append('\n').append(v.waiting()).append('\n');
         for (String more : v.more()) t.append(more).append('\n');
@@ -147,6 +152,11 @@ public final class BriefText {
             for (String d : v.decided()) h.append("<li>").append(esc(d)).append("</li>\n");
             h.append("</ul>\n");
         }
+        if (!v.deploys().isEmpty()) {
+            h.append("<h2>Deploys</h2>\n<ul>\n");
+            for (String d : v.deploys()) h.append("<li>").append(esc(d)).append("</li>\n");
+            h.append("</ul>\n");
+        }
         h.append("<p>").append(esc(v.waiting())).append("</p>\n");
         for (String more : v.more()) h.append("<p>").append(esc(more)).append("</p>\n");
 
@@ -167,7 +177,7 @@ public final class BriefText {
     /** What {@code text} and {@code html} both print, so they cannot disagree. */
     private record View(BriefSnapshot snapshot, boolean modelLines, ZoneId zone, Instant at, String when, String clock,
                         String note, List<Entry> urgent, List<Entry> focus, List<ProjectLine> projects, String waiting,
-                        List<String> more, List<String> decided) {}
+                        List<String> more, List<String> decided, List<String> deploys) {}
 
     /** One urgent or focus entry: {@code project: what — why}. */
     private record Entry(String project, String what, String why) {
@@ -230,8 +240,10 @@ public final class BriefText {
         }
         List<String> decided = s.decided().stream().map(d -> decidedLine(d, zone)).toList();
         String note = b.note() == null || b.note().isBlank() ? null : BriefPrompt.line(b.note(), 300);
+        // orange's own words from the facts: the model is never told the deploys.
+        List<String> deploys = DeployText.lines(s.deploys(), at == null ? null : at.atZone(zone).toOffsetDateTime());
         return new View(s, content.isPresent(), zone, at, when.toString(), clock, note, urgent, focus, projects,
-                waitingLine, more, decided);
+                waitingLine, more, decided, deploys);
     }
 
     /**

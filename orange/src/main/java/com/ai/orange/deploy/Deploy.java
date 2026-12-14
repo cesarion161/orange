@@ -43,6 +43,8 @@ public record Deploy(UUID id, UUID projectId, String headSha, String fromSha, St
     public static final Set<String> WAITING = Set.of(REQUESTED, ASKING);
     /** Past approved and not finished: only one at a time. */
     public static final Set<String> IN_FLIGHT = Set.of(VERIFYING, BUILDING, BUILT, DRAINING, READY, DEPLOYING);
+    /** Stopped by a failure: its evidence or its build, or the supervisor's health check. */
+    public static final Set<String> FAILED = Set.of(EVIDENCE_FAILED, BUILD_FAILED, ROLLED_BACK, ROLLBACK_FAILED);
     /** What runs in production. */
     public static final Set<String> DEPLOYED = Set.of(HEALTHY, LAPTOP);
 

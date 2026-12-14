@@ -10,6 +10,7 @@ import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.brief.BriefProperties;
 import com.ai.orange.brief.BriefSnapshot.Milestone;
 import com.ai.orange.brief.MilestoneTracks;
+import com.ai.orange.deploy.DeployService;
 import com.ai.orange.harness.container.ContainerRuntime;
 import com.ai.orange.images.WorkerImage;
 import com.ai.orange.images.WorkerImage.Variant;
@@ -49,7 +50,7 @@ import org.springframework.transaction.annotation.Transactional;
  * Reads what is in flight (remote-first spec §7.5): for each active project its plans in flight (planned,
  * decided by orange with why, or asking), its
  * unfinished tasks, what was integrated today, its milestones ({@link MilestoneTracks}) and what of it
- * waits for the user; besides, the pause, the running runs and the tasks of no project.
+ * waits for the user; besides, the pause, the running runs, the tasks of no project and orange's own deploys.
  */
 @Service
 public class StatusService {
@@ -74,11 +75,13 @@ public class StatusService {
     private final WorkerImageRepository images;
     private final WorkConventions work;
     private final ContainerRuntime containers;
+    private final DeployService deploys;
 
     public StatusService(DSLContext dsl, SchedulerPause pause, DeployHold hold,
                          PlanRepository plans, MilestoneTracks tracks,
                          BriefProperties brief, NotifyProperties notify, WorkerImageRepository images,
-                         WorkConventions work, ContainerRuntime containers) {
+                         WorkConventions work, ContainerRuntime containers, DeployService deploys) {
+        this.deploys = deploys;
         this.images = images;
         this.work = work;
         this.containers = containers;
@@ -220,7 +223,8 @@ public class StatusService {
                 .thenComparing(ProjectStatus::name, String.CASE_INSENSITIVE_ORDER));
 
         return new StatusReport(at.toString(), paused, projects, open[0], urgent[0], runningRuns,
-                lines(unplaced, t -> Optional.empty()), counts(unplaced), decided(now), held);
+                lines(unplaced, t -> Optional.empty()), counts(unplaced), decided(now), held,
+                deploys.facts().orElse(null));
     }
 
     /** Items orange resolved itself in the last day, and since when that counts. */

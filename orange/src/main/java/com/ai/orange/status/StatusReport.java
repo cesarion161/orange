@@ -1,6 +1,7 @@
 package com.ai.orange.status;
 
 import com.ai.orange.brief.BriefSnapshot.Milestone;
+import com.ai.orange.deploy.DeployFacts;
 import com.ai.orange.json.Json;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
@@ -24,10 +25,12 @@ import java.util.Map;
  * @param unplacedByState all of them counted by status, before the lines are cut
  * @param decided         what orange decided itself in the last day (inbox spec §7)
  * @param hold            the deploy hold (R7 spec §5.5), apart from the pause; null when none holds
+ * @param deploys         orange's own deploys (R7 spec §5.7); null when there is nothing to tell
  */
 public record StatusReport(String at, Pause pause, List<ProjectStatus> projects, int openAttention,
                            int urgentAttention, int runningRuns, List<TaskLine> unplaced,
-                           Map<String, Integer> unplacedByState, Decided decided, Hold hold) {
+                           Map<String, Integer> unplacedByState, Decided decided, Hold hold,
+                           DeployFacts deploys) {
 
     private static final ObjectMapper SNAKE = Json.mapper().copy()
             .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
@@ -38,6 +41,13 @@ public record StatusReport(String at, Pause pause, List<ProjectStatus> projects,
         unplaced = unplaced == null ? List.of() : List.copyOf(unplaced);
         unplacedByState = unplacedByState == null ? Map.of()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(unplacedByState));
+    }
+
+    public StatusReport(String at, Pause pause, List<ProjectStatus> projects, int openAttention, int urgentAttention,
+                        int runningRuns, List<TaskLine> unplaced, Map<String, Integer> unplacedByState,
+                        Decided decided, Hold hold) {
+        this(at, pause, projects, openAttention, urgentAttention, runningRuns, unplaced, unplacedByState, decided, hold,
+                null);
     }
 
     /** A report whose tasks of no project are all in {@code unplaced}: counted from its lines. */

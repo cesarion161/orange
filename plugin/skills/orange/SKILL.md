@@ -44,3 +44,11 @@ Milestones: `orange_add` with `kind: milestone`, the text and an optional `due` 
 - `orange_cancel` with a task id cancels a task for good.
 - `orange_pause` (with a short `reason`) holds every new run; `orange_resume` starts again, also after orange paused itself (a plan limit, a rejected token). Plans are refused while orange is paused.
 - Conventions (`orange_set`): `plan-approval` (`auto`, `always`, `never`), `review`, `evidence`, `auto-answer` and the rest, per project.
+
+## Deploys
+
+orange deploys itself: each new head of orange's own project goes live when that project's `self-deploy` convention is `auto` or `ask` (`off` by default; only the user sets it).
+
+- "Did it deploy", "what runs", "why did the deploy fail": `orange_deploys`, the latest deploys newest first with their state and note (`limit`, default 5, at most 20). `orange_status` and the brief also show the deployed head and how long ago, a deploy waiting or under way, and the last failure: report them, never word a head, a state or a time yourself.
+- "Deploy now": `orange_deploy_now` deploys the current base head through the same rule as every head. It deploys, or it asks first with one `deploy_approval` item (a migration, a guard path, `self-deploy: ask`). It never approves anything itself, and approving is the user's alone: read the item to the user and pass `approve` to `orange_resolve` only when the user says so (from a chat, approving needs the user's tap on top). When it says no project deploys itself, tell the user; do not turn `self-deploy` on for them.
+- `orange_pause` holds a build, not a deploy the supervisor is already putting live.

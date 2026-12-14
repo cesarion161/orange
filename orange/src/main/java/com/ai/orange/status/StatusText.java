@@ -3,12 +3,15 @@ package com.ai.orange.status;
 import com.ai.orange.brief.BriefSnapshot.Milestone;
 import com.ai.orange.brief.MilestoneTracks;
 import com.ai.orange.brief.OnTrack;
+import com.ai.orange.deploy.DeployText;
 import com.ai.orange.planner.Plan;
 import com.ai.orange.run.RunGate;
 import com.ai.orange.status.StatusReport.ImageLine;
 import com.ai.orange.status.StatusReport.PlanLine;
 import com.ai.orange.status.StatusReport.ProjectStatus;
 import com.ai.orange.status.StatusReport.TaskLine;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -80,6 +83,7 @@ public final class StatusText {
         if (r.pause() != null) out.append(pauseLine(r)).append('\n');
         if (r.hold() != null) out.append(holdLine(r)).append('\n');
         out.append("Runs running: ").append(r.runningRuns()).append(". ").append(waitingLine(r)).append('\n');
+        for (String line : DeployText.lines(r.deploys(), time(r.at()))) out.append(line).append('\n');
         if (r.projects().isEmpty()) out.append("\nNo active project.\n");
         for (ProjectStatus p : r.projects()) {
             out.append('\n').append(one(p.name())).append(" (").append(p.id()).append(")\n");
@@ -152,6 +156,15 @@ public final class StatusText {
                     + "orange runs the version you expect, then run orange_resume.";
         }
         return since + ": orange is deploying itself; nothing new starts until the new version is up.";
+    }
+
+    /** When the report was read; null when it cannot be read, and then no age is told. */
+    private static OffsetDateTime time(String at) {
+        try {
+            return at == null ? null : OffsetDateTime.parse(at);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
     }
 
     private static String waitingLine(StatusReport r) {

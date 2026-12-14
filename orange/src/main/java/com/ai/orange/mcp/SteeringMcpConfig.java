@@ -8,6 +8,7 @@ import com.ai.orange.brief.MilestoneTracks;
 import com.ai.orange.chat.ChatActions;
 import com.ai.orange.chat.ChatRepository;
 import com.ai.orange.chat.SteeringAudit;
+import com.ai.orange.deploy.DeployService;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.planner.PlanRepository;
 import com.ai.orange.planner.PlanService;
@@ -69,9 +70,9 @@ public class SteeringMcpConfig {
                                           AttentionRepository attentionItems, TaskCancellation cancellation,
                                           SchedulerPause pause, DeployHold hold, ProjectCreation creation,
                                           MilestoneTracks milestones,
-                                          SpaceRepository spaceItems) {
+                                          SpaceRepository spaceItems, DeployService deploys) {
         return new SteeringTools.Tasks(planService, plans, status, tasks, taskEvents, runs, runEvents, evidence,
-                attentionItems, cancellation, pause, hold, creation, milestones, spaceItems);
+                attentionItems, cancellation, pause, hold, creation, milestones, spaceItems, deploys);
     }
 
     @Bean

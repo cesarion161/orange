@@ -6,6 +6,7 @@ One-install front-end for the [orange-ai](../) orchestrator: one Claude Code tab
   - projects and their space: `orange_projects`, `orange_project`, `orange_project_create`, `orange_project_update`, `orange_track`, `orange_add`, `orange_set`, `orange_accept`, `orange_drop`, `orange_done`;
   - work: `orange_plan`, `orange_status`, `orange_task`, `orange_tail`, `orange_cancel`, `orange_pause`, `orange_resume`;
   - what needs you: `orange_attention`, `orange_resolve`, `orange_sessions`, `orange_focus`;
+  - orange's own deploys: `orange_deploys`, `orange_deploy_now`;
 - the `orange` skill: the tab's flow, status → hand over work → follow → answer, and which tool does each;
 - the `/orange:track [owner/name | GitHub URL]` command: type it in any session inside a checkout and orange tracks that repo (with no argument it reads the checkout's `origin`);
 - the **session reporter** (`hooks/`): tells orange when any of your Claude Code sessions starts, gets a prompt, stops, waits for you or ends, so orange can answer routine stops and file what needs you, and gives the steering tab orange's status when it starts.

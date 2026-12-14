@@ -107,6 +107,66 @@ public final class DeployText {
         return s.toString();
     }
 
+    /** The most characters of a deploy's note a status or a brief line shows. */
+    static final int MAX_NOTE = 160;
+
+    /**
+     * orange's deploys in lines (R7 spec §5.7), the same for the status and the brief, every age counted to
+     * {@code now}: {@code deployed 0123abcd 3 h ago}, then each deploy under way ({@code deploy 89abcdef: building
+     * 4 min ago}), then {@code last failed deploy: 4567cdef rolled back 1 d ago: <note>}. Empty for null facts.
+     */
+    public static List<String> lines(DeployFacts f, java.time.OffsetDateTime now) {
+        if (f == null) return List.of();
+        List<String> out = new java.util.ArrayList<>();
+        DeployFacts.Line d = f.deployed();
+        if (d != null) {
+            out.add("deployed " + head8(d.head()) + age(d.at(), now) + (Deploy.LAPTOP.equals(d.status())
+                    ? " from the laptop" : ""));
+        } else if (!f.open().isEmpty() || f.failed() != null) {
+            out.add("deployed head unknown");
+        }
+        for (DeployFacts.Line o : f.open()) {
+            StringBuilder l = new StringBuilder("deploy ").append(head8(o.head())).append(": ").append(words(o.status()));
+            boolean asking = Deploy.ASKING.equals(o.status());
+            if (asking && o.reason() != null) l.append(" (").append(visible(o.reason())).append(')');
+            l.append(age(o.at(), now)).append(note(o.note()));
+            if (asking) l.append("; approve or drop it in orange_attention");
+            out.add(l.toString());
+        }
+        DeployFacts.Line x = f.failed();
+        if (x != null) {
+            out.add("last failed deploy: " + head8(x.head()) + " " + words(x.status()) + age(x.at(), now) + note(x.note()));
+        }
+        return out;
+    }
+
+    /** A status in words: {@code build_failed} is {@code build failed}. */
+    private static String words(String status) {
+        return status == null ? "?" : visible(status.replace('_', ' '));
+    }
+
+    /** {@code  3 h ago}, with its leading space; empty when the time is unknown or cannot be read. */
+    private static String age(String at, java.time.OffsetDateTime now) {
+        if (at == null || now == null) return "";
+        try {
+            return " " + com.ai.orange.text.Ages.of(java.time.OffsetDateTime.parse(at), now);
+        } catch (java.time.format.DateTimeParseException e) {
+            return "";
+        }
+    }
+
+    /** {@code : <note>} on one line, at most {@value #MAX_NOTE} characters; empty for none. */
+    private static String note(String note) {
+        if (note == null || note.isBlank()) return "";
+        String flat = visible(note.replaceAll("\\s+", " ").strip());
+        return ": " + (flat.length() > MAX_NOTE ? flat.substring(0, MAX_NOTE - 1) + "…" : flat);
+    }
+
+    /** The first 8 characters of a commit, as the status and the brief show it. */
+    static String head8(String sha) {
+        return sha == null ? "?" : visible(sha.substring(0, Math.min(8, sha.length())));
+    }
+
     private static void output(StringBuilder s, String output) {
         if (output == null || output.isBlank()) return;
         List<String> lines = output.strip().lines().toList();

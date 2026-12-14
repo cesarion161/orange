@@ -14,9 +14,13 @@ import com.ai.orange.repo.Repo;
 import com.ai.orange.repo.RepoKey;
 import com.ai.orange.routing.RiskPaths;
 import com.ai.orange.run.DeployHold;
+import com.ai.orange.worktree.GitException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -223,18 +227,126 @@ public class DeployService implements AttentionResolver {
     public Optional<String> deployedHead(UUID projectId) {
         Optional<String> row = deploys.deployed(projectId).map(Deploy::headSha);
         if (row.isPresent()) return row;
+        return deployedFile().map(FileHead::head);
+    }
+
+    /** The head in {@code orange.deploy.deployed-file} and when the file was written; empty when it holds none. */
+    private Optional<FileHead> deployedFile() {
         Path file = Path.of(props.deployedFile());
         if (!Files.isRegularFile(file)) return Optional.empty();
         try {
             String text = Files.readString(file).strip();
             String head = text.isEmpty() ? "" : text.split("\\s+")[0];
-            if (head.matches("[0-9a-f]{40}|[0-9a-f]{64}")) return Optional.of(head);
+            if (head.matches("[0-9a-f]{40}|[0-9a-f]{64}")) {
+                OffsetDateTime at = null;
+                try {
+                    at = Files.getLastModifiedTime(file).toInstant().atOffset(ZoneOffset.UTC);
+                } catch (IOException e) {
+                    log.debug("deploy: no time for {}: {}", file, e.toString());
+                }
+                return Optional.of(new FileHead(head, at));
+            }
             log.warn("deploy: {} does not hold a commit", file);
         } catch (IOException e) {
             log.warn("deploy: could not read {}: {}", file, e.toString());
         }
         return Optional.empty();
     }
+
+    private record FileHead(String head, OffsetDateTime at) {}
+
+    // ─────────────────────────── what the user sees ───────────────────────────
+
+    /** The most deploys under way {@link #facts} names. */
+    static final int MAX_OPEN = 3;
+
+    /**
+     * orange's deploys for the status and the brief (R7 spec §5.7): what runs and since when (of the self-deploy
+     * project, else the newest deployed row of any, else the DEPLOYED file), the deploys waiting or under way, and
+     * the newest failure since the deployed one. Read in the caller's transaction.
+     *
+     * @return empty when there is nothing to tell: no deploy, and no DEPLOYED file
+     */
+    public Optional<DeployFacts> facts() {
+        UUID self = selfDeployProjects().stream().findFirst().map(Project::id).orElse(null);
+        Deploy row = (self != null ? deploys.deployed(self) : deploys.deployed()).orElse(null);
+        OffsetDateTime since = row == null ? null : row.deployedAt() != null ? row.deployedAt() : row.createdAt();
+        DeployFacts.Line deployed = row != null ? line(row, since)
+                : deployedFile().map(f -> new DeployFacts.Line(null, f.head(), DeployFacts.FILE, null, null,
+                        f.at() == null ? null : f.at().toString())).orElse(null);
+        List<DeployFacts.Line> open = deploys.inStatus(openStatuses()).stream()
+                .sorted(Comparator.comparingInt(DeployService::rank)
+                        .thenComparing(Deploy::createdAt, Comparator.reverseOrder()))
+                .limit(MAX_OPEN).map(d -> line(d, d.updatedAt())).toList();
+        DeployFacts.Line failed = deploys.newestIn(Deploy.FAILED)
+                .filter(f -> since == null || f.updatedAt().isAfter(since))
+                .map(f -> line(f, f.updatedAt())).orElse(null);
+        if (deployed == null && open.isEmpty() && failed == null) return Optional.empty();
+        return Optional.of(new DeployFacts(deployed, open, failed));
+    }
+
+    /** The one in flight first, then approved deploys, then those that wait for a decision. */
+    private static int rank(Deploy d) {
+        if (Deploy.IN_FLIGHT.contains(d.status())) return 0;
+        return Deploy.APPROVED.equals(d.status()) ? 1 : 2;
+    }
+
+    private static DeployFacts.Line line(Deploy d, OffsetDateTime at) {
+        String note = d.note() == null ? null : oneLine(d.note());
+        return new DeployFacts.Line(d.id().toString(), d.headSha(), d.status(), d.reason(),
+                note == null || note.isEmpty() ? null : note, at == null ? null : at.toString());
+    }
+
+    /** Every deploy, newest first: what {@code orange_deploys} lists. */
+    public List<Deploy> latest(int limit) {
+        return deploys.latest(limit);
+    }
+
+    /** The projects that deploy themselves: not muted, {@code self-deploy} not {@code off}; by name. */
+    public List<Project> selfDeployProjects() {
+        return projects.findAll().stream().filter(p -> !p.muted())
+                .filter(p -> !DeployApproval.OFF.equals(work.selfDeploy(p.id())))
+                .sorted(Comparator.comparing(Project::name)).toList();
+    }
+
+    /**
+     * What {@code orange_deploy_now} asks for: a deploy of the self-deploy project's base head on GitHub now,
+     * through the same rule as every head ({@link #request}): it deploys, or it asks with one item. It never
+     * approves anything itself.
+     *
+     * @return the project, its base head and the deploy of it; no deploy when that head is the deployed one
+     * @throws IllegalArgumentException when no project, or more than one, deploys itself; when the project has no
+     *                                  GitHub repo, or GitHub lacks its base branch
+     */
+    public Now deployNow() {
+        List<Project> self = selfDeployProjects();
+        if (self.isEmpty()) {
+            throw new IllegalArgumentException("no project deploys itself: self-deploy is off for every project. "
+                    + "The user turns it on for orange's own project with orange_set key=self-deploy value=auto "
+                    + "(or ask)");
+        }
+        if (self.size() > 1) {
+            throw new IllegalArgumentException("more than one project deploys itself ("
+                    + String.join(", ", self.stream().map(Project::name).toList())
+                    + "): only orange's own project should have self-deploy on");
+        }
+        Project p = self.getFirst();
+        Target t = target(p.id()).orElseThrow(() -> new IllegalArgumentException(
+                "project " + p.name() + " has no GitHub repo to deploy from"));
+        try {
+            mirrors.fetch(t.key());
+        } catch (GitException e) {
+            throw new IllegalArgumentException("could not fetch " + t.key() + " from GitHub (" + oneLine(e.getMessage())
+                    + "); try again later", e);
+        }
+        String head = mirrors.branchHead(t.key(), t.branch()).orElseThrow(() -> new IllegalArgumentException(
+                t.key() + " has no branch " + t.branch() + " on GitHub"));
+        if (head.equals(deployedHead(p.id()).orElse(null))) return new Now(p.name(), t.branch(), head, null);
+        return new Now(p.name(), t.branch(), head, request(p.id(), head));
+    }
+
+    /** What {@link #deployNow} found: the project, its base branch and head, and the deploy; null when deployed. */
+    public record Now(String project, String branch, String head, Deploy deploy) {}
 
     /**
      * Takes a deploy on through its steps ({@link DeployStep}), in the caller's transaction or one of its own: each
