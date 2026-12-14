@@ -2,7 +2,9 @@
 # A stand-in for orange's gradlew (DeployBuilderIT commits it to a test repo as orange/gradlew): it writes a
 # minimal boot jar to build/libs, as `gradlew bootJar` does, and a plain jar beside it, which orange must not
 # take. The boot jar carries what the build saw: its arguments and its container's memory limit. A file
-# fail-build next to it makes the build fail with that file's text.
+# fail-build next to it makes the build fail with that file's text. A hostile build leaves, after the jars:
+# hostile-link: only a link orange-x.jar to a valid boot jar outside the clone; hostile-fifo: a FIFO where the
+# boot jar was; hostile-plain-link: the boot jar plus a link named like the plain jar.
 set -e
 if [ -f fail-build ]; then
   echo "> Task :compileJava FAILED"
@@ -20,4 +22,17 @@ printf 'Main-Class: org.springframework.boot.loader.launch.JarLauncher\n' > "$wo
 jar cfm build/libs/orange-0.0.1-SNAPSHOT.jar "$work/manifest.txt" -C "$work/boot" BOOT-INF
 echo plain > "$work/plain/com/A.txt"
 jar cf build/libs/orange-0.0.1-SNAPSHOT-plain.jar -C "$work/plain" com
+if [ -f hostile-link ]; then
+  cp build/libs/orange-0.0.1-SNAPSHOT.jar /tmp/outside.jar
+  rm -f build/libs/*.jar
+  ln -s /tmp/outside.jar build/libs/orange-x.jar
+fi
+if [ -f hostile-fifo ]; then
+  rm -f build/libs/orange-0.0.1-SNAPSHOT.jar
+  mkfifo build/libs/orange-0.0.1-SNAPSHOT.jar
+fi
+if [ -f hostile-plain-link ]; then
+  rm -f build/libs/orange-0.0.1-SNAPSHOT-plain.jar
+  ln -s /etc/passwd build/libs/orange-0.0.1-SNAPSHOT-plain.jar
+fi
 echo "BUILD SUCCESSFUL"

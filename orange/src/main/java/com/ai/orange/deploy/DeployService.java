@@ -44,6 +44,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class DeployService implements AttentionResolver {
 
+    /** The most steps one {@link #advance} takes a deploy through. */
+    static final int MAX_STEPS = 5;
+
     private static final Logger log = LoggerFactory.getLogger(DeployService.class);
 
     private static final String APPROVAL_KEY = AttentionItem.DEPLOY_APPROVAL + ":";
@@ -228,7 +231,9 @@ public class DeployService implements AttentionResolver {
     }
 
     /**
-     * Takes a deploy on to its next step ({@link DeployStep}), in the caller's transaction or one of its own. An
+     * Takes a deploy on through its steps ({@link DeployStep}), in the caller's transaction or one of its own: each
+     * status a step returns is taken on by its own step at once (a head with evidence goes from {@code approved}
+     * through {@code building} to its build being queued), at most {@value #MAX_STEPS} steps per call. An
      * {@code approved} deploy waits while another one is past {@code approved}; a status no step takes on stays.
      *
      * @return the deploy as it is afterwards; empty when there is no such deploy
@@ -236,39 +241,44 @@ public class DeployService implements AttentionResolver {
     public Optional<Deploy> advance(UUID deployId) {
         return tx.execute(s -> {
             deploys.lockAll();
-            Deploy d = deploys.lock(deployId).orElse(null);
-            if (d == null) return Optional.<Deploy>empty();
-            if (Deploy.APPROVED.equals(d.status())) {
-                String stale = stale(d);
+            Deploy first = deploys.lock(deployId).orElse(null);
+            if (first == null) return Optional.<Deploy>empty();
+            if (Deploy.APPROVED.equals(first.status())) {
+                String stale = stale(first);
                 if (stale != null) {
-                    deploys.move(d.id(), Deploy.APPROVED, Deploy.SUPERSEDED, stale);
-                    log.info("deploy {}: {}", d.id(), stale);
-                    return deploys.findById(d.id());
+                    deploys.move(first.id(), Deploy.APPROVED, Deploy.SUPERSEDED, stale);
+                    log.info("deploy {}: {}", first.id(), stale);
+                    return deploys.findById(first.id());
                 }
                 if (!deploys.inStatus(Deploy.IN_FLIGHT).isEmpty()) {
-                    log.info("deploy {}: waits for the deploy in flight", d.id());
-                    return Optional.of(d);
+                    log.info("deploy {}: waits for the deploy in flight", first.id());
+                    return Optional.of(first);
                 }
             }
-            DeployStep step = steps.orderedStream().filter(st -> d.status().equals(st.from())).findFirst().orElse(null);
-            if (step == null) return Optional.of(d);
-            Optional<String> next;
-            try {
-                // In a savepoint: a step that fails rolls back only its own writes, never the approval around it.
-                next = savepoint.execute(x -> step.start(d));
-            } catch (RuntimeException e) {
-                String failed = step.failedStatus();
-                String note = "could not start the step after " + d.status() + ": " + oneLine(e.getMessage());
-                log.error("deploy {}: {}", d.id(), note, e);
-                if (failed != null) deploys.move(d.id(), d.status(), failed, note);
-                else deploys.note(d.id(), note);
-                return deploys.findById(d.id());
+            Deploy d = first;
+            for (int i = 0; i < MAX_STEPS; i++) {
+                Deploy at = d;
+                DeployStep step = steps.orderedStream().filter(st -> at.status().equals(st.from())).findFirst()
+                        .orElse(null);
+                if (step == null) break;
+                Optional<String> next;
+                try {
+                    // In a savepoint: a step that fails rolls back only its own writes, never the approval around it.
+                    next = savepoint.execute(x -> step.start(at));
+                } catch (RuntimeException e) {
+                    String failed = step.failedStatus();
+                    String note = "could not start the step after " + at.status() + ": " + oneLine(e.getMessage());
+                    log.error("deploy {}: {}", at.id(), note, e);
+                    if (failed != null) deploys.move(at.id(), at.status(), failed, note);
+                    else deploys.note(at.id(), note);
+                    break;
+                }
+                if (next.isEmpty() || next.get().equals(at.status())) break;
+                deploys.move(at.id(), at.status(), next.get());
+                log.info("deploy {}: {} → {}", at.id(), at.status(), next.get());
+                d = deploys.findById(at.id()).orElseThrow();
             }
-            next.ifPresent(n -> {
-                deploys.move(d.id(), d.status(), n);
-                log.info("deploy {}: {} → {}", d.id(), d.status(), n);
-            });
-            return deploys.findById(d.id());
+            return deploys.findById(first.id());
         });
     }
 

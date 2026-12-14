@@ -22,10 +22,20 @@ import java.util.Map;
  * @param nonce     set as {@code --env ORANGE_NONCE=<nonce>}, which orange's entrypoint prints first; null = none
  * @param system    a container that runs under sysbox, as root, with read-only mounts and no capability dropped
  *                  ({@link DockerCommand#runSystem}); never {@link DockerCommand#run}
+ * @param sharedVolumes whether an online container gets {@code orange.runner.container.volumes} (the caches every
+ *                  run shares); false for what must not read or write them (orange's own jar's build)
  */
 public record ContainerSpec(String name, Map<String, String> labels, Path workdir, List<Mount> mounts,
                             Map<String, String> env, Map<String, String> secretEnv, boolean online,
-                            List<String> command, String image, Limits limits, String nonce, boolean system) {
+                            List<String> command, String image, Limits limits, String nonce, boolean system,
+                            boolean sharedVolumes) {
+
+    /** A container that gets the shared volumes when it is online. */
+    public ContainerSpec(String name, Map<String, String> labels, Path workdir, List<Mount> mounts,
+                         Map<String, String> env, Map<String, String> secretEnv, boolean online,
+                         List<String> command, String image, Limits limits, String nonce, boolean system) {
+        this(name, labels, workdir, mounts, env, secretEnv, online, command, image, limits, nonce, system, true);
+    }
 
     public ContainerSpec {
         if (name == null || name.isBlank()) throw new IllegalArgumentException("a container needs a name");

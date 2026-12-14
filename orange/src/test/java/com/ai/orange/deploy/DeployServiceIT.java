@@ -68,6 +68,8 @@ class DeployServiceIT {
     static final String MIGRATION = "orange/src/main/resources/db/migration/V99__x.sql";
     /** What the test step does with an approved deploy: nothing ("off"), build, or throw. */
     static final AtomicReference<String> STEP = new AtomicReference<>("off");
+    /** Whether a building deploy stays building (the default) or goes to the real build step. */
+    static final java.util.concurrent.atomic.AtomicBoolean HOLD_BUILDING = new java.util.concurrent.atomic.AtomicBoolean(true);
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) {
@@ -103,6 +105,31 @@ class DeployServiceIT {
                 }
             };
         }
+
+        /**
+         * Holds a deploy in {@code building} (advance now goes on to the next step at once), ahead of the real build
+         * step ({@link DeployBuilder}), unless {@link #HOLD_BUILDING} is off: then the real one decides.
+         */
+        @Bean
+        @org.springframework.core.annotation.Order(org.springframework.core.Ordered.HIGHEST_PRECEDENCE)
+        DeployStep holdBuilding(org.springframework.beans.factory.ObjectProvider<DeployBuilder> real) {
+            return new DeployStep() {
+                @Override
+                public String from() {
+                    return Deploy.BUILDING;
+                }
+
+                @Override
+                public Optional<String> start(Deploy deploy) {
+                    return HOLD_BUILDING.get() ? Optional.empty() : real.getObject().start(deploy);
+                }
+
+                @Override
+                public String failedStatus() {
+                    return Deploy.BUILD_FAILED;
+                }
+            };
+        }
     }
 
     @LocalServerPort int port;
@@ -123,6 +150,7 @@ class DeployServiceIT {
     @AfterEach
     void clean() throws Exception {
         STEP.set("off");
+        HOLD_BUILDING.set(true);
         Files.deleteIfExists(DEPLOYED);
         for (Project p : made) {
             dsl.deleteFrom(DEPLOYS).where(DEPLOYS.PROJECT_ID.eq(p.id())).execute();
@@ -176,6 +204,7 @@ class DeployServiceIT {
         String head = GITHUB.commit(s.key(), "main", "README.md", "# changed\n");
         UUID id = dsl.insertInto(DEPLOYS).set(DEPLOYS.PROJECT_ID, s.project().id()).set(DEPLOYS.HEAD_SHA, head)
                 .set(DEPLOYS.STATUS, Deploy.BUILDING).returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+        HOLD_BUILDING.set(false);
 
         Deploy d = service.advance(id).orElseThrow();
 

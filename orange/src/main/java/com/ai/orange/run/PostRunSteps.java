@@ -123,10 +123,9 @@ public class PostRunSteps {
         // A session's run that could not be prepared says something about that session's checkout, not
         // about the workspace task runs use: the session falls back to the rules and nothing pauses. So
         // does an evidence trial's, which is about one project's repo, and a decide run's, which is about
-        // one plan or task, and a deploy's verify or build, which is about one head.
+        // one plan or task, and a deploy's verify, which is about one head.
         boolean judgeOnly = (run.attendedSessionId() != null || run.kind() == RunKind.EVIDENCE_TRIAL
-                || run.kind() == RunKind.DECIDE || DeployEvidence.deployOf(run) != null
-                || run.kind() == RunKind.DEPLOY_BUILD)
+                || run.kind() == RunKind.DECIDE || DeployEvidence.deployOf(run) != null)
                 && "workspace_failed".equals(r.reason());
         if (!judgeOnly) FailureReasons.pauseFor(r.reason(), text, ZonedDateTime.now()).ifPresent(p -> {
             log.warn("run {} failed with {}: pausing the scheduler {}", run.id(), p.reason(),

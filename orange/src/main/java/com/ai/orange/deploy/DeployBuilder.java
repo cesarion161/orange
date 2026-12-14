@@ -39,7 +39,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.nio.file.attribute.FileTime;
+import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -63,12 +66,13 @@ import org.springframework.transaction.support.TransactionTemplate;
  * second container without network copies {@code orange/build/libs/orange-*.jar} (not the {@code -plain} one) out as
  * one file, as the export container does for a coding run's bundle. orange never runs git in the clone after the
  * build container had it; it only deletes it. The one file is copied into {@code orange.deploy.releases-dir}, checked
- * ({@link JarCheck}) and kept as {@code <head>.jar}.
+ * ({@link JarCheck}) and kept as {@code <head>-<first 8 of the run's id>.jar}, never over a jar kept before; after a
+ * build the directory keeps its {@value #KEEP_JARS} newest jars and those of deploys still in flight.
  *
  * <p>When the run ends (its post-run step, or the sweep for a run that ended without it): the jar is there and
  * passes its check → {@code built} with its path, its SHA-256 and the run; the build failed → {@code build_failed}
  * and one normal {@code deploy_failed} item with the end of its output. A build that only stopped
- * ({@link DeployEvidence#STOPPED}) is queued again, up to {@link DeployEvidence#MAX_VERIFIES} runs, as a deploy's
+ * ({@link #STOPPED}) is queued again, up to {@link DeployEvidence#MAX_VERIFIES} runs, as a deploy's
  * verify is. Only the deploy's newest build decides. Then the deploys are taken on ({@link DeployService#advance}).
  */
 @Component
@@ -94,16 +98,18 @@ public class DeployBuilder implements DeployStep, RunExecutor {
     static final int TAIL_LINES = 40;
     /**
      * Runs in the clone (read-only) without network: {@code $1} = the file to write. 5: no boot jar; 6: more than
-     * one; 7: it could not be copied. A link is never followed.
+     * one; 7: it could not be copied; 8: {@code orange/build}, {@code orange/build/libs} or an {@code orange-*.jar}
+     * there (the {@code -plain} one too) is a link or not a plain file: what the build left is refused whole.
      */
     private static final String EXPORT_SCRIPT = """
+            [ -L orange/build ] || [ -L orange/build/libs ] && exit 8
             found=
             for f in orange/build/libs/orange-*.jar; do
+              [ -e "$f" ] || [ -L "$f" ] || continue
+              if [ -L "$f" ] || [ ! -f "$f" ]; then exit 8; fi
               case "$f" in *-plain.jar) continue ;; esac
-              if [ -f "$f" ] && [ ! -L "$f" ]; then
-                [ -z "$found" ] || exit 6
-                found=$f
-              fi
+              [ -z "$found" ] || exit 6
+              found=$f
             done
             [ -n "$found" ] || exit 5
             cat -- "$found" > "$1" || exit 7
@@ -111,7 +117,17 @@ public class DeployBuilder implements DeployStep, RunExecutor {
     private static final Map<Integer, String> EXPORT_EXITS = Map.of(
             5, "the build left no orange-*.jar in orange/build/libs",
             6, "the build left more than one orange-*.jar in orange/build/libs",
-            7, "the jar could not be copied out of the build");
+            7, "the jar could not be copied out of the build",
+            8, "the build left a link or a file that is not a plain file where its jar goes");
+    /**
+     * Ends of a build that say nothing about the head, tried again within the cap: a deploy verify's
+     * ({@link DeployEvidence#STOPPED}), and orange's own workspace failing.
+     */
+    static final Set<String> STOPPED = union(DeployEvidence.STOPPED, Set.of("workspace_unavailable"));
+    /** The jars the releases directory keeps besides those a deploy in flight names. */
+    static final int KEEP_JARS = 5;
+    /** Deploys whose jar is still to be taken: theirs is never pruned. */
+    static final Set<String> NEEDS_JAR = Set.of(Deploy.BUILT, Deploy.DRAINING, Deploy.READY, Deploy.DEPLOYING);
     private static final Duration STOP_GRACE = Duration.ofSeconds(60);
 
     private final DeployRepository deploys;
@@ -163,12 +179,19 @@ public class DeployBuilder implements DeployStep, RunExecutor {
     }
 
     /**
-     * Queues the deploy's build and leaves it {@code building} until the run ends. In process mode, or with no GitHub
-     * repo to build from: {@code build_failed} with its item.
+     * Queues the deploy's build and leaves it {@code building} until the run ends; nothing when a build of it is
+     * queued or running already (the sweep and a verify's end may both take it on). In process mode, or with no
+     * GitHub repo to build from: {@code build_failed} with its item.
      */
     @Override
     public Optional<String> start(Deploy d) {
         if (!containers.enabled()) return Optional.of(failNow(d, CONTAINER_ONLY));
+        boolean underWay = runs.findDetached(RunKind.DEPLOY_BUILD, INPUT_KEY, d.id()).stream()
+                .anyMatch(r -> r.status() == RunStatus.QUEUED || r.status() == RunStatus.RUNNING);
+        if (underWay) {
+            log.info("deploy {}: its build is under way already", d.id());
+            return Optional.empty();
+        }
         Repo repo = projectService.githubRepos(d.projectId()).stream().findFirst().orElse(null);
         if (repo == null) return Optional.of(failNow(d, "the project has no GitHub repo to build from"));
         Run run = queue(d, repo.id());
@@ -347,11 +370,7 @@ public class DeployBuilder implements DeployStep, RunExecutor {
                 return new Failed("the repo has no " + GRADLE_DIR + "/ directory to build", null);
             }
             image = images.imageFor(run);
-            ContainerSpec build = new ContainerSpec(DockerCommand.runName(run.id()) + "-build",
-                    DockerCommand.labels(run.id(), RunKind.DEPLOY_BUILD.dbValue(), runsProps.workerId()),
-                    clone.resolve(GRADLE_DIR), List.of(new ContainerSpec.Mount(clone, false)),
-                    Map.of("HOME", containers.settings().home()), Map.of(), true, COMMAND, image,
-                    new ContainerSpec.Limits(props.buildMemory(), containers.settings().limits("verify").cpus()), Nonce.fresh(), false);
+            ContainerSpec build = buildSpec(run.id(), clone, image);
             Duration left = Duration.ofNanos(Math.max(0, deadline - System.nanoTime()));
             ContainerRuntime.Result built = containers.run(build, left);
             if (Thread.currentThread().isInterrupted()) return new Stopped();
@@ -387,7 +406,7 @@ public class DeployBuilder implements DeployStep, RunExecutor {
                         "the jar could not be exported (exit " + exported.exitCode() + ")"),
                         lastLines(exported.output(), TAIL_LINES));
             }
-            return keep(out, in.headSha());
+            return keep(out, jarFile(in.headSha(), run.id()));
         } catch (ContainerUnavailableException e) {
             return new Unavailable("container_unavailable", "docker could not run the build: " + e.getMessage());
         } catch (RepoUnavailableException | GitException e) {
@@ -405,6 +424,20 @@ public class DeployBuilder implements DeployStep, RunExecutor {
                 // not empty: left for RunRetention
             }
         }
+    }
+
+    /**
+     * The build's container: the clone writable, the network on, {@code orange.deploy.build-memory}, and none of the
+     * shared volumes ({@code orange.runner.container.volumes}): a cache every run writes must not reach what orange's
+     * own jar is built from.
+     */
+    ContainerSpec buildSpec(UUID runId, Path clone, String image) {
+        return new ContainerSpec(DockerCommand.runName(runId) + "-build",
+                DockerCommand.labels(runId, RunKind.DEPLOY_BUILD.dbValue(), runsProps.workerId()),
+                clone.resolve(GRADLE_DIR), List.of(new ContainerSpec.Mount(clone, false)),
+                Map.of("HOME", containers.settings().home()), Map.of(), true, COMMAND, image,
+                new ContainerSpec.Limits(props.buildMemory(), containers.settings().limits("verify").cpus()),
+                Nonce.fresh(), false, false);
     }
 
     /** Docker could not start the build: the project's image is to be built again when docker itself answers. */
@@ -444,27 +477,36 @@ public class DeployBuilder implements DeployStep, RunExecutor {
     }
 
     /**
+     * Where a build's jar is kept: {@code <releases>/<head>-<first 8 of the run's id>.jar}. A jar whose hash a deploy
+     * recorded is never overwritten: another build of the same head is another file.
+     */
+    Path jarFile(String head, UUID runId) {
+        return Path.of(props.releasesDir()).toAbsolutePath().resolve(head + "-" + runId.toString().substring(0, 8) + ".jar");
+    }
+
+    /**
      * The exported file, copied (never through a link, at most {@link JarCheck#MAX_BYTES} and one byte) next to its
      * place in the releases directory, checked there and moved into place: the bytes checked are the bytes kept.
+     * The copy is a new file of orange's own (never through a link that was there before).
      */
-    private Attempt keep(Path exported, String head) throws IOException {
+    private Attempt keep(Path exported, Path jar) throws IOException {
         if (!Files.isRegularFile(exported, LinkOption.NOFOLLOW_LINKS)) {
             return new Failed("the export left no jar file", null);
         }
-        Path releases = Path.of(props.releasesDir()).toAbsolutePath();
-        Files.createDirectories(releases);
-        Path part = releases.resolve(head + ".jar.part");
-        Path jar = releases.resolve(head + ".jar");
+        Files.createDirectories(jar.getParent());
+        Path part = jar.resolveSibling(jar.getFileName() + ".part");
         try {
+            Files.deleteIfExists(part);
             try (InputStream from = Files.newInputStream(exported, LinkOption.NOFOLLOW_LINKS);
-                 OutputStream to = Files.newOutputStream(part, StandardOpenOption.CREATE,
-                         StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                 OutputStream to = Files.newOutputStream(part, StandardOpenOption.CREATE_NEW,
+                         StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
                 // One byte over the limit is enough for the check to refuse it.
                 from.transferTo(new Capped(to, JarCheck.MAX_BYTES + 1));
             }
             Optional<String> refused = JarCheck.check(part);
             if (refused.isPresent()) return new Failed("the jar it built is refused: " + refused.get(), null);
-            Files.move(part, jar, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            if (Files.exists(jar, LinkOption.NOFOLLOW_LINKS)) return new Failed("orange keeps a jar at " + jar + " already", null);
+            Files.move(part, jar, StandardCopyOption.ATOMIC_MOVE);
             return new Built(jar);
         } finally {
             Files.deleteIfExists(part);
@@ -517,7 +559,7 @@ public class DeployBuilder implements DeployStep, RunExecutor {
         Deploy before = deploys.findById(deployId).orElse(null);
         if (before == null) return;
         // The jar is read outside the deploy's lock: hashing 300 MB takes a while.
-        Path jar = Path.of(props.releasesDir()).toAbsolutePath().resolve(before.headSha() + ".jar");
+        Path jar = jarFile(before.headSha(), run.id());
         String refused = null;
         String sha = null;
         if (result.status() == RunStatus.SUCCEEDED && result.reason() == null) {
@@ -544,7 +586,7 @@ public class DeployBuilder implements DeployStep, RunExecutor {
                 return fail(d, "the jar it built is refused: " + jarRefused, null);
             }
             String reason = result.reason() == null ? "no_result" : result.reason();
-            if (DeployEvidence.STOPPED.contains(reason)) {
+            if (STOPPED.contains(reason)) {
                 int tries = its.size();
                 if (tries < DeployEvidence.MAX_VERIFIES) {
                     Run again = queue(d, repoOf(run));
@@ -563,7 +605,51 @@ public class DeployBuilder implements DeployStep, RunExecutor {
                     : "its build could not run (" + reason + ")";
             return fail(d, why, null);
         });
-        if (Boolean.TRUE.equals(moved)) takeOn(deployId);
+        if (Boolean.TRUE.equals(moved)) {
+            if (deploys.findById(deployId).map(d -> Deploy.BUILT.equals(d.status())).orElse(false)) prune();
+            takeOn(deployId);
+        }
+    }
+
+    /**
+     * Deletes the releases directory's older jars: it keeps the {@value #KEEP_JARS} newest and every jar a deploy
+     * still to be taken names ({@link #NEEDS_JAR}). Only regular {@code .jar} files directly in it; never throws.
+     */
+    void prune() {
+        Path releases = Path.of(props.releasesDir()).toAbsolutePath();
+        try {
+            Set<Path> named = new HashSet<>();
+            for (Deploy d : deploys.inStatus(NEEDS_JAR)) {
+                if (d.jarPath() != null) named.add(Path.of(d.jarPath()).toAbsolutePath().normalize());
+            }
+            List<Path> jars;
+            try (var list = Files.list(releases)) {
+                jars = list.filter(p -> p.getFileName().toString().endsWith(".jar"))
+                        .filter(p -> Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+                        .sorted(Comparator.comparing(DeployBuilder::modified).reversed()).toList();
+            }
+            for (Path jar : jars.subList(Math.min(KEEP_JARS, jars.size()), jars.size())) {
+                if (named.contains(jar.toAbsolutePath().normalize())) continue;
+                Files.deleteIfExists(jar);
+                log.info("deploy: pruned the old jar {}", jar);
+            }
+        } catch (IOException | RuntimeException e) {
+            log.warn("deploy: could not prune {}: {}", releases, e.toString());
+        }
+    }
+
+    private static FileTime modified(Path p) {
+        try {
+            return Files.getLastModifiedTime(p, LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException e) {
+            return FileTime.fromMillis(0);
+        }
+    }
+
+    private static Set<String> union(Set<String> a, Set<String> b) {
+        Set<String> all = new HashSet<>(a);
+        all.addAll(b);
+        return Set.copyOf(all);
     }
 
     /** {@code build_failed} with the note and the deploy's item; in the caller's transaction. */

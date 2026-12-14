@@ -3,13 +3,21 @@ package com.ai.orange.deploy;
 import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
 import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
+import static com.ai.orange.db.jooq.Tables.TASKS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ai.orange.TestcontainersConfiguration;
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.harness.FakeClaude;
+import com.ai.orange.evidence.EvidenceRepository;
+import com.ai.orange.harness.container.ContainerSpec;
 import com.ai.orange.harness.container.ContainerTestSupport;
+import com.ai.orange.harness.container.DockerCommand;
+import com.ai.orange.harness.container.RunnerProperties;
+import com.ai.orange.task.Task;
+import com.ai.orange.task.TaskDef;
+import com.ai.orange.task.TaskService;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectService;
@@ -30,6 +38,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
@@ -39,6 +48,8 @@ import java.util.zip.ZipFile;
 import org.jooq.DSLContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
@@ -82,7 +93,12 @@ class DeployBuilderIT {
     @Autowired RunFootprints footprints;
     @Autowired DSLContext dsl;
 
+    @Autowired DeployService service;
+    @Autowired TaskService taskService;
+    @Autowired EvidenceRepository evidence;
+
     final List<Project> made = new ArrayList<>();
+    final List<UUID> taskIds = new ArrayList<>();
 
     @AfterEach
     void clean() {
@@ -95,6 +111,7 @@ class DeployBuilderIT {
             dsl.deleteFrom(ATTENTION_ITEMS).where(ATTENTION_ITEMS.PROJECT_ID.eq(p.id())).execute();
             projects.update(p.id(), null, Project.ARCHIVED, null);
         }
+        dsl.deleteFrom(TASKS).where(TASKS.ID.in(taskIds)).execute();
     }
 
     record Self(Project project, RepoKey key) {}
@@ -186,7 +203,7 @@ class DeployBuilderIT {
         assertThat(result.status()).as(String.valueOf(result.resultText())).isEqualTo(RunStatus.SUCCEEDED);
         Deploy built = fresh(d);
         assertThat(built.status()).as(built.note()).isEqualTo(Deploy.BUILT);
-        Path jar = RELEASES.resolve(head + ".jar");
+        Path jar = RELEASES.resolve(head + "-" + run.id().toString().substring(0, 8) + ".jar");
         assertThat(built.jarPath()).isEqualTo(jar.toString());
         assertThat(jar).isRegularFile();
         assertThat(built.jarSha256()).isEqualTo(JarCheck.sha256(jar)).hasSize(64);
@@ -221,7 +238,7 @@ class DeployBuilderIT {
         Deploy failed = fresh(d);
         assertThat(failed.status()).isEqualTo(Deploy.BUILD_FAILED);
         assertThat(failed.jarPath()).isNull();
-        assertThat(RELEASES.resolve(head + ".jar")).doesNotExist();
+        assertThat(keptFor(head)).isEmpty();
         List<AttentionItem> its = failedItems(s);
         assertThat(its).hasSize(1);
         assertThat(its.getFirst().urgency()).isEqualTo(AttentionItem.NORMAL);
@@ -240,7 +257,7 @@ class DeployBuilderIT {
 
         for (int i = 1; i < DeployEvidence.MAX_VERIFIES; i++) {
             Run newest = buildsOf(d).getFirst();
-            stop(newest, "coordinator_restart");
+            stop(newest, i == 1 ? "workspace_unavailable" : "coordinator_restart");
             assertThat(fresh(d).status()).isEqualTo(Deploy.BUILDING);
             assertThat(buildsOf(d)).hasSize(i + 1);
         }
@@ -266,6 +283,124 @@ class DeployBuilderIT {
 
         assertThat(buildsOf(d)).as("the reaped build is queued again").hasSize(2);
         assertThat(fresh(d).status()).isEqualTo(Deploy.BUILDING);
+    }
+
+    /** The files the releases directory holds for {@code head}. */
+    static List<Path> keptFor(String head) throws Exception {
+        try (var list = Files.list(RELEASES)) {
+            return list.filter(p -> p.getFileName().toString().startsWith(head)).toList();
+        }
+    }
+
+    @Test
+    void aSecondStartQueuesNoSecondBuild() throws Exception {
+        Self s = self();
+        Deploy d = building(s, GITHUB.head(s.key(), "main"));
+
+        assertThat(builder.start(d)).isEmpty();
+        assertThat(builder.start(fresh(d))).isEmpty();
+        builder.sweep();
+
+        assertThat(buildsOf(d)).as("one build, however often it is taken on").hasSize(1);
+        assertThat(fresh(d).status()).isEqualTo(Deploy.BUILDING);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"hostile-link", "hostile-fifo", "hostile-plain-link"})
+    void aHostileBuildKeepsNothing(String marker) throws Exception {
+        Self s = self();
+        String head = GITHUB.commit(s.key(), "main", "orange/" + marker, "yes\n");
+        Deploy d = building(s, head);
+
+        builder.start(d);
+        Run run = buildsOf(d).getFirst();
+        RunResult result = execute(run);
+
+        assertThat(result.status()).isEqualTo(RunStatus.FAILED);
+        Deploy failed = fresh(d);
+        assertThat(failed.status()).as(failed.note()).isEqualTo(Deploy.BUILD_FAILED);
+        assertThat(failed.note()).contains("link or a file that is not a plain file");
+        assertThat(failed.jarPath()).isNull();
+        assertThat(keptFor(head)).as("nothing kept in the releases directory").isEmpty();
+        assertThat(failedItems(s)).hasSize(1);
+    }
+
+    @Test
+    void theBuildContainerGetsNoSharedVolumes() {
+        RunnerProperties.Container d = RunnerProperties.Container.defaults();
+        RunnerProperties.Container withCache = new RunnerProperties.Container(d.docker(), d.image(), d.claudeCommand(),
+                d.network(), d.user(), d.home(), d.pidsLimit(), List.of("/var/cache/gradle:/home/agent/.gradle"));
+        Path clone = RUN_ROOT.resolve("x").resolve("workspace");
+
+        List<String> args = DockerCommand.run(builder.buildSpec(UUID.randomUUID(), clone, null), withCache, "1000:1000");
+
+        assertThat(args).doesNotContain("--volume", "/var/cache/gradle:/home/agent/.gradle");
+        assertThat(args).containsSequence("--memory", "2g");
+        // Another online container does get them.
+        ContainerSpec other = new ContainerSpec("c", null, clone, List.of(), null, null, true, List.of("true"), null,
+                new ContainerSpec.Limits("1g", "1"), null, false);
+        assertThat(DockerCommand.run(other, withCache, "1000:1000")).containsSequence("--volume",
+                "/var/cache/gradle:/home/agent/.gradle");
+    }
+
+    @Test
+    void aHeadWithEvidenceHasItsBuildQueuedInTheSameAdvance() throws Exception {
+        Self s = self();
+        space.setConvention(s.project().id(), null, "evidence", Json.mapper().valueToTree(List.of("true")),
+                SpaceService.Author.USER);
+        String deployed = GITHUB.head(s.key(), "main");
+        dsl.insertInto(DEPLOYS).set(DEPLOYS.PROJECT_ID, s.project().id()).set(DEPLOYS.HEAD_SHA, deployed)
+                .set(DEPLOYS.STATUS, Deploy.LAPTOP).execute();
+        String head = GITHUB.commit(s.key(), "main", "README.md", "# changed\n");
+        verifiedByTask(s, head);
+
+        Deploy d = service.check(s.project().id()).orElseThrow();
+
+        assertThat(d.status()).isEqualTo(Deploy.BUILDING);
+        assertThat(buildsOf(d)).as("queued by the same advance that approved it").hasSize(1);
+    }
+
+    /** A task of the project whose verify run passed {@code true} on {@code head}. */
+    void verifiedByTask(Self s, String head) {
+        Task t = taskService.createGraph(List.of(new TaskDef("deploy-build-" + UUID.randomUUID(), "Change it",
+                "change it", "implementer", null, null)), List.of()).getFirst();
+        taskIds.add(t.id());
+        dsl.update(TASKS).set(TASKS.PROJECT_ID, s.project().id()).where(TASKS.ID.eq(t.id())).execute();
+        UUID runId = dsl.insertInto(RUNS).set(RUNS.TASK_ID, t.id()).set(RUNS.KIND, RunKind.VERIFY.dbValue())
+                .set(RUNS.ROLE, "orange").set(RUNS.STATUS, RunStatus.SUCCEEDED.dbValue())
+                .returning(RUNS.ID).fetchOne(RUNS.ID);
+        evidence.record(t.id(), runId, head, "tests", "true", 0, "out", true);
+    }
+
+    @Test
+    void pruningKeepsTheNewestAndWhatADeployInFlightNames() throws Exception {
+        try (var list = Files.list(RELEASES)) {
+            for (Path p : list.toList()) Files.delete(p);
+        }
+        long now = System.currentTimeMillis();
+        Path named = RELEASES.resolve("named-oldest.jar");
+        Files.writeString(named, "x");
+        Files.setLastModifiedTime(named, FileTime.fromMillis(now - 100_000));
+        List<Path> others = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            Path p = RELEASES.resolve("jar-" + i + ".jar");
+            Files.writeString(p, "x");
+            Files.setLastModifiedTime(p, FileTime.fromMillis(now - 50_000 + i * 1000L));
+            others.add(p);
+        }
+        Path notAJar = RELEASES.resolve("notes.txt");
+        Files.writeString(notAJar, "x");
+        Files.setLastModifiedTime(notAJar, FileTime.fromMillis(now - 200_000));
+        Self s = self();
+        dsl.insertInto(DEPLOYS).set(DEPLOYS.PROJECT_ID, s.project().id()).set(DEPLOYS.HEAD_SHA, "a".repeat(40))
+                .set(DEPLOYS.STATUS, Deploy.READY).set(DEPLOYS.JAR_PATH, named.toString()).execute();
+
+        builder.prune();
+
+        assertThat(named).as("a ready deploy's jar stays").exists();
+        assertThat(others.getFirst()).as("the oldest of the rest goes").doesNotExist();
+        assertThat(others.subList(1, 6)).allSatisfy(p -> assertThat(p).exists());
+        assertThat(notAJar).exists();
     }
 
     /** The run ended as {@code reason} without its executor, the way the reaper ends it. */
