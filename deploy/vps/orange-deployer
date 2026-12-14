@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+# The supervisor (R7 spec §5.6): the only piece of orange's self-deploy that runs as root. Started every 30 s by
+# orange-deployer.timer; each tick takes the oldest deploy orange has marked ready (built, drained), puts its jar in
+# place, checks orange's health and rolls back what it changed (the jar and, after a migration, the database) when
+# orange is not healthy. Its states go into the deploys table through psql in the Postgres container, so a result is
+# recorded even when the new orange never starts, and every step into the log.
+#
+# It never builds, never runs git, never reads the repository and runs nothing from orange's directory: it copies
+# one file out of it, the jar, checks the copy against the SHA-256 orange recorded and deploys the copy.
+#
+# Every external command and path can be overridden through the environment (deploy/vps/test/deployer-test.sh does);
+# the defaults are the VPS's.
+set -euo pipefail
+umask 022
+cd /
+
+read -r -a PSQL <<< "${ORANGE_DEPLOYER_PSQL:-docker exec -i orange-postgres-1 psql -U orange -d orange -v ON_ERROR_STOP=1 -At}"
+# For dropping and creating the database: connected to another one.
+read -r -a PSQL_ADMIN <<< "${ORANGE_DEPLOYER_PSQL_ADMIN:-docker exec -i orange-postgres-1 psql -U orange -d postgres -v ON_ERROR_STOP=1 -At}"
+read -r -a PG_DUMP <<< "${PG_DUMP:-docker exec orange-postgres-1 pg_dump -U orange -Fc orange}"
+read -r -a PG_RESTORE <<< "${PG_RESTORE:-docker exec -i orange-postgres-1 pg_restore -U orange -d orange --exit-on-error}"
+read -r -a SYSTEMCTL <<< "${SYSTEMCTL:-systemctl}"
+read -r -a CURL <<< "${CURL:-curl}"
+DB_NAME=${DB_NAME:-orange}
+DB_OWNER=${DB_OWNER:-orange}
+UNIT=${UNIT:-orange}
+HEALTH_URL=${HEALTH_URL:-http://127.0.0.1:8080/actuator/health}
+STATUS_URL=${STATUS_URL:-http://127.0.0.1:8080/api/status}
+HEALTH_WAIT=${HEALTH_WAIT:-180}
+SOAK=${SOAK:-120}
+HEALTH_POLL=${HEALTH_POLL:-2}
+OPT=${OPT:-/opt/orange}
+RELEASES_IN=${RELEASES_IN:-/var/lib/orange/releases}
+DUMPS=${DUMPS:-/var/lib/orange-deployer/dumps}
+LOG=${LOG:-/var/log/orange/deploys.log}
+LOCK=${LOCK:-/run/orange-deployer.lock}
+ENV_FILE=${ENV_FILE:-/etc/orange/orange.env}
+KEEP_JARS=${KEEP_JARS:-5}
+KEEP_DUMPS=${KEEP_DUMPS:-3}
+MAX_JAR_BYTES=$((300 * 1024 * 1024))
+
+# One tick at a time: a second one leaves at once. flock(1) where it is installed (the VPS); elsewhere the same
+# flock(2) lock through python3, on the descriptor this shell keeps open.
+mkdir -p "$(dirname "$LOCK")"
+exec 9>>"$LOCK"
+if command -v flock >/dev/null 2>&1; then
+  locked() { flock -n 9; }
+else
+  locked() { python3 -I -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null; }
+fi
+if ! locked; then
+  echo "orange-deployer: another tick holds the lock; leaving" >&2
+  exit 0
+fi
+
+mkdir -p "$(dirname "$LOG")"
+ID=
+log() { # every step, to the log and to the journal
+  local line
+  line="$(date -u +%Y-%m-%dT%H:%M:%SZ) ${ID:+deploy $ID: }$*"
+  printf '%s\n' "$line" >> "$LOG"
+  printf '%s\n' "$line" >&2
+}
+env_value() { [ -r "$ENV_FILE" ] && sed -n "s/^$1=//p" "$ENV_FILE" | tail -n1 || true; }
+NTFY_URL=${NTFY_URL:-$(env_value ORANGE_NTFY_URL)}
+NTFY_TOPIC=${NTFY_TOPIC:-$(env_value ORANGE_NTFY_ATTENTION_TOPIC)}
+NTFY_TOKEN=${NTFY_TOKEN:-$(env_value ORANGE_NTFY_TOKEN)}
+
+# psql with the SQL on stdin: values only as -v name=value, quoted in the SQL as :'name'.
+sql() { "${PSQL[@]}" -X -q "$@"; }
+sql_admin() { "${PSQL_ADMIN[@]}" -X -q "$@"; }
+
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+is_boot_jar() { # a zip with BOOT-INF/ and META-INF/MANIFEST.MF
+  python3 -I - "$1" <<'PY' 2>/dev/null
+import sys, zipfile
+try:
+    names = zipfile.ZipFile(sys.argv[1]).namelist()
+except Exception:
+    sys.exit(1)
+sys.exit(0 if "META-INF/MANIFEST.MF" in names and any(n.startswith("BOOT-INF/") for n in names) else 1)
+PY
+}
+
+# set_row <status> <note>: the row's state, with the dump it took (if any).
+set_row() {
+  sql -v id="$ID" -v status="$1" -v note="$2" -v dump="${DUMP:-}" <<'SQL'
+UPDATE deploys SET status = :'status', note = nullif(:'note', ''), dump_path = coalesce(nullif(:'dump', ''), dump_path)
+WHERE id = :'id';
+SQL
+}
+# The deploy hold, only when it is this deploy's (never the scheduler's pause or another deploy's).
+clear_hold() {
+  sql -v id="$ID" <<'SQL'
+DELETE FROM settings WHERE key = 'deploy_hold' AND value->>'deploy_id' = :'id';
+SQL
+}
+# file_item <kind> <urgency> <title> <body> <pushed: 1|0>: an attention item, once per deploy. When the supervisor's
+# own push got through, it counts as pushed, so orange's notifier does not send it again.
+file_item() {
+  sql -v id="$ID" -v kind="$1" -v key="$1:$ID" -v urgency="$2" -v title="$3" -v body="$4" -v pushed="$5" <<'SQL'
+INSERT INTO attention_items (project_id, kind, dedupe_key, urgency, title, body, pushed_at)
+SELECT (SELECT project_id FROM deploys WHERE id = :'id'), :'kind', :'key', :'urgency', :'title', :'body',
+       CASE WHEN :'pushed' = '1' THEN now() END
+ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING;
+SQL
+}
+# push <priority> <title> <message>: straight to ntfy, in case orange is not up to send its item. 0 when ntfy took it.
+push() {
+  if [ -z "$NTFY_URL" ] || ! [[ $NTFY_TOPIC =~ ^[A-Za-z0-9_-]+$ ]]; then
+    log "no ntfy url or topic in $ENV_FILE: no push"
+    return 1
+  fi
+  local headers rc=0
+  headers=$(umask 077 && mktemp)
+  # The token goes in a header file, never in an argv.
+  {
+    printf 'Title: %s\n' "$2"
+    printf 'Priority: %s\n' "$1"
+    [ -z "$NTFY_TOKEN" ] || printf 'Authorization: Bearer %s\n' "$NTFY_TOKEN"
+  } > "$headers"
+  printf '%s' "$3" | "${CURL[@]}" -fsS --max-time 10 -o /dev/null -H @"$headers" --data-binary @- \
+    "${NTFY_URL%/}/$NTFY_TOPIC" || rc=$?
+  rm -f "$headers"
+  if [ "$rc" = 0 ]; then log "pushed: $2"; else log "the push did not get through (curl $rc): $2"; fi
+  return "$rc"
+}
+
+up() { # /actuator/health says UP
+  local out
+  out=$("${CURL[@]}" -fsS --max-time 5 "$HEALTH_URL" 2>/dev/null) || return 1
+  [[ $out == *'"UP"'* ]]
+}
+failed() { "${SYSTEMCTL[@]}" is-failed -q "$UNIT" >/dev/null 2>&1; }
+# healthy: UP within HEALTH_WAIT, still UP after SOAK, and /api/status answers. A unit systemd marks failed is
+# unhealthy at once (it restarts a crashing jar), as setup.sh's healthy() has it. WHY says what was not.
+healthy() {
+  local deadline
+  deadline=$(( $(date +%s) + HEALTH_WAIT ))
+  until up; do
+    if failed; then WHY="systemd marks $UNIT failed"; return 1; fi
+    if [ "$(date +%s)" -ge "$deadline" ]; then WHY="/actuator/health was not UP within $HEALTH_WAIT s"; return 1; fi
+    sleep "$HEALTH_POLL"
+  done
+  deadline=$(( $(date +%s) + SOAK ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    if failed; then WHY="systemd marks $UNIT failed during the $SOAK s soak"; return 1; fi
+    sleep "$HEALTH_POLL"
+  done
+  if ! up; then WHY="/actuator/health was UP, but not after the $SOAK s soak"; return 1; fi
+  if ! "${CURL[@]}" -fsS --max-time 5 -o /dev/null "$STATUS_URL" 2>/dev/null; then
+    WHY="/api/status did not answer"; return 1
+  fi
+}
+
+prune() { # prune <dir> <suffix> <keep>: the newest <keep> files ending in <suffix> stay
+  [ -d "$1" ] || return 0
+  # shellcheck disable=SC2012  # the names are the supervisor's own: <head>.jar, <head>-<id>-<time>.dump
+  ls -1t "$1" | { grep -F -- "$2" || true; } | tail -n +"$(( $3 + 1 ))" | while IFS= read -r f; do
+    rm -f -- "$1/$f" && log "pruned $1/$f"
+  done
+}
+
+# --- the tick --------------------------------------------------------------------------------------------------
+
+SEP=$'\037'
+if ! row=$(sql -F "$SEP" <<'SQL' 2>&1
+SELECT id, head_sha, coalesce(jar_path, ''), coalesce(jar_sha256, ''), has_migration FROM deploys
+WHERE status = 'ready' ORDER BY created_at, id LIMIT 1;
+SQL
+); then
+  log "the database does not answer; nothing done: $(printf '%s' "$row" | tr '\n' ' ' | cut -c1-300)"
+  exit 0
+fi
+[ -n "$row" ] || exit 0
+IFS="$SEP" read -r ID HEAD JAR_IN JAR_SHA HAS_MIGRATION <<< "$row"
+DUMP=
+
+# 1. The jar: a regular file directly under RELEASES_IN, copied into root's directory and checked there (what orange
+# does to its own file afterwards changes nothing).
+jar_refused() { # jar_refused <note>: the jar is not the one orange built; orange keeps running
+  log "jar refused: $1; orange keeps running"
+  set_row build_failed "$1" || log "could not mark the row build_failed"
+  file_item deploy_failed normal "Deploy at ${HEAD:0:7} stopped: $1" \
+    "The supervisor did not deploy ${HEAD:0:7}: $1. Nothing changed; orange keeps running the version it had. The next head of the branch is a new deploy." \
+    0 || log "could not file the item"
+  clear_hold || log "could not clear the deploy hold"
+  exit 0
+}
+# The row is orange's, and orange is not trusted with root's paths: the head becomes a file name only as a commit id.
+if ! [[ $ID =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+  log "a ready row whose id is not a uuid; nothing done"
+  exit 0
+fi
+log "ready: head $HEAD, jar $JAR_IN, migration $HAS_MIGRATION"
+if ! [[ $HEAD =~ ^[0-9a-f]{7,64}$ ]]; then
+  HEAD=unknown
+  jar_refused "head is not a commit id"
+fi
+name=${JAR_IN#"$RELEASES_IN"/}
+if [ "$name" = "$JAR_IN" ] || ! [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.jar$ ]] || [ -L "$JAR_IN" ] || [ ! -f "$JAR_IN" ]; then
+  jar_refused "jar missing"
+fi
+install -d -m 0755 "$OPT/releases"
+ROOT_JAR=$OPT/releases/$HEAD.jar
+COPY=$OPT/releases/.$HEAD.jar.copy
+rm -f "$COPY"
+if ! (umask 077 && head -c "$((MAX_JAR_BYTES + 1))" "$JAR_IN" > "$COPY"); then
+  rm -f "$COPY"; jar_refused "jar unreadable"
+fi
+if [ "$(wc -c < "$COPY" | tr -d ' ')" -gt "$MAX_JAR_BYTES" ]; then rm -f "$COPY"; jar_refused "jar over 300 MB"; fi
+if [ "$(sha256 "$COPY")" != "$JAR_SHA" ]; then rm -f "$COPY"; jar_refused "jar changed"; fi
+if ! is_boot_jar "$COPY"; then rm -f "$COPY"; jar_refused "not a Spring Boot jar"; fi
+chmod 0644 "$COPY"
+mv -f "$COPY" "$ROOT_JAR"
+log "jar checked (sha256 $JAR_SHA) and copied to $ROOT_JAR"
+
+claimed=$(sql -v id="$ID" <<'SQL'
+UPDATE deploys SET status = 'deploying' WHERE id = :'id' AND status = 'ready' RETURNING id;
+SQL
+) || { log "could not mark the row deploying; nothing done"; exit 0; }
+[ -n "$claimed" ] || { log "the row is no longer ready; nothing done"; exit 0; }
+log "deploying"
+
+# From here on orange is the supervisor's to bring back. Should the script itself die half-way, it starts whatever
+# jar is in place and records the deploy as rollback_failed: its hold stays until the user resumes.
+FINISHED=0
+# shellcheck disable=SC2329  # the EXIT trap's
+on_exit() {
+  [ "$FINISHED" = 0 ] || return 0
+  local title="orange: deploy at ${HEAD:0:7} stopped half-way"
+  local body="The supervisor stopped in the middle of deploy $ID and started orange with the jar in place. Look at $LOG on the host; the deploy hold stays until you resume."
+  log "the supervisor stopped half-way; starting $UNIT with the jar in place"
+  "${SYSTEMCTL[@]}" start "$UNIT" || true
+  set_row rollback_failed "the supervisor stopped half-way; orange was started with the jar in place" || true
+  local pushed=0
+  push 5 "$title" "$body" && pushed=1
+  file_item rollback_failed critical "$title" "$body" "$pushed" || true
+}
+trap on_exit EXIT
+
+# 6. Failure: the previous jar back, the database back when the new orange may have migrated it, health again.
+rollback() { # rollback <why> <swapped: 1|0>
+  local why=$1 swapped=$2 restored=""
+  log "not healthy: $why; rolling back"
+  "${SYSTEMCTL[@]}" stop "$UNIT" || log "systemctl stop $UNIT failed"
+  local ok=1
+  if [ "$swapped" = 1 ]; then
+    if [ -f "$OPT/orange.jar.prev" ]; then
+      if mv -f "$OPT/orange.jar" "$OPT/orange.jar.bad" && mv -f "$OPT/orange.jar.prev" "$OPT/orange.jar"; then
+        log "the previous jar is back"
+      else
+        ok=0; log "could not put the previous jar back"
+      fi
+    else
+      ok=0; log "there is no previous jar to put back"
+    fi
+    if [ -n "$DUMP" ] && [ "$ok" = 1 ]; then
+      if sql_admin -v db="$DB_NAME" -v owner="$DB_OWNER" <<'SQL' && "${PG_RESTORE[@]}" < "$DUMP"
+DROP DATABASE IF EXISTS :"db" WITH (FORCE);
+CREATE DATABASE :"db" OWNER :"owner";
+SQL
+      then
+        restored="; the database was restored from $DUMP"
+        log "database recreated and restored from $DUMP (pg_restore)"
+      else
+        ok=0; log "pg_restore of $DUMP failed"
+      fi
+    fi
+  fi
+  local note
+  if [ "$ok" = 1 ]; then
+    "${SYSTEMCTL[@]}" start "$UNIT" || log "systemctl start $UNIT failed"
+    if healthy; then
+      # After a restore the row is as the dump has it (deploying) and so is the hold: written again from here.
+      note="the new version was not healthy ($why); the previous version is back$restored"
+      set_row rolled_back "$note" || log "could not mark the row rolled_back"
+      clear_hold || log "could not clear the deploy hold"
+      local title="orange: deploy at ${HEAD:0:7} rolled back"
+      local body="The new version of orange at ${HEAD:0:7} was not healthy: $why. The previous version is running again$restored. The deploy hold is lifted."
+      local pushed=0
+      push 4 "$title" "$body" && pushed=1
+      file_item deploy_rolled_back urgent "$title" "$body" "$pushed" || log "could not file the item"
+      FINISHED=1
+      log "rolled_back"
+      return 0
+    fi
+    why="$why; after the rollback: $WHY"
+  fi
+  "${SYSTEMCTL[@]}" stop "$UNIT" || log "systemctl stop $UNIT failed"
+  note="the new version was not healthy and the rollback failed: $why; orange is stopped and holds until resumed"
+  set_row rollback_failed "$note" || log "could not mark the row rollback_failed"
+  local title="orange: deploy at ${HEAD:0:7} could not be rolled back"
+  local body="orange is stopped. The new version at ${HEAD:0:7} was not healthy and neither was the rollback: $why. Look at $LOG on the host; the deploy hold stays until you resume."
+  local pushed=0
+  push 5 "$title" "$body" && pushed=1
+  file_item rollback_failed critical "$title" "$body" "$pushed" || log "could not file the item"
+  FINISHED=1
+  log "rollback_failed; orange left stopped"
+}
+
+# 2. Stop orange (the next start reaps what was running).
+if ! "${SYSTEMCTL[@]}" stop "$UNIT"; then rollback "systemctl stop $UNIT failed" 0; exit 0; fi
+log "orange stopped"
+
+# 3. With a migration: the database as it is now, root's only.
+if [ "$HAS_MIGRATION" = t ]; then
+  install -d -m 0700 "$DUMPS"
+  DUMP=$DUMPS/$HEAD-${ID:0:8}-$(date -u +%Y%m%dT%H%M%SZ).dump
+  if (umask 077 && "${PG_DUMP[@]}" > "$DUMP.part") && [ -s "$DUMP.part" ]; then
+    mv -f "$DUMP.part" "$DUMP"
+    log "database dumped to $DUMP"
+    set_row deploying "" || log "could not record the dump in the row"
+  else
+    rm -f "$DUMP.part"
+    DUMP=
+    rollback "pg_dump failed, so the new version was not started" 0
+    exit 0
+  fi
+fi
+
+# 4. The new jar in place (the previous one kept), orange started.
+if ! { cp -f "$ROOT_JAR" "$OPT/orange.jar.new" && chmod 0644 "$OPT/orange.jar.new"; }; then
+  rollback "could not copy the new jar into place" 0; exit 0
+fi
+if [ -f "$OPT/orange.jar" ]; then mv -f "$OPT/orange.jar" "$OPT/orange.jar.prev"; fi
+mv -f "$OPT/orange.jar.new" "$OPT/orange.jar"
+log "the new jar is $OPT/orange.jar; starting orange"
+"${SYSTEMCTL[@]}" start "$UNIT" || log "systemctl start $UNIT failed"
+
+# 5. Health.
+WHY=
+if healthy; then
+  set_row healthy "" || log "could not mark the row healthy"
+  printf '%s\n' "$HEAD" > "$OPT/DEPLOYED.new" && mv -f "$OPT/DEPLOYED.new" "$OPT/DEPLOYED"
+  clear_hold || log "could not clear the deploy hold"
+  FINISHED=1
+  log "healthy"
+else
+  rollback "$WHY" 1
+fi
+prune "$OPT/releases" .jar "$KEEP_JARS"
+prune "$DUMPS" .dump "$KEEP_DUMPS"
+exit 0
