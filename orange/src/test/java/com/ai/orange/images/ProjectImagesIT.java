@@ -567,4 +567,28 @@ class ProjectImagesIT {
         assertThat(unresolved(f)).isEmpty();
         assertThat(attention.findById(dockerItem.id()).orElseThrow().resolution()).contains(":docker-");
     }
+
+    @Test
+    void underEvidenceDockerTheDockerVariantIsBuiltOnTheDefaultBase() throws Exception {
+        Fixture f = project("RUN true");
+        space.setConvention(f.id(), null, WorkConventions.WORKER_IMAGE, TextNode.valueOf("default"),
+                SpaceService.Author.USER);
+        space.setConvention(f.id(), null, WorkConventions.EVIDENCE_DOCKER, Json.mapper().readTree("true"),
+                SpaceService.Author.USER);
+
+        projectImages.ensure(f.id());
+
+        List<WorkerImage> rows = images.findAll().stream()
+                .filter(i -> i.projectId().equals(f.id()) && !WorkerImage.REMOVED.equals(i.status())).toList();
+        assertThat(rows).as("the plain image is the default one").noneMatch(i -> i.variant() == Variant.PLAIN);
+        assertThat(rows).singleElement().satisfies(docker -> {
+            assertThat(docker.variant()).isEqualTo(Variant.DOCKER);
+            assertThat(docker.baseRef()).isEqualTo(ImageInputs.DEFAULT_BASE);
+            assertThat(docker.status()).isEqualTo(WorkerImage.BUILDING);
+            assertThat(runs.findById(docker.runId()).orElseThrow().status()).as("its build is queued")
+                    .isEqualTo(RunStatus.QUEUED);
+        });
+        assertThat(projectImages.held(f.id(), Variant.DOCKER)).as("evidence-docker runs wait for it").isTrue();
+        assertThat(projectImages.held(f.id(), Variant.PLAIN)).isFalse();
+    }
 }

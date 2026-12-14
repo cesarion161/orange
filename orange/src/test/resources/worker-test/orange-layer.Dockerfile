@@ -4,7 +4,8 @@
 # ContainerTestSupport writes "FROM <base>" and the line that copies FakeClaude.java in front of this
 # file and replaces the @ENTRY@ line with orange/worker/entry, as build.sh does. The layer itself takes
 # nothing from its build context, so ImageBuilderIT builds it on top of orange-worker-test:local as the
-# layer of a project image (orange.images.layer), where git and make are there already.
+# layer of a project image (orange.images.layer), where git and make are there already. Its @VARIANT@ line
+# lets a docker-variant row be recorded and queued in tests; no test builds one (that needs sysbox).
 ARG AGENT_UID=1000
 ARG AGENT_GID=1000
 USER root
@@ -18,6 +19,7 @@ COPY --chmod=0755 <<'CLAUDE_SHIM_EOF' /opt/orange/bin/claude
 if [ "$1" = "--version" ]; then echo "2.1.322 (Claude Code)"; exit 0; fi
 exec java /opt/fake-claude/FakeClaude.java "$@"
 CLAUDE_SHIM_EOF
+# @VARIANT@
 # @ENTRY@
 ENV PATH=/opt/orange/bin:$PATH HOME=/home/agent LANG=C.UTF-8
 USER ${AGENT_UID}:${AGENT_GID}

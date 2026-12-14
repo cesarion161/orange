@@ -83,6 +83,8 @@ public class SysboxWatch {
         if (firstHeldAt != null) return;
         synchronized (this) {
             if (firstHeldAt != null) return;
+            // Docker that does not answer says nothing about sysbox: the scheduler's pause is the item then.
+            if (!containers.answers()) return;
             Instant at = clock.get();
             // One per deployment: an item a previous coordinator filed for this outage is the one.
             if (items.findUnresolved(Set.of(AttentionItem.SYSBOX_UNAVAILABLE)).isEmpty()) {

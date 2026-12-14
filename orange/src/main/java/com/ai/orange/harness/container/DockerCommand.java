@@ -106,7 +106,8 @@ public final class DockerCommand {
      * gives it. Never {@code --privileged}, never the Docker socket.
      *
      * @param entrypoint what the container starts with, e.g. {@link #ENTRY}
-     * @param detached   {@code -d} instead of {@code -i}: the container stays up and commands are run in it
+     * @param detached   {@code -d} instead of {@code -i}, and {@code --init}: the container stays up and commands
+     *                   are run in it
      */
     public static List<String> runSystem(ContainerSpec c, RunnerProperties.Container p, String entrypoint,
                                          boolean detached) {
@@ -121,6 +122,8 @@ public final class DockerCommand {
         }
         List<String> a = new ArrayList<>(p.docker());
         a.addAll(List.of("run", "--rm", detached ? "-d" : "-i", SYSBOX, "--pull", "never"));
+        // A container that stays up runs commands that leave children behind: --init reaps them.
+        if (detached) a.add("--init");
         a.add("--name");
         a.add(c.name());
         new TreeMap<>(c.labels()).forEach((name, value) -> {

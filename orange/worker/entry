@@ -13,6 +13,15 @@ if [ "${ORANGE_DOCKERD-}" = 1 ] && [ "$(id -u)" = 0 ]; then
   agent=${ORANGE_AGENT:-agent}
   uid=${agent%%:*}
   gid=${agent#*:}
+  # Said on stderr and in /run/orange/failed; the container then lingers a while, so orange can read its log
+  # before it removes it (it runs with --rm, which would take the log with it).
+  fail() {
+    echo "orange-entry: $1" >&2
+    tail -n 20 /var/log/orange-dockerd.log >&2 2>/dev/null
+    echo "$1" > /run/orange/failed
+    sleep 120
+    exit "$2"
+  }
   mkdir -p /run/orange /work /var/log
   chown "$uid:$gid" /work
   # The agent reaches the daemon through its socket's group.
@@ -23,23 +32,22 @@ if [ "${ORANGE_DOCKERD-}" = 1 ] && [ "$(id -u)" = 0 ]; then
     /opt/orange/bin/dockerd --group="$gid" --feature containerd-snapshotter=false \
       >/var/log/orange-dockerd.log 2>&1 &
   fi
+  dockerd=$!
   n=0
   until [ -S /var/run/docker.sock ]; do
+    kill -0 "$dockerd" 2>/dev/null || fail 'dockerd exited before it came up' 90
     n=$((n+1))
-    if [ "$n" -gt 60 ]; then
-      echo 'orange-entry: dockerd did not come up within 60s' >&2
-      tail -n 20 /var/log/orange-dockerd.log >&2
-      exit 90
-    fi
+    [ "$n" -le 60 ] || fail 'dockerd did not come up within 60s' 90
     sleep 1
   done
   if [ -n "${ORANGE_WORK_FROM-}" ]; then
-    setpriv --reuid="$uid" --regid="$gid" --init-groups cp -a "$ORANGE_WORK_FROM/." /work/ || {
-      echo "orange-entry: could not copy $ORANGE_WORK_FROM to /work" >&2
-      exit 91
-    }
+    setpriv --reuid="$uid" --regid="$gid" --init-groups cp -a "$ORANGE_WORK_FROM/." /work/ \
+      || fail "could not copy $ORANGE_WORK_FROM to /work" 91
   fi
   : > /run/orange/ready
+  unset ORANGE_DOCKERD ORANGE_AGENT ORANGE_WORK_FROM ORANGE_MIRROR
   exec setpriv --reuid="$uid" --regid="$gid" --init-groups "$@"
 fi
+# What started a docker-variant container is orange's, not the command's.
+unset ORANGE_DOCKERD ORANGE_AGENT ORANGE_WORK_FROM ORANGE_MIRROR
 exec "$@"

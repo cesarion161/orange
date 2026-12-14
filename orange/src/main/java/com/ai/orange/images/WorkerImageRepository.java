@@ -376,6 +376,16 @@ public class WorkerImageRepository {
                 .execute();
     }
 
+    /** As {@link #retire(UUID)}, for the base's images of one variant only. */
+    public int retire(UUID projectId, Variant v) {
+        return dsl.update(WORKER_IMAGES)
+                .set(WORKER_IMAGES.STATUS, WorkerImage.REMOVED)
+                .where(WORKER_IMAGES.PROJECT_ID.eq(projectId).and(WORKER_IMAGES.TASK_ID.isNull())
+                        .and(WORKER_IMAGES.VARIANT.eq(v.dbValue()))
+                        .and(WORKER_IMAGES.STATUS.ne(WorkerImage.REMOVED)))
+                .execute();
+    }
+
     /** One row becomes {@code removed}. */
     public void markRemoved(UUID id) {
         dsl.update(WORKER_IMAGES).set(WORKER_IMAGES.STATUS, WorkerImage.REMOVED)

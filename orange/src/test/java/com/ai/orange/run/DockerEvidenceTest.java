@@ -37,7 +37,7 @@ class DockerEvidenceTest {
     void startIsSysboxReadOnlyAndLabelled() {
         List<String> a = startArgv();
 
-        assertThat(a).contains("--runtime=sysbox-runc", "-d");
+        assertThat(a).contains("--runtime=sysbox-runc", "-d", "--init");
         assertThat(values(a, "--user")).containsExactly("0");
         assertThat(values(a, "--memory")).containsExactly("4g");
         assertThat(values(a, "--memory-swap")).containsExactly("4g");
@@ -79,5 +79,41 @@ class DockerEvidenceTest {
         assertThat(a).doesNotContain("--env", "--env-file", "-i", "--privileged");
         assertThat(a.subList(a.size() - 5, a.size()))
                 .containsExactly("orange-run-x-docker", DockerCommand.ENTRY, "sh", "-c", "./gradlew test");
+    }
+
+    // What docker 29 prints when docker run fails (captured): the reason, a blank line, the pointer to its help.
+    static final String NO_SUCH_IMAGE = "docker: Error response from daemon: No such image: "
+            + "orange-project-12345678:docker-0123456789abcdef\n\nRun 'docker run --help' for more information\n";
+    static final String OLD_CLI_NO_SUCH_IMAGE = "docker: Error response from daemon: No such image: orange-worker:local.\n"
+            + "See 'docker run --help'.\n";
+    static final String NO_RUNTIME = "docker: Error response from daemon: unknown or invalid runtime name: "
+            + "sysbox-runc\n\nRun 'docker run --help' for more information\n";
+    static final String NO_DAEMON = "docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+            + "Is the docker daemon running?\n\nRun 'docker run --help' for more information\n";
+
+    static DockerEvidence.Failure classify(boolean refused, String output, boolean answers, boolean projectImage) {
+        return DockerEvidence.classify(new DockerEvidence.Unavailable("x", refused, output), answers, projectImage);
+    }
+
+    @Test
+    void dockersReasonIsNotItsHelpPointer() {
+        assertThat(DockerEvidence.reason(NO_SUCH_IMAGE)).startsWith("docker: Error response from daemon: No such image");
+        assertThat(DockerEvidence.reason(OLD_CLI_NO_SUCH_IMAGE)).contains("No such image: orange-worker:local");
+    }
+
+    @Test
+    void aMissingProjectImageIsTheImagesAMissingDefaultImagePauses() {
+        assertThat(classify(true, NO_SUCH_IMAGE, true, true)).isEqualTo(DockerEvidence.Failure.IMAGE_UNAVAILABLE);
+        assertThat(classify(true, OLD_CLI_NO_SUCH_IMAGE, true, false))
+                .isEqualTo(DockerEvidence.Failure.CONTAINER_UNAVAILABLE);
+        assertThat(classify(true, NO_SUCH_IMAGE, true, false)).isEqualTo(DockerEvidence.Failure.CONTAINER_UNAVAILABLE);
+    }
+
+    @Test
+    void dockerAwayPausesAndOnlyADaemonThatNeverCameUpIsTheEvidenceContainers() {
+        assertThat(classify(true, NO_DAEMON, false, true)).isEqualTo(DockerEvidence.Failure.CONTAINER_UNAVAILABLE);
+        assertThat(classify(true, NO_RUNTIME, true, true))
+                .isEqualTo(DockerEvidence.Failure.EVIDENCE_DOCKER_UNAVAILABLE);
+        assertThat(classify(false, "", true, true)).isEqualTo(DockerEvidence.Failure.EVIDENCE_DOCKER_UNAVAILABLE);
     }
 }

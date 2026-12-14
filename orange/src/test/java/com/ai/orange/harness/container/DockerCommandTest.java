@@ -192,7 +192,10 @@ class DockerCommandTest {
             List<String> argv = DockerCommand.runSystem(system(List.of(new Mount(DIR.resolve("clone"), true))),
                     settings(List.of()), "/usr/local/bin/dockerd-entrypoint.sh", detached);
 
-            assertThat(argv).doesNotContain("--privileged", "--cap-add", "--cap-drop", "--security-opt", "--init");
+            assertThat(argv).doesNotContain("--privileged", "--cap-add", "--cap-drop", "--security-opt");
+            // A container that stays up (evidence-docker) reaps what its commands leave behind; the builder does not stay.
+            if (detached) assertThat(argv).contains("--init");
+            else assertThat(argv).doesNotContain("--init");
             assertThat(argv).noneMatch(a -> a.contains("docker.sock"));
             assertThat(argv).contains("--runtime=sysbox-runc").containsSequence("--user", "0");
             assertThat(argv).contains(detached ? "-d" : "-i").doesNotContain(detached ? "-i" : "-d");

@@ -148,13 +148,19 @@ public class ProjectImages implements RunImages {
                 return;
             }
             Detection d = derived.detection();
+            Set<Variant> toBuild = variants;
             if (d.source() == Detection.Source.DEFAULT) {
-                int n = images.retire(projectId);
+                // The plain image is the default one. Under evidence-docker the docker variant is still built, on
+                // the default base: the default image has no Docker daemon to give evidence-docker runs.
+                boolean docker = variants.contains(Variant.DOCKER);
+                int n = docker ? images.retire(projectId, Variant.PLAIN) : images.retire(projectId);
                 if (n > 0) log.info("{} asks for the default image: {} image(s) retired", p.name(), n);
-                if (ask.open(projectId)) ask.resolve(projectId, "the project uses the default image");
-                return;
+                if (docker) ask.resolve(projectId, Variant.PLAIN, "the project uses the default image");
+                else if (ask.open(projectId)) ask.resolve(projectId, "the project uses the default image");
+                if (!docker) return;
+                toBuild = EnumSet.of(Variant.DOCKER);
             }
-            for (Variant v : variants) {
+            for (Variant v : toBuild) {
                 ImageInputs.Inputs inputs = derived.inputs().get(v);
                 if (inputs.refusal().isPresent()) {
                     refused(p, d, v, head.get(), inputs.refusal().get());
@@ -188,6 +194,9 @@ public class ProjectImages implements RunImages {
         Map<Variant, ImageInputs.Inputs> inputs = new EnumMap<>(Variant.class);
         if (d.source() != Detection.Source.DEFAULT) {
             for (Variant v : variants) inputs.put(v, ImageInputs.of(clone, d, v, builder.layer()));
+        } else if (variants.contains(Variant.DOCKER)) {
+            // The default image has no Docker: the docker variant is built on the default base.
+            inputs.put(Variant.DOCKER, ImageInputs.of(clone, d, Variant.DOCKER, builder.layer()));
         }
         return new Derived(d, inputs);
     }

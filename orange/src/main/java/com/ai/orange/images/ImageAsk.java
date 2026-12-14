@@ -62,7 +62,7 @@ public class ImageAsk {
         String title = title(p, row.variant());
         String body = body(p, row, meanwhile);
         tx.executeWithoutResult(s -> {
-            // Under the project's lock: two failures at once (two variants, a refusal and a build) file one item.
+            // Under the project's lock: two failures of one variant at once (a refusal and a build) file one item.
             projects.lock(p.id());
             Optional<AttentionItem> open = openItem(p.id(), row.variant());
             if (open.isPresent()) {
@@ -84,6 +84,13 @@ public class ImageAsk {
     /** Resolves the project's items of both variants, if any is open, as orange, saying why. */
     public void resolve(UUID projectId, String resolution) {
         for (AttentionItem item : unresolved(projectId)) attention.resolveByKey(item.dedupeKey(), "orange", resolution);
+    }
+
+    /** Resolves the project's item of variant {@code v}, if one is open, as orange, saying why. */
+    public void resolve(UUID projectId, Variant v, String resolution) {
+        for (AttentionItem item : unresolved(projectId)) {
+            if (variantOf(item) == v) attention.resolveByKey(item.dedupeKey(), "orange", resolution);
+        }
     }
 
     /** Whether one of the project's items is open (or acked). */

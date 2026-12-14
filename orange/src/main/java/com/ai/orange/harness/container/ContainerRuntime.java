@@ -205,14 +205,13 @@ public class ContainerRuntime {
     /**
      * One short docker command ({@code docker <args>}) with the client's cleared environment.
      *
-     * @return its exit code (-1 at the timeout, or when it could not be started) and its stdout, followed by the
-     *         last line of its stderr
+     * @return its exit code (-1 at the timeout, or when it could not be started) and its stdout, followed by its
+     *         stderr (its last 64 KiB): docker's reason comes before the pointer to its help
      */
     public Result call(List<String> args, Duration timeout) {
         try {
             Ran ran = exec(docker(args.toArray(String[]::new)), timeout);
-            String err = ran.lastStderrLine();
-            return new Result(ran.exitCode(), err.isEmpty() ? ran.stdout() : ran.stdout() + err + "\n");
+            return new Result(ran.exitCode(), ran.stdout() + ran.stderr());
         } catch (IOException | RuntimeException e) {
             return new Result(-1, "could not run docker: " + e.getMessage() + "\n");
         }
@@ -414,19 +413,21 @@ public class ContainerRuntime {
                 p.destroyForcibly();
                 outThread.join(1000);
                 errThread.join(1000);
-                return new Ran(-1, out.text(), "timed out after " + timeout.toSeconds() + "s");
+                String why = "timed out after " + timeout.toSeconds() + "s";
+                return new Ran(-1, out.text(), why, why);
             }
             outThread.join(1000);
             errThread.join(1000);
         } catch (InterruptedException e) {
             p.destroyForcibly();
             Thread.currentThread().interrupt();
-            return new Ran(-1, out.text(), "interrupted");
+            return new Ran(-1, out.text(), "interrupted", "interrupted");
         }
-        return new Ran(p.exitValue(), out.text(), lastLine(err.text()));
+        String stderr = err.text();
+        return new Ran(p.exitValue(), out.text(), lastLine(stderr), stderr);
     }
 
-    private record Ran(int exitCode, String stdout, String lastStderrLine) {}
+    private record Ran(int exitCode, String stdout, String lastStderrLine, String stderr) {}
 
     private static void closeStdin(Process p) {
         try {

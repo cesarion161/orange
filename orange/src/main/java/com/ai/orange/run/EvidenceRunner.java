@@ -173,7 +173,7 @@ public class EvidenceRunner implements RunExecutor {
                           RunImages images, SysboxWatch watch) {
         this.images = images == null ? RunImages.DEFAULT : images;
         this.watch = watch;
-        this.docker = containers == null ? null : new DockerEvidence(containers, runsProps.workerId());
+        this.docker = containers == null ? null : new DockerEvidence(containers, runsProps.workerId(), () -> stopping);
         this.trials = trials;
         this.taskCommands = taskCommands;
         this.sessionChecks = sessionChecks;
@@ -489,14 +489,12 @@ public class EvidenceRunner implements RunExecutor {
             return s;
         } catch (DockerEvidence.Unavailable e) {
             if (stopping) throw new Interrupted();
-            if (e.dockerRefused()) {
-                if (!containers.answers()) throw new NoContainer(e.getMessage());
-                if (e.getMessage().contains("No such image")) {
-                    if (image != null) throw new ImageUnavailable(e.getMessage());
-                    throw new NoContainer(e.getMessage());
-                }
+            boolean answers = !e.dockerRefused() || containers.answers();
+            switch (DockerEvidence.classify(e, answers, image != null)) {
+                case CONTAINER_UNAVAILABLE -> throw new NoContainer(e.getMessage());
+                case IMAGE_UNAVAILABLE -> throw new ImageUnavailable(e.getMessage());
+                default -> throw new DockerDown(e.getMessage());
             }
-            throw new DockerDown(e.getMessage());
         }
     }
 

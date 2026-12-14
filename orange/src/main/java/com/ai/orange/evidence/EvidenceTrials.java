@@ -37,6 +37,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -368,7 +369,7 @@ public class EvidenceTrials {
 
     /** How long a trial of {@code commands} commands may take: {@link EvidenceRunner#deadline}, each {@link #COMMAND_TIMEOUT}. */
     public static Duration deadline(Duration kindTimeout, int commands) {
-        return EvidenceRunner.deadline(kindTimeout, java.util.Collections.nCopies(commands, COMMAND_TIMEOUT));
+        return EvidenceRunner.deadline(kindTimeout, Collections.nCopies(commands, COMMAND_TIMEOUT));
     }
 
     // ─────────────────────────── its end ───────────────────────────

@@ -5,6 +5,7 @@ import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.chat.CriticalActions;
 import com.ai.orange.evidence.EvidenceTrialRepository;
+import com.ai.orange.evidence.EvidenceTrials;
 import com.ai.orange.json.Json;
 import com.ai.orange.planner.Plan;
 import com.ai.orange.planner.PlanRepository;
@@ -392,7 +393,7 @@ public class InboxDecisions {
         // What the trial may take: its commands' timeouts may stretch the verify's.
         Duration timeout = runProps.timeout(RunKind.VERIFY);
         Duration mayTake = trials.findByRun(run.id())
-                .map(t -> com.ai.orange.evidence.EvidenceTrials.deadline(timeout, t.commands().size())).orElse(timeout);
+                .map(t -> EvidenceTrials.deadline(timeout, t.commands().size())).orElse(timeout);
         return tooLong(run.status(), run.startedAt(), mayTake.plus(props.decideGrace()), OffsetDateTime.now());
     }
 

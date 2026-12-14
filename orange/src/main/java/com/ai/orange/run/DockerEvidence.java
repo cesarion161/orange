@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 /**
  * Evidence with a Docker daemon of its own (R5 spec §7.2): one sysbox container per run of the project's docker
@@ -32,6 +33,8 @@ public final class DockerEvidence {
     public static final String WORK = "/work";
     /** What the entrypoint writes once the daemon is up and {@code /work} holds the clone. */
     public static final String READY_MARKER = "/run/orange/ready";
+    /** What the entrypoint writes when the daemon or the copy failed; it then lingers so its log can be read. */
+    public static final String FAILED_MARKER = "/run/orange/failed";
     public static final String DOCKER_HOST = "unix:///var/run/docker.sock";
     /** The command the container itself runs, as the agent, until it is removed. */
     static final List<String> IDLE = List.of("sleep", "infinity");
@@ -42,10 +45,27 @@ public final class DockerEvidence {
 
     private final ContainerRuntime containers;
     private final String workerId;
+    /** Whether orange is shutting down: a start that waits gives up. */
+    private final BooleanSupplier stopping;
 
     public DockerEvidence(ContainerRuntime containers, String workerId) {
+        this(containers, workerId, () -> false);
+    }
+
+    public DockerEvidence(ContainerRuntime containers, String workerId, BooleanSupplier stopping) {
         this.containers = containers;
         this.workerId = workerId;
+        this.stopping = stopping;
+    }
+
+    /** What a failed start is, and so how the run ends. */
+    public enum Failure {
+        /** Docker itself does not answer, or the default image is missing: the scheduler pauses. */
+        CONTAINER_UNAVAILABLE,
+        /** The project's image is missing from docker while docker answers: it is built again. */
+        IMAGE_UNAVAILABLE,
+        /** The container started, but its daemon did not come up (or docker refused it for another reason). */
+        EVIDENCE_DOCKER_UNAVAILABLE
     }
 
     /** A container that is up: its daemon answers and {@code /work} holds the clone. */
@@ -53,20 +73,55 @@ public final class DockerEvidence {
 
     /**
      * The container did not come up: its daemon did not answer within {@link #READY}, or it died.
-     * {@code dockerRefused} when {@code docker run} itself failed (no such image, docker away), so the caller can
-     * tell docker's or the image's trouble from the daemon's.
+     * {@code dockerRefused} when {@code docker run} itself failed (no such image, docker away), with docker's
+     * whole output, so the caller can tell docker's or the image's trouble from the daemon's ({@link #classify}).
      */
     public static final class Unavailable extends RuntimeException {
         private final boolean dockerRefused;
+        private final String dockerOutput;
 
         public Unavailable(String why, boolean dockerRefused) {
+            this(why, dockerRefused, "");
+        }
+
+        public Unavailable(String why, boolean dockerRefused, String dockerOutput) {
             super(why, null, false, false);
             this.dockerRefused = dockerRefused;
+            this.dockerOutput = dockerOutput == null ? "" : dockerOutput;
         }
 
         public boolean dockerRefused() {
             return dockerRefused;
         }
+
+        public String dockerOutput() {
+            return dockerOutput;
+        }
+    }
+
+    /**
+     * What a failed start is. Docker refusing {@code docker run} is docker's trouble when docker does not answer,
+     * the image's when it says the image is missing (a project's is built again; the default one pauses); only
+     * a container that started and whose daemon never came up, or another refusal, is the evidence container's.
+     *
+     * @param projectImage whether the container was to start from a project's image, not the default one
+     */
+    public static Failure classify(Unavailable e, boolean dockerAnswers, boolean projectImage) {
+        if (!e.dockerRefused()) return Failure.EVIDENCE_DOCKER_UNAVAILABLE;
+        if (!dockerAnswers) return Failure.CONTAINER_UNAVAILABLE;
+        String why = reason(e.dockerOutput());
+        if (why.contains("No such image") || why.contains("Unable to find image")) {
+            return projectImage ? Failure.IMAGE_UNAVAILABLE : Failure.CONTAINER_UNAVAILABLE;
+        }
+        return Failure.EVIDENCE_DOCKER_UNAVAILABLE;
+    }
+
+    /** docker's reason: its last line that is not the pointer to its own help, which comes after. */
+    public static String reason(String output) {
+        if (output == null) return "";
+        return output.lines().map(String::strip)
+                .filter(l -> !l.isEmpty() && !l.startsWith("Run 'docker ") && !l.startsWith("See 'docker "))
+                .reduce((a, b) -> b).orElse("");
     }
 
     /** What one command did: its exit code (-1 at the timeout), its output's end, and whether the nonce came first. */
@@ -94,17 +149,13 @@ public final class DockerEvidence {
                 SHORT);
         if (run.exitCode() != 0) {
             containers.remove(spec.name());
-            throw new Unavailable("docker could not start " + spec.name() + ": " + lastLine(run.output()), true);
+            throw new Unavailable("docker could not start " + spec.name() + ": " + reason(run.output()), true,
+                    run.output());
         }
         Started s = new Started(spec.name(), runOf(spec));
         try {
             awaitMarker(s, deadline, ready);
-            CommandResult version = exec(s, "docker version", Duration.ofNanos(Math.max(0, deadline - System.nanoTime())),
-                    null);
-            if (version.exitCode() != 0) {
-                throw new Unavailable("the daemon in " + s.name() + " does not answer the agent: "
-                        + lastLine(version.output()), false);
-            }
+            awaitVersion(s, deadline, ready);
             return s;
         } catch (RuntimeException e) {
             remove(s);
@@ -112,31 +163,52 @@ public final class DockerEvidence {
         }
     }
 
+    /** Until the entrypoint says it is ready, or that it failed (its log then says why), or the time is up. */
     private void awaitMarker(Started s, long deadline, Duration ready) {
+        List<String> probe = List.of("exec", s.name(), "sh", "-c", "if [ -f " + READY_MARKER + " ]; then echo ready; "
+                + "elif [ -f " + FAILED_MARKER + " ]; then echo failed; fi");
         while (true) {
-            ContainerRuntime.Result test = containers.call(List.of("exec", s.name(), "test", "-f", READY_MARKER), SHORT);
-            if (test.exitCode() == 0) return;
-            // 125 or 126 from docker exec itself: the container is gone or not running any more.
-            ContainerRuntime.Result running = containers.call(
-                    List.of("inspect", "--format", "{{.State.Running}}", s.name()), SHORT);
-            if (running.exitCode() != 0 || !running.output().strip().startsWith("true")) {
+            ContainerRuntime.Result test = containers.call(probe, SHORT);
+            String said = test.exitCode() == 0 ? test.output().strip() : "";
+            if (said.startsWith("ready")) return;
+            if (said.startsWith("failed")) throw new Unavailable(s.name() + " did not come up: " + logs(s), false);
+            if (test.exitCode() != 0 && !running(s)) {
                 throw new Unavailable(s.name() + " ended before it was ready: " + logs(s), false);
             }
             if (System.nanoTime() >= deadline) {
                 throw new Unavailable(s.name() + " was not ready within " + ready.toSeconds() + "s: " + logs(s), false);
             }
-            try {
-                Thread.sleep(POLL_MILLIS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new Unavailable("interrupted while " + s.name() + " came up", false);
-            }
+            pause(s);
         }
     }
 
-    /** The end of the container's own output (the entrypoint says why the daemon did not come up). */
+    /** The socket is there a moment before the daemon serves: {@code docker version} as the agent, until it answers. */
+    private void awaitVersion(Started s, long deadline, Duration ready) {
+        while (true) {
+            CommandResult version = exec(s, "docker version", SHORT, null);
+            if (version.exitCode() == 0) return;
+            if (System.nanoTime() >= deadline || !running(s)) {
+                throw new Unavailable("the daemon in " + s.name() + " did not answer the agent within "
+                        + ready.toSeconds() + "s: " + reason(version.output()), false);
+            }
+            pause(s);
+        }
+    }
+
+    private void pause(Started s) {
+        if (stopping.getAsBoolean()) throw new Unavailable("orange is stopping while " + s.name() + " came up", false);
+        try {
+            Thread.sleep(POLL_MILLIS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new Unavailable("interrupted while " + s.name() + " came up", false);
+        }
+    }
+
+    /** The end of the container's own output (the entrypoint prints dockerd's log when it did not come up). */
     private String logs(Started s) {
-        return lastLine(containers.call(List.of("logs", "--tail", "20", s.name()), SHORT).output());
+        String out = containers.call(List.of("logs", "--tail", "20", s.name()), SHORT).output().strip();
+        return out.length() > 4000 ? out.substring(out.length() - 4000) : out;
     }
 
     /**
@@ -223,7 +295,10 @@ public final class DockerEvidence {
     /**
      * {@code docker exec} of {@code command} (without the docker command itself): as the agent, in {@link #WORK},
      * with exactly {@code DOCKER_HOST}, {@code TESTCONTAINERS_HOST_OVERRIDE}, {@code TESTCONTAINERS_RYUK_DISABLED},
-     * {@code HOME} and {@code ORANGE_NONCE}, through orange's entrypoint. Nothing of orange's environment.
+     * {@code HOME} and {@code ORANGE_NONCE}, through orange's entrypoint. Nothing of orange's environment. (A
+     * {@code docker exec} also inherits the container's own variables; the entrypoint unsets orange's
+     * {@code ORANGE_DOCKERD}, {@code ORANGE_AGENT}, {@code ORANGE_WORK_FROM} and {@code ORANGE_MIRROR} before
+     * the command.)
      */
     static List<String> execArgs(String name, String user, String home, String nonce, String command) {
         List<String> a = new ArrayList<>(List.of("exec", "-u", user, "-w", WORK,
@@ -250,10 +325,5 @@ public final class DockerEvidence {
     private static UUID runOf(ContainerSpec spec) {
         String id = spec.labels().get(DockerCommand.LABEL_RUN);
         return id == null ? null : UUID.fromString(id);
-    }
-
-    private static String lastLine(String output) {
-        if (output == null) return "";
-        return output.lines().map(String::strip).filter(l -> !l.isEmpty()).reduce((a, b) -> b).orElse("");
     }
 }
