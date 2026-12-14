@@ -4,6 +4,7 @@ import static com.ai.orange.db.jooq.Tables.RUNS;
 import static com.ai.orange.db.jooq.Tables.TASKS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
@@ -11,7 +12,7 @@ import static org.mockito.Mockito.when;
 import com.ai.orange.TestcontainersConfiguration;
 import com.ai.orange.images.WorkerImage;
 import com.ai.orange.images.WorkerImageRepository;
-import com.ai.orange.harness.container.SysboxCheck;
+import com.ai.orange.harness.container.ContainerRuntime;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.ProjectService;
 import com.ai.orange.project.SpaceService;
@@ -42,6 +43,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * The scheduler claims queued runs up to each kind's slots and the global cap, and runs them ({@code Slots});
@@ -273,7 +275,7 @@ class RunSchedulerIT {
         @Autowired ProjectService projects;
         @Autowired WorkerImageRepository images;
         @Autowired SpaceService space;
-        @MockitoBean SysboxCheck sysbox;
+        @MockitoSpyBean ContainerRuntime containers;
 
         Run queueFor(UUID projectId, RunKind kind) {
             Task t = task();
@@ -356,7 +358,7 @@ class RunSchedulerIT {
     
         @Test
         void aSysboxRunsEndFreesTheSlotAndItsMemory() throws Exception {
-            when(sysbox.available()).thenReturn(true);
+            doReturn(true).when(containers).sysboxAvailable();
             UUID p = projects.create("sched-docker-" + UUID.randomUUID().toString().substring(0, 8), null).id();
             space.setConvention(p, null, "evidence-docker", Json.mapper().readTree("true"), Author.USER);
             // Each verify of p takes the sysbox slot and 4 GiB of the 5 GiB.

@@ -167,9 +167,9 @@ public class ProjectImages implements RunImages {
                 // A failed image is never built again; a retrying one waits for its time (the sweep).
                 if (WorkerImage.BUILDING.equals(row.status())) {
                     builder.queue(projectId, null, head.get().sha(), row);
-                } else if (WorkerImage.READY.equals(row.status()) && ask.open(projectId) && isWanted(row)) {
+                } else if (WorkerImage.READY.equals(row.status()) && ask.open(projectId, v) && isWanted(row)) {
                     // The base went back to inputs that are built: that image is current again.
-                    ask.built(projectId, row.tag());
+                    ask.built(projectId, v, row.tag());
                 } else if (WorkerImage.FAILED.equals(row.status()) && !before.equals(Optional.of(row.id()))) {
                     // The base went back to inputs known not to build: said again, once.
                     ask.failed(p, row, ImageAsk.meanwhile(images.current(projectId, v)));
@@ -543,7 +543,18 @@ public class ProjectImages implements RunImages {
             images.touch(candidate.get().id());
             return candidate.get().tag();
         }
-        return projectOf(run).flatMap(id -> imageFor(id, Variant.PLAIN)).orElse(null);
+        // A verify or a trial starts from the variant its project's evidence asks for (docker under evidence-docker).
+        boolean evidence = run.kind() == RunKind.VERIFY || run.kind() == RunKind.EVIDENCE_TRIAL;
+        return projectOf(run).flatMap(id -> imageFor(id, evidence ? verifyVariant(id) : Variant.PLAIN)).orElse(null);
+    }
+
+    @Override
+    public Optional<UUID> evidenceDocker(Run run) {
+        if (!containers.enabled() || (run.kind() != RunKind.VERIFY && run.kind() != RunKind.EVIDENCE_TRIAL)) {
+            return Optional.empty();
+        }
+        // The project's convention, as the scheduler reads it for the run's footprint.
+        return projectOf(run).filter(work::evidenceDocker);
     }
 
     @Override
@@ -594,7 +605,8 @@ public class ProjectImages implements RunImages {
 
     /**
      * The post-run step of an {@code image_build} run: a base image that failed files or rewrites the project's
-     * item, one that is ready resolves it. A candidate's never touches it (it is its task's gap).
+     * item of its variant, one that is ready resolves that item; the other variant's is not this build's. A
+     * candidate's never touches either (it is its task's gap).
      */
     public void after(Run run, RunResult result) {
         WorkerImage row = images.findByRun(run.id()).orElse(null);
@@ -603,7 +615,7 @@ public class ProjectImages implements RunImages {
         if (p == null) return;
         if (WorkerImage.READY.equals(row.status())) {
             // Only the image the base asks for: an older inputs' retry that passed late resolves nothing.
-            if (isWanted(row)) ask.built(p.id(), row.tag());
+            if (isWanted(row)) ask.built(p.id(), row.variant(), row.tag());
         } else if (WorkerImage.FAILED.equals(row.status()) && isWanted(row)) {
             // Older inputs failing late say nothing about what the base asks for now.
             ask.failed(p, row, ImageAsk.meanwhile(images.current(p.id(), row.variant())));

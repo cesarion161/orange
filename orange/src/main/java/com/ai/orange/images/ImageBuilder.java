@@ -445,10 +445,7 @@ public class ImageBuilder implements RunExecutor {
             Optional<String> bad = smoke.plain(image.tag());
             if (bad.isEmpty() && image.variant() == Variant.DOCKER) {
                 if (smoke.dockerSkipped()) images.addNote(image.id(), SmokeChecks.DOCKER_SKIPPED);
-                else {
-                    images.addNote(image.id(), SmokeChecks.DOCKER_NOT_CHECKED);
-                    bad = smoke.docker(image.tag());
-                }
+                else bad = smoke.docker(image.tag());
             }
             if (Thread.currentThread().isInterrupted() || bad.isPresent()) {
                 // Nothing may start from an image that did not pass its checks.

@@ -4,6 +4,7 @@ import com.ai.orange.evidence.EvidenceProperties;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.evidence.EvidenceTrials;
 import com.ai.orange.evidence.TaskEvidence;
+import com.ai.orange.images.SysboxWatch;
 import com.ai.orange.task.TaskRepository;
 import com.ai.orange.worktree.RepoUnavailableException;
 import com.ai.orange.harness.HarnessProperties;
@@ -52,6 +53,15 @@ import org.springframework.stereotype.Component;
  * orange runs git, is never written by them. A session's commands stay on the host; they are the
  * user's own, on the user's own code.
  *
+ * <p>Under {@code evidence-docker} (R5 spec §7.2) a run's commands, a task's, a session's or a trial's, share one
+ * sysbox container of the project's docker variant with a Docker daemon of its own ({@link DockerEvidence}): it is
+ * started once per run on the clone, each command is a {@code docker exec} in it, and the run's end removes it. A
+ * container that does not come up, or a command whose nonce never appeared, ends the run
+ * {@code evidence_docker_unavailable} with no row for that command ({@link SysboxWatch} holds the project's next
+ * ones). A command that times out takes the container with it: the commands after it are recorded as not run.
+ *
+ * <p>A run may take {@link #deadline}: its kind's timeout, or more when its commands' own timeouts add up to more.
+ *
  * <p>It also executes {@code evidence_trial} runs ({@link EvidenceTrials}, inbox spec §5.2): the
  * commands orange detected, on a clone of the project's base head, each in a container of its own, and
  * only in container mode. Their result goes to {@code evidence_trials}, not to {@code evidence}.
@@ -69,7 +79,12 @@ public class EvidenceRunner implements RunExecutor {
     private static final long DRAIN_MILLIS = 2_000;
     /** How long a removed container's client gets to end before the container is removed once more. */
     private static final long CLIENT_EXIT_MILLIS = 5_000;
-    /** docker's own exit code when it could not create or start a container. */
+    /** The longest a verify (a task's, a session's) or a trial may take, whatever its commands say. */
+    public static final Duration MAX_DEADLINE = Duration.ofHours(2);
+    /** What a run takes beyond its commands' own timeouts: its clone, its container. */
+    static final Duration DEADLINE_MARGIN = Duration.ofMinutes(5);
+    /** The row of a command that did not run because an earlier one timed out and took the container. */
+    public static final String NOT_RUN = "not run: an earlier command timed out";
 
     private final RunRepository runs;
     private final EvidenceRepository evidence;
@@ -93,16 +108,19 @@ public class EvidenceRunner implements RunExecutor {
      * {@code image_unavailable}.
      */
     private final RunImages images;
+    /** The project's evidence-docker holds and item; null in tests that have none. */
+    private final SysboxWatch watch;
+    private final DockerEvidence docker;
 
     @Autowired
     public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
                           EvidenceProperties props, HarnessProperties harnessProps, RunsProperties runsProps,
                           RunLifecycle lifecycle, SessionChecks sessionChecks, ContainerRuntime containers,
                           RunWorkspaces workspaces, TaskRepository tasks, TaskEvidence taskEvidence,
-                          EvidenceTrials trials, RunImages images) {
+                          EvidenceTrials trials, RunImages images, SysboxWatch watch) {
         this(runs, evidence, worktrees, props, harnessProps, runsProps, lifecycle, System::getenv, sessionChecks,
                 containers, workspaces,
-                id -> tasks.findById(id).map(taskEvidence::commands).orElseGet(props::commands), trials, images);
+                id -> tasks.findById(id).map(taskEvidence::commands).orElseGet(props::commands), trials, images, watch);
     }
 
     public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
@@ -143,7 +161,19 @@ public class EvidenceRunner implements RunExecutor {
                           SessionChecks sessionChecks, ContainerRuntime containers, RunWorkspaces workspaces,
                           Function<UUID, List<EvidenceProperties.Command>> taskCommands, EvidenceTrials trials,
                           RunImages images) {
+        this(runs, evidence, worktrees, props, harnessProps, runsProps, lifecycle, hostEnv, sessionChecks, containers,
+                workspaces, taskCommands, trials, images, null);
+    }
+
+    public EvidenceRunner(RunRepository runs, EvidenceRepository evidence, WorktreeService worktrees,
+                          EvidenceProperties props, HarnessProperties harnessProps, RunsProperties runsProps,
+                          RunLifecycle lifecycle, Supplier<Map<String, String>> hostEnv,
+                          SessionChecks sessionChecks, ContainerRuntime containers, RunWorkspaces workspaces,
+                          Function<UUID, List<EvidenceProperties.Command>> taskCommands, EvidenceTrials trials,
+                          RunImages images, SysboxWatch watch) {
         this.images = images == null ? RunImages.DEFAULT : images;
+        this.watch = watch;
+        this.docker = containers == null ? null : new DockerEvidence(containers, runsProps.workerId());
         this.trials = trials;
         this.taskCommands = taskCommands;
         this.sessionChecks = sessionChecks;
@@ -162,6 +192,18 @@ public class EvidenceRunner implements RunExecutor {
     @Override
     public Set<RunKind> kinds() {
         return EnumSet.of(RunKind.VERIFY, RunKind.EVIDENCE_TRIAL);
+    }
+
+    /**
+     * How long a run with these commands may take (R5 spec, verify deadline): its kind's timeout, or the sum of
+     * its commands' own timeouts and {@link #DEADLINE_MARGIN} when that is more, never more than
+     * {@link #MAX_DEADLINE}. For task verifies, session verifies and trials.
+     */
+    public static Duration deadline(Duration kindTimeout, List<Duration> commandTimeouts) {
+        Duration sum = DEADLINE_MARGIN;
+        for (Duration d : commandTimeouts) sum = sum.plus(d);
+        Duration longer = sum.compareTo(kindTimeout) > 0 ? sum : kindTimeout;
+        return longer.compareTo(MAX_DEADLINE) > 0 ? MAX_DEADLINE : longer;
     }
 
     /** Evidence commands running right now. */
@@ -202,20 +244,31 @@ public class EvidenceRunner implements RunExecutor {
         lifecycle.started(run, Json.mapper().createObjectNode().put("head_sha", head));
         String image = null;
         Optional<String> imageGap = Optional.empty();
+        UUID dockerProject = null;
         try {
             // The project's toolchain: once per run, and only for commands that run in containers.
             if (containers != null && containers.enabled()) {
                 try {
                     image = images.imageFor(run);
                     imageGap = images.imageGap(run);
+                    dockerProject = images.evidenceDocker(run).orElse(null);
                 } catch (RuntimeException e) {
                     // The project's image, not orange's: nothing is recorded, nothing counts, nothing pauses.
                     log.error("verify run {}: could not look up its project's image: {}", run.id(), e.toString());
                     return lifecycle.finish(run, RunResult.failed(run.id(), "image_unavailable"));
                 }
             }
-            if (run.kind() == RunKind.EVIDENCE_TRIAL) return trial(run, image);
-            return run.attendedSessionId() != null ? verifySession(run, image) : verify(run, head, image, imageGap);
+            if (run.kind() == RunKind.EVIDENCE_TRIAL) return trial(run, image, dockerProject);
+            return run.attendedSessionId() != null ? verifySession(run, image, dockerProject)
+                    : verify(run, head, image, imageGap, dockerProject);
+        } catch (DockerDown e) {
+            // Sysbox's trouble or the daemon's, not the work's: nothing is recorded for the command, nothing counts,
+            // and the project's evidence-docker runs wait a while.
+            log.error("verify run {}: its evidence container's Docker did not come up: {}", run.id(), e.getMessage());
+            if (watch != null) watch.evidenceDockerUnavailable(dockerProject);
+            return lifecycle.finish(run, RunResult.failed(run.id(), "evidence_docker_unavailable"));
+        } catch (TaskEnded e) {
+            return lifecycle.finishCancelled(run);
         } catch (LeaseLost e) {
             log.warn("verify run {} lost its lease; stopping", run.id());
             return lifecycle.fromRow(run.id());
@@ -251,16 +304,23 @@ public class EvidenceRunner implements RunExecutor {
     }
 
     /** A session's work is checked from GitHub, at the head its stop reported (see {@link SessionChecks}). */
-    private RunResult verifySession(Run run, String image) {
+    private RunResult verifySession(Run run, String image, UUID dockerProject) {
         if (sessionChecks == null) throw new IllegalStateException("this runner does not check sessions");
-        long deadline = System.nanoTime() + runsProps.timeout(RunKind.VERIFY).toNanos();
         boolean contained = containers != null && containers.enabled();
-        // The commands run the session's code: in container mode each gets a container of its own.
-        RunOutcome.SessionCheck outcome = sessionChecks.check(run, (dir, n, command, budget) -> {
-            CommandResult r = runCommand(run, dir, command, budget,
-                    contained ? DockerCommand.runName(run.id()) + "-c" + n : null, image);
-            return new SessionChecks.Commands.Result(r.exitCode(), r.outputTail());
-        }, deadline);
+        // The commands run the session's code: in container mode each gets a container of its own, or under
+        // evidence-docker all of them one with a daemon of its own.
+        SessionChecks.Commands commands = dockerProject != null ? new InDocker(run, image, dockerProject)
+                : (dir, n, command, budget) -> {
+                    CommandResult r = runCommand(run, dir, command, budget,
+                            contained ? DockerCommand.runName(run.id()) + "-c" + n : null, image, null);
+                    return new SessionChecks.Commands.Result(r.exitCode(), r.outputTail());
+                };
+        RunOutcome.SessionCheck outcome;
+        try {
+            outcome = sessionChecks.check(run, commands, runsProps.timeout(RunKind.VERIFY));
+        } finally {
+            commands.close();
+        }
         runs.recordOutcome(run.id(), outcome.toJsonb());
         log.info("verify run {} for session {}: {}", run.id(), run.attendedSessionId(), outcome.status());
         return lifecycle.finish(run, new RunResult(run.id(), RunStatus.SUCCEEDED, null, outcome, null, null,
@@ -268,24 +328,31 @@ public class EvidenceRunner implements RunExecutor {
     }
 
     /** The commands orange detected, on the project's base head, each in a container: never on the host. */
-    private RunResult trial(Run run, String image) {
+    private RunResult trial(Run run, String image, UUID dockerProject) {
         if (trials == null) throw new IllegalStateException("this runner does not run evidence trials");
         if (containers == null || !containers.enabled()) {
             log.error("evidence trial run {}: orange is not in container mode; the repo's code is not run on the host",
                     run.id());
             return lifecycle.finish(run, RunResult.failed(run.id(), "not_contained"));
         }
-        long deadline = System.nanoTime() + runsProps.timeout(RunKind.VERIFY).toNanos();
-        RunOutcome.Verification outcome = trials.check(run, (dir, n, command, budget) -> {
-            CommandResult r = runCommand(run, dir, command, budget, DockerCommand.runName(run.id()) + "-c" + n, image);
-            return new SessionChecks.Commands.Result(r.exitCode(), r.outputTail());
-        }, deadline);
+        SessionChecks.Commands commands = dockerProject != null ? new InDocker(run, image, dockerProject)
+                : (dir, n, command, budget) -> {
+                    CommandResult r = runCommand(run, dir, command, budget,
+                            DockerCommand.runName(run.id()) + "-c" + n, image, null);
+                    return new SessionChecks.Commands.Result(r.exitCode(), r.outputTail());
+                };
+        RunOutcome.Verification outcome;
+        try {
+            outcome = trials.check(run, commands, runsProps.timeout(RunKind.VERIFY));
+        } finally {
+            commands.close();
+        }
         log.info("evidence trial run {}: {}", run.id(), outcome.passed() ? "passed" : "failed");
         return conclude(run, outcome);
     }
 
     /** @param imageGap the head asks for a worker image that does not build: its log tail, the head's gap */
-    private RunResult verify(Run run, String head, String image, Optional<String> imageGap) {
+    private RunResult verify(Run run, String head, String image, Optional<String> imageGap, UUID dockerProject) {
         Path wt = run.taskId() == null ? null : worktrees.resolve(run.taskId());
         if (wt == null || head.isBlank() || !Files.exists(wt.resolve(".git"))) {
             log.error("verify run {}: no worktree or head to verify (task {}, head '{}')", run.id(), run.taskId(), head);
@@ -315,17 +382,21 @@ public class EvidenceRunner implements RunExecutor {
             return conclude(run, new RunOutcome.Verification(false, false, gaps));
         }
 
-        long deadline = System.nanoTime() + runsProps.timeout(RunKind.VERIFY).toNanos();
+        long started = System.nanoTime();
         List<EvidenceProperties.Command> commands;
         try {
             commands = taskCommands.apply(run.taskId());
         } catch (IllegalArgumentException e) {
             throw new BadConvention(e.getMessage());
         }
+        long deadline = started + deadline(runsProps.timeout(RunKind.VERIFY),
+                commands.stream().map(EvidenceProperties.Command::timeout).toList()).toNanos();
         boolean contained = containers != null && containers.enabled();
         boolean ownClone = contained && !commands.isEmpty();
+        boolean inDocker = ownClone && dockerProject != null;
         Path runDir = harnessProps.runRoot().resolve(run.id().toString()).toAbsolutePath();
         Path where = wt;
+        DockerEvidence.Started container = null;
         try {
             if (ownClone) {
                 // The commands execute what the agent wrote: they get a copy of the head, never the
@@ -334,17 +405,32 @@ public class EvidenceRunner implements RunExecutor {
                 // A big branch takes its time to clone, and the first command's first beat is a heartbeat away.
                 if (Boolean.FALSE.equals(lifecycle.renewLease(run))) throw new LeaseLost();
             }
+            if (inDocker) {
+                container = startDocker(run, where, image, dockerProject);
+                if (Boolean.FALSE.equals(lifecycle.renewLease(run))) throw new LeaseLost();
+            }
             int n = 0;
+            boolean timedOut = false;
             for (EvidenceProperties.Command c : commands) {
                 n++;
+                if (timedOut) {
+                    // The container went with the command that timed out: what came after it is a gap, not run.
+                    evidence.record(run.taskId(), run.id(), head, c.kind(), c.command(), null, NOT_RUN, false);
+                    gaps.add(new EvidenceGap(c.kind(), c.command(), null, NOT_RUN));
+                    continue;
+                }
+                if (inDocker && n > 1 && lifecycle.taskEnded(run)) throw new TaskEnded();
                 Duration budget = Duration.ofNanos(Math.max(0, Math.min(c.timeout().toNanos(), deadline - System.nanoTime())));
                 CommandResult r = runCommand(run, where, c.command(), budget,
-                        contained ? DockerCommand.runName(run.id()) + "-c" + n : null, image);
+                        contained && !inDocker ? DockerCommand.runName(run.id()) + "-c" + n : null, image, container);
                 boolean passed = r.exitCode() == 0;
                 evidence.record(run.taskId(), run.id(), head, c.kind(), c.command(), r.exitCode(), r.outputTail(), passed);
                 if (!passed) gaps.add(new EvidenceGap(c.kind(), c.command(), r.exitCode(), r.outputTail()));
+                timedOut = inDocker && r.timedOut();
             }
         } finally {
+            // The end removes the container, its daemon and its inner store; then nothing holds the clone.
+            if (container != null) docker.remove(container);
             if (ownClone) workspaces.discard(run.id(), runDir);
         }
         return conclude(run, new RunOutcome.Verification(false, gaps.isEmpty(), gaps));
@@ -382,22 +468,85 @@ public class EvidenceRunner implements RunExecutor {
                 BigDecimal.ZERO));
     }
 
-    private record CommandResult(int exitCode, String outputTail) {}
+    /** @param timedOut the command ran into its timeout and was killed */
+    private record CommandResult(int exitCode, String outputTail, boolean timedOut) {
+        CommandResult(int exitCode, String outputTail) {
+            this(exitCode, outputTail, false);
+        }
+    }
+
+    /**
+     * The run's evidence-docker container on {@code clone}, up and ready. Docker refusing to start it is docker's
+     * trouble when docker does not answer, the image's when a project's image is missing; the daemon in it not
+     * coming up is {@link DockerDown}.
+     */
+    private DockerEvidence.Started startDocker(Run run, Path clone, String image, UUID projectId) {
+        if (stopping) throw new Interrupted();
+        try {
+            DockerEvidence.Started s = docker.start(run, clone, image);
+            if (watch != null) watch.evidenceDockerPassed(projectId);
+            log.info("verify run {}: its evidence container {} is up", run.id(), s.name());
+            return s;
+        } catch (DockerEvidence.Unavailable e) {
+            if (stopping) throw new Interrupted();
+            if (e.dockerRefused()) {
+                if (!containers.answers()) throw new NoContainer(e.getMessage());
+                if (e.getMessage().contains("No such image")) {
+                    if (image != null) throw new ImageUnavailable(e.getMessage());
+                    throw new NoContainer(e.getMessage());
+                }
+            }
+            throw new DockerDown(e.getMessage());
+        }
+    }
+
+    /** A session's or a trial's commands in the run's evidence-docker container, started at the first command. */
+    private final class InDocker implements SessionChecks.Commands {
+        private final Run run;
+        private final String image;
+        private final UUID projectId;
+        private DockerEvidence.Started container;
+
+        InDocker(Run run, String image, UUID projectId) {
+            this.run = run;
+            this.image = image;
+            this.projectId = projectId;
+        }
+
+        @Override
+        public Result run(Path dir, int n, String command, Duration budget) {
+            if (container == null) {
+                container = startDocker(run, dir, image, projectId);
+                if (Boolean.FALSE.equals(lifecycle.renewLease(run))) throw new LeaseLost();
+            }
+            CommandResult r = runCommand(run, dir, command, budget, null, image, container);
+            return new Result(r.exitCode(), r.outputTail());
+        }
+
+        @Override
+        public void close() {
+            docker.remove(container);
+            container = null;
+        }
+    }
 
     /**
      * Runs one command to its end, its timeout, or the end of the run's lease.
      *
-     * @param container the name of the container the command gets; null = a process on the host
+     * @param container the name of the container the command gets; null = a process on the host, or {@code inDocker}
      * @param image     the container's image: a project's own, or null for the default
+     * @param inDocker  the run's evidence-docker container, in which the command is a {@code docker exec}; null = none
      */
     private CommandResult runCommand(Run run, Path dir, String command, Duration timeout, String container,
-                                     String image) {
+                                     String image, DockerEvidence.Started inDocker) {
         if (stopping) throw new Interrupted();
         Started s;
         try {
-            s = container == null ? startOnHost(dir, command) : startInContainer(run, container, dir, command, image);
+            if (inDocker != null) s = startInDocker(inDocker, command);
+            else s = container == null ? startOnHost(dir, command) : startInContainer(run, container, dir, command, image);
         } catch (IOException e) {
             // ContainerUnavailableException included: no docker binary, no daemon, no run network.
+            if (inDocker != null) throw new DockerDown("could not start docker exec: " + e.getMessage());
             if (container != null) throw new NoContainer(e.getMessage());
             return new CommandResult(-1, "could not start sh: " + e.getMessage());
         }
@@ -411,9 +560,10 @@ public class EvidenceRunner implements RunExecutor {
         }
         // In a container stdout and stderr are read apart: the nonce is the first line of stderr alone.
         ContainerOutput tail = new ContainerOutput(props.outputTailChars(), s.nonce());
-        Thread[] readers = container == null
+        boolean contained = container != null || inDocker != null;
+        Thread[] readers = !contained
                 ? new Thread[]{Thread.ofVirtual().start(() -> tail.readStdout(p.getInputStream()))}
-                : tail.readBoth(p, "evidence-" + container);
+                : tail.readBoth(p, "evidence-" + (inDocker != null ? inDocker.name() : container));
         long deadline = System.nanoTime() + timeout.toNanos();
         long nextBeat = System.nanoTime() + runsProps.heartbeat().toNanos();
         boolean killed = false;
@@ -424,7 +574,7 @@ public class EvidenceRunner implements RunExecutor {
                     killed = true;
                     s.kill().run();
                     ContainerOutput.join(readers, DRAIN_MILLIS);
-                    return new CommandResult(-1, tail.withNote("[orange: timed out after " + timeout + "]"));
+                    return new CommandResult(-1, tail.withNote("[orange: timed out after " + timeout + "]"), true);
                 }
                 if (now >= nextBeat) {
                     nextBeat = now + runsProps.heartbeat().toNanos();
@@ -439,8 +589,15 @@ public class EvidenceRunner implements RunExecutor {
                     if (stopping) throw new Interrupted();
                     // Nor is the end of a command whose container the reaper took with the run's lease
                     // (the row was finished first: a database that was away, a laptop that slept).
-                    if (container != null && Boolean.FALSE.equals(lifecycle.renewLease(run))) throw new LeaseLost();
+                    if (contained && Boolean.FALSE.equals(lifecycle.renewLease(run))) throw new LeaseLost();
                     ContainerOutput.join(readers, DRAIN_MILLIS);
+                    if (inDocker != null && !tail.nonceSeen()) {
+                        // The command may never have started: no verdict on the work, and no row for it.
+                        throw new DockerDown(docker.running(inDocker)
+                                ? "the command's nonce never appeared (exit " + p.exitValue() + "): "
+                                        + dockersReason(tail.text())
+                                : inDocker.name() + " is gone");
+                    }
                     // docker's own exit code for "the container could not be created or started": the
                     // command never ran. 126 and 127 are also what sh says of the user's own command.
                     if (container != null && DockerCommand.dockerFailed(p.exitValue(), tail.nonceSeen())) {
@@ -458,7 +615,11 @@ public class EvidenceRunner implements RunExecutor {
             Thread.currentThread().interrupt();
             throw new Interrupted();
         } finally {
-            if (container != null && (killed || stopping)) {
+            if (inDocker != null) {
+                // The container is the run's, not the command's: it goes only with a kill (a timeout, a lost lease,
+                // a shutdown), and at the run's end.
+                if (killed || stopping) removeAgain(p, inDocker.name());
+            } else if (container != null && (killed || stopping)) {
                 // A kill can arrive while the daemon is still creating the container: once more, now that the client is gone.
                 removeAgain(p, container);
             } else if (container != null) {
@@ -496,6 +657,20 @@ public class EvidenceRunner implements RunExecutor {
         p.getOutputStream().close();
         return new Started(p, () -> {
             containers.remove(name);
+            kill(p);
+        }, nonce);
+    }
+
+    /**
+     * The command by {@code docker exec} in the run's evidence-docker container. {@code docker exec} cannot stop
+     * what it started: a kill removes the container.
+     */
+    private Started startInDocker(DockerEvidence.Started in, String command) throws IOException {
+        String nonce = Nonce.fresh();
+        Process p = docker.execProcess(in, command, nonce).start();
+        p.getOutputStream().close();
+        return new Started(p, () -> {
+            docker.remove(in);
             kill(p);
         }, nonce);
     }
@@ -542,7 +717,20 @@ public class EvidenceRunner implements RunExecutor {
         }
     }
 
-    /** Docker could not run a command's container; the message is docker's reason. */
+    /** The run's evidence-docker container did not come up, went away, or ran a command that never started. */
+    private static final class DockerDown extends RuntimeException {
+        DockerDown(String why) {
+            super(why, null, false, false);
+        }
+    }
+
+    /** The task ended (a cancel) between two commands of an evidence-docker run. */
+    private static final class TaskEnded extends RuntimeException {
+        TaskEnded() {
+            super(null, null, false, false);
+        }
+    }
+
     /** Docker could not start the project's image, while docker itself answers. */
     private static final class ImageUnavailable extends RuntimeException {
         ImageUnavailable(String why) {
@@ -550,6 +738,7 @@ public class EvidenceRunner implements RunExecutor {
         }
     }
 
+    /** Docker could not run a command's container; the message is docker's reason. */
     private static final class NoContainer extends RuntimeException {
         NoContainer(String why) {
             super(why, null, false, false);

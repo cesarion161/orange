@@ -5,6 +5,8 @@ import com.ai.orange.harness.container.ContainerSpec;
 import com.ai.orange.harness.container.ContainerUnavailableException;
 import com.ai.orange.harness.container.DockerCommand;
 import com.ai.orange.harness.container.Nonce;
+import com.ai.orange.harness.container.RunnerProperties;
+import com.ai.orange.run.DockerEvidence;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
@@ -22,8 +24,8 @@ public final class SmokeChecks {
     static final Duration TIMEOUT = Duration.ofMinutes(1);
     /** The note on an image whose docker check the host builder cannot run. */
     public static final String DOCKER_SKIPPED = "smoke: docker skipped (host builder)";
-    /** The note on a docker-variant image built under sysbox while its docker check does not exist yet. */
-    public static final String DOCKER_NOT_CHECKED = "smoke: docker not checked";
+    /** How long the docker variant's daemon gets to come up. */
+    static final Duration DOCKER_READY = Duration.ofSeconds(60);
 
     private final ContainerRuntime containers;
     private final String claudeVersion;
@@ -75,13 +77,45 @@ public final class SmokeChecks {
     }
 
     /**
-     * The docker variant's check. Under the host builder there is no sysbox to run it in: it is not run, and
-     * the image's notes say so ({@link #DOCKER_SKIPPED}); the check under sysbox is not built yet either.
+     * The docker variant's check, as an evidence-docker run uses the image: under sysbox, {@code --user 0},
+     * orange's entrypoint brings {@code dockerd} up within 60 seconds; then, as the agent, {@code docker version}
+     * reaches the server and {@code sh -c 'exit 7'} returns 7. Under the host builder there is no sysbox to run it
+     * in: it is not run, and the image's notes say so ({@link #DOCKER_SKIPPED}).
      *
      * @return the failure; empty when it passed or was not run
+     * @throws ContainerUnavailableException when docker refuses to start the container at all
      */
-    public Optional<String> docker(String tag) {
-        return Optional.empty();
+    public Optional<String> docker(String tag) throws ContainerUnavailableException {
+        if (hostBuilder) return Optional.empty();
+        DockerEvidence d = new DockerEvidence(containers, workerId);
+        DockerEvidence.Started s;
+        try {
+            s = d.start(dockerSpec(runId, tag, containers.settings(), containers.user(), workerId), DOCKER_READY);
+        } catch (DockerEvidence.Unavailable e) {
+            // docker refusing the image it has just loaded is docker's trouble (sysbox, the daemon), not the image's.
+            if (e.dockerRefused()) throw new ContainerUnavailableException(e.getMessage());
+            return Optional.of("smoke: docker (" + e.getMessage() + ")");
+        }
+        try {
+            DockerEvidence.CommandResult version = d.exec(s, "docker version", TIMEOUT, Nonce.fresh());
+            if (!version.nonceSeen() || version.exitCode() != 0 || !version.output().contains("Server")) {
+                return failed("docker version", version.exitCode(), version.nonceSeen(), version.output());
+            }
+            DockerEvidence.CommandResult seven = d.exec(s, "exit 7", TIMEOUT, Nonce.fresh());
+            if (!seven.nonceSeen() || seven.exitCode() != 7) {
+                return failed("docker exit 7", seven.exitCode(), seven.nonceSeen(), seven.output());
+            }
+            return Optional.empty();
+        } finally {
+            d.remove(s);
+        }
+    }
+
+    /** The docker check's container: the image under sysbox as an evidence run starts it, with no clone. */
+    static ContainerSpec dockerSpec(UUID runId, String tag, RunnerProperties.Container settings, String user,
+                                    String workerId) {
+        return DockerEvidence.spec(runId, "smoke", DockerCommand.runName(runId) + "-smoke-docker", null, tag,
+                settings.limits("smoke"), settings, user, workerId);
     }
 
     /** Whether {@link #docker} is skipped here: the image's notes then say {@link #DOCKER_SKIPPED}. */
@@ -104,9 +138,13 @@ public final class SmokeChecks {
     }
 
     private static Optional<String> failed(String check, ContainerRuntime.Result r) {
-        String output = r.output() == null ? "" : r.output().strip();
+        return failed(check, r.exitCode(), r.nonceSeen(), r.output());
+    }
+
+    private static Optional<String> failed(String check, int exitCode, boolean nonceSeen, String out) {
+        String output = out == null ? "" : out.strip();
         if (output.length() > 2000) output = output.substring(output.length() - 2000);
-        return Optional.of("smoke: " + check + " (exit " + r.exitCode() + (r.nonceSeen() ? "" : ", orange's entrypoint never ran")
+        return Optional.of("smoke: " + check + " (exit " + exitCode + (nonceSeen ? "" : ", orange's entrypoint never ran")
                 + ")" + (output.isEmpty() ? "" : "\n" + output));
     }
 }

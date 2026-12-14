@@ -33,10 +33,12 @@ public final class FailureReasons {
      * {@code integrate_failed} (git or remote trouble while integrating) sends the task to a person
      * instead; {@code no_worktree_slot} waits for a slot; {@code image_unavailable} is a project's own
      * image that docker could not start while docker itself answers: it is that project's trouble and
-     * never pauses the others.
+     * never pauses the others; {@code evidence_docker_unavailable} is a project's evidence container whose Docker
+     * daemon did not come up (sysbox's trouble, not the work's), which holds that project's evidence-docker runs.
      */
     public static final Set<String> NOT_COUNTED = Set.of("cancelled", "lease_expired", "lease_lost",
-            "coordinator_restart", "integrate_failed", "no_worktree_slot", "image_unavailable");
+            "coordinator_restart", "integrate_failed", "no_worktree_slot", "image_unavailable",
+            "evidence_docker_unavailable");
 
     /** How long a plan-limit pause lasts when the message names no reset time. */
     static final Duration PLAN_LIMIT_FALLBACK = Duration.ofHours(1);

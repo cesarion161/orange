@@ -41,8 +41,13 @@ public class ContainerRuntime {
     /** How much of a command's output (the end) is kept. */
     private static final int OUTPUT_TAIL = 64 * 1024;
 
+    /** The runtime image builds and evidence-docker runs need (R5 spec §7.2). */
+    public static final String SYSBOX_RUNTIME = "sysbox-runc";
+
     private final RunnerProperties props;
     private final Supplier<Map<String, String>> hostEnv;
+    /** Whether docker had {@link #SYSBOX_RUNTIME} when last asked; null until asked. */
+    private volatile Boolean sysbox;
     private volatile List<String> subnets = List.of();
     /** Whether docker has answered for the run network since this coordinator started. */
     private volatile boolean networkSeen;
@@ -169,6 +174,50 @@ public class ContainerRuntime {
         }
     }
 
+    /**
+     * Whether docker has {@link #SYSBOX_RUNTIME}, as last seen: asked at the start and every 5 minutes
+     * ({@link #recheckSysbox}), so a "no" is asked again and a runtime that went away is noticed. Never in
+     * process mode.
+     */
+    public boolean sysboxAvailable() {
+        if (!enabled()) return false;
+        Boolean known = sysbox;
+        return known != null ? known : refreshSysbox();
+    }
+
+    /** Asks docker again whether it has {@link #SYSBOX_RUNTIME}; says so in the log when the answer changes. */
+    public boolean refreshSysbox() {
+        boolean now = hasRuntime(SYSBOX_RUNTIME);
+        Boolean before = sysbox;
+        sysbox = now;
+        if (before == null ? !now : before != now) {
+            if (now) log.info("docker has the {} runtime: image builds and evidence-docker runs go ahead", SYSBOX_RUNTIME);
+            else log.warn("docker has no {} runtime: image builds and evidence-docker runs wait", SYSBOX_RUNTIME);
+        }
+        return now;
+    }
+
+    @Scheduled(fixedDelayString = "5m", initialDelayString = "5m")
+    void recheckSysbox() {
+        if (enabled()) refreshSysbox();
+    }
+
+    /**
+     * One short docker command ({@code docker <args>}) with the client's cleared environment.
+     *
+     * @return its exit code (-1 at the timeout, or when it could not be started) and its stdout, followed by the
+     *         last line of its stderr
+     */
+    public Result call(List<String> args, Duration timeout) {
+        try {
+            Ran ran = exec(docker(args.toArray(String[]::new)), timeout);
+            String err = ran.lastStderrLine();
+            return new Result(ran.exitCode(), err.isEmpty() ? ran.stdout() : ran.stdout() + err + "\n");
+        } catch (IOException | RuntimeException e) {
+            return new Result(-1, "could not run docker: " + e.getMessage() + "\n");
+        }
+    }
+
     /** {@code docker rm -f}: kills and removes the container, if there is one. Never throws. */
     public void remove(String name) {
         // A kill must not be cut short by the interrupt that asked for it.
@@ -275,6 +324,7 @@ public class ContainerRuntime {
     @EventListener(ApplicationReadyEvent.class)
     void onReady() {
         if (!enabled()) return;
+        refreshSysbox();
         String image = settings().image();
         try {
             Ran inspected = exec(docker("image", "inspect", "--format", "{{.Id}}", image), SHORT);

@@ -60,6 +60,10 @@ public final class WorkerDockerfile {
         String url = "https://download.docker.com/linux/static/stable/x86_64/docker-" + l.dockerStaticVersion() + ".tgz";
         return "RUN apt-get update \\\n"
                 + " && apt-get install -y --no-install-recommends iptables \\\n"
+                // entry's setpriv: in util-linux on older releases, a package of its own on newer ones.
+                + " && { command -v setpriv >/dev/null 2>&1"
+                + " || apt-get install -y --no-install-recommends setpriv; } \\\n"
+                + " && command -v setpriv >/dev/null \\\n"
                 + " && rm -rf /var/lib/apt/lists/*\n"
                 + "RUN curl -fsSL -o /tmp/docker.tgz " + url + " \\\n"
                 + " && echo \"" + l.dockerStaticSha256() + "  /tmp/docker.tgz\" | sha256sum -c - \\\n"

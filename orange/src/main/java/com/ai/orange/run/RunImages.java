@@ -1,6 +1,7 @@
 package com.ai.orange.run;
 
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Which image a contained run's containers start from (R5 spec §6.1): a project's own for what builds and
@@ -34,6 +35,14 @@ public interface RunImages {
      * tail, which the verify records as the head's gap. Empty otherwise.
      */
     default Optional<String> imageGap(Run run) {
+        return Optional.empty();
+    }
+
+    /**
+     * A verify's or trial's project when its commands run with a Docker daemon of their own (R5 spec §7.1:
+     * {@code evidence-docker} in force on the project, in container mode); empty otherwise.
+     */
+    default Optional<UUID> evidenceDocker(Run run) {
         return Optional.empty();
     }
 }

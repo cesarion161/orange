@@ -3,6 +3,7 @@ package com.ai.orange.images;
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
+import com.ai.orange.images.WorkerImage.Variant;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectRepository;
 import java.time.Instant;
@@ -18,8 +19,10 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * The one {@code worker_image_failed} item of a project (R5 spec §6.4): its worker image does not build. New
- * failing inputs rewrite the open item instead of filing another; a passing build resolves it as orange.
+ * The {@code worker_image_failed} item of a project (R5 spec §6.4): its worker image does not build. One per
+ * variant: the plain image's, and under {@code evidence-docker} the docker variant's, which says so in its title
+ * and its key. New failing inputs rewrite the variant's open item instead of filing another; a passing build of
+ * that variant resolves it as orange, and never the other variant's.
  */
 @Component
 public class ImageAsk {
@@ -51,54 +54,71 @@ public class ImageAsk {
     }
 
     /**
-     * Files the project's item for {@code row}, which failed, or rewrites the open one in place (its key, urgency and
-     * push stay as they are). A new item's key carries the inputs' hash and the time, so it never meets an item that
-     * was resolved before.
+     * Files the project's item of {@code row}'s variant for {@code row}, which failed, or rewrites the open one in
+     * place (its key, urgency and push stay as they are). A new item's key carries the variant (when it is docker),
+     * the inputs' hash and the time, so it never meets an item that was resolved before.
      */
     public void failed(Project p, WorkerImage row, String meanwhile) {
-        String title = title(p);
+        String title = title(p, row.variant());
         String body = body(p, row, meanwhile);
         tx.executeWithoutResult(s -> {
             // Under the project's lock: two failures at once (two variants, a refusal and a build) file one item.
             projects.lock(p.id());
-            Optional<AttentionItem> open = openItem(p.id());
+            Optional<AttentionItem> open = openItem(p.id(), row.variant());
             if (open.isPresent()) {
                 attention.rewrite(open.get().id(), title, body);
                 return;
             }
-            attention.raise(KIND, key(p.id(), row.inputsHash(), Instant.now()), AttentionItem.NORMAL, p.id(), null,
+            attention.raise(KIND, key(p.id(), row.variant(), row.inputsHash(), Instant.now()), AttentionItem.NORMAL, p.id(), null,
                     title, body);
         });
     }
 
-    /** Resolves the project's item, if one is open, as orange: {@code "built <tag>"}. */
-    public void built(UUID projectId, String tag) {
-        resolve(projectId, "built " + tag);
-    }
-
-    /** Resolves the project's item, if one is open, as orange, saying why. */
-    public void resolve(UUID projectId, String resolution) {
-        for (AttentionItem item : items.findUnresolved(Set.of(KIND))) {
-            if (projectId.equals(item.projectId())) attention.resolveByKey(item.dedupeKey(), "orange", resolution);
+    /** Resolves the project's item of variant {@code v}, if one is open, as orange: {@code "built <tag>"}. */
+    public void built(UUID projectId, Variant v, String tag) {
+        for (AttentionItem item : unresolved(projectId)) {
+            if (variantOf(item) == v) attention.resolveByKey(item.dedupeKey(), "orange", "built " + tag);
         }
     }
 
-    /** Whether the project's item is open (or acked). */
+    /** Resolves the project's items of both variants, if any is open, as orange, saying why. */
+    public void resolve(UUID projectId, String resolution) {
+        for (AttentionItem item : unresolved(projectId)) attention.resolveByKey(item.dedupeKey(), "orange", resolution);
+    }
+
+    /** Whether one of the project's items is open (or acked). */
     public boolean open(UUID projectId) {
         return items.hasUnresolved(projectId, KIND);
     }
 
-    private Optional<AttentionItem> openItem(UUID projectId) {
-        return items.findUnresolved(Set.of(KIND)).stream().filter(i -> projectId.equals(i.projectId())).findFirst();
+    /** Whether the project's item of variant {@code v} is open (or acked). */
+    public boolean open(UUID projectId, Variant v) {
+        return openItem(projectId, v).isPresent();
     }
 
-    static String key(UUID projectId, String hash, Instant at) {
+    private Optional<AttentionItem> openItem(UUID projectId, Variant v) {
+        return unresolved(projectId).stream().filter(i -> variantOf(i) == v).findFirst();
+    }
+
+    private List<AttentionItem> unresolved(UUID projectId) {
+        return items.findUnresolved(Set.of(KIND)).stream().filter(i -> projectId.equals(i.projectId())).toList();
+    }
+
+    /** The variant whose item this is: its key says docker after the project, else it is the plain image's. */
+    static Variant variantOf(AttentionItem item) {
+        String docker = KIND + ":" + item.projectId() + ":" + Variant.DOCKER.dbValue() + ":";
+        return item.dedupeKey() != null && item.dedupeKey().startsWith(docker) ? Variant.DOCKER : Variant.PLAIN;
+    }
+
+    static String key(UUID projectId, Variant v, String hash, Instant at) {
         String h = hash == null ? "" : hash.substring(0, Math.min(16, hash.length()));
-        return KIND + ":" + projectId + ":" + h + ":" + at.toEpochMilli();
+        String variant = v == Variant.DOCKER ? Variant.DOCKER.dbValue() + ":" : "";
+        return KIND + ":" + projectId + ":" + variant + h + ":" + at.toEpochMilli();
     }
 
-    static String title(Project p) {
-        return p.name() + ": its worker image does not build";
+    static String title(Project p, Variant v) {
+        return p.name() + ": its worker image" + (v == Variant.DOCKER ? " with Docker (evidence-docker)" : "")
+                + " does not build";
     }
 
     /** What was built from what, the end of the log, what the project uses meanwhile, and the fix. */

@@ -4,4 +4,42 @@
 # command's own exit code (125, 126 and 127 included) from docker's, which never got as far.
 # (A container started without a nonce prints nothing.)
 [ -z "${ORANGE_NONCE-}" ] || printf 'orange-entry %s\n' "$ORANGE_NONCE" >&2
+
+# The docker variant under sysbox (evidence-docker, its smoke check): started as root of the container's own
+# user namespace with ORANGE_DOCKERD=1, it brings up a Docker daemon of the container's own, copies the run's
+# read-only clone ($ORANGE_WORK_FROM) to /work as the agent, says it is ready (/run/orange/ready) and runs its
+# command as the agent ($ORANGE_AGENT, uid:gid). orange then runs each command in it by docker exec.
+if [ "${ORANGE_DOCKERD-}" = 1 ] && [ "$(id -u)" = 0 ]; then
+  agent=${ORANGE_AGENT:-agent}
+  uid=${agent%%:*}
+  gid=${agent#*:}
+  mkdir -p /run/orange /work /var/log
+  chown "$uid:$gid" /work
+  # The agent reaches the daemon through its socket's group.
+  if [ -n "${ORANGE_MIRROR-}" ]; then
+    /opt/orange/bin/dockerd --group="$gid" --registry-mirror="$ORANGE_MIRROR" \
+      --feature containerd-snapshotter=false >/var/log/orange-dockerd.log 2>&1 &
+  else
+    /opt/orange/bin/dockerd --group="$gid" --feature containerd-snapshotter=false \
+      >/var/log/orange-dockerd.log 2>&1 &
+  fi
+  n=0
+  until [ -S /var/run/docker.sock ]; do
+    n=$((n+1))
+    if [ "$n" -gt 60 ]; then
+      echo 'orange-entry: dockerd did not come up within 60s' >&2
+      tail -n 20 /var/log/orange-dockerd.log >&2
+      exit 90
+    fi
+    sleep 1
+  done
+  if [ -n "${ORANGE_WORK_FROM-}" ]; then
+    setpriv --reuid="$uid" --regid="$gid" --init-groups cp -a "$ORANGE_WORK_FROM/." /work/ || {
+      echo "orange-entry: could not copy $ORANGE_WORK_FROM to /work" >&2
+      exit 91
+    }
+  fi
+  : > /run/orange/ready
+  exec setpriv --reuid="$uid" --regid="$gid" --init-groups "$@"
+fi
 exec "$@"

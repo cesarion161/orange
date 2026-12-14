@@ -520,4 +520,51 @@ class ProjectImagesIT {
                 .filter(i -> f.id().equals(i.projectId()))).hasSize(1);
         assertThat(attention.findById(first.id()).orElseThrow().status()).isEqualTo(AttentionItem.RESOLVED);
     }
+
+    /** A base row of the variant whose build run has started, as the builder leaves it before it ends. */
+    Run building(Fixture f, Variant v, String hashChar) {
+        String id = f.id().toString().replace("-", "");
+        WorkerImage row = images.ensure(f.id(), null, hashChar.repeat(64), v,
+                "orange-project-" + id.substring(id.length() - 8) + ":" + v.dbValue() + "-" + hashChar.repeat(16),
+                "dockerfile", "debian:bookworm-slim", "abc", List.of());
+        Run run = runs.insertRunning(RunKind.IMAGE_BUILD, "builder", null, runsProps.workerId(), runsProps.leaseTtl(),
+                org.jooq.JSONB.valueOf("{}"));
+        assertThat(images.startBuild(row.id(), run.id())).isTrue();
+        return run;
+    }
+
+    @Test
+    void eachVariantHasItsOwnItem() {
+        Fixture f = project("RUN true");
+        Run docker = building(f, Variant.DOCKER, "d");
+        images.failed(images.findByRun(docker.id()).orElseThrow().id(), docker.id(), WorkerImage.DETERMINISTIC,
+                "the docker variant does not build");
+        projectImages.after(docker, new RunResult(docker.id(), RunStatus.FAILED, "image_failed", null, null, null, BigDecimal.ZERO));
+        Run plain = building(f, Variant.PLAIN, "e");
+        images.failed(images.findByRun(plain.id()).orElseThrow().id(), plain.id(), WorkerImage.DETERMINISTIC,
+                "the plain image does not build");
+        projectImages.after(plain, new RunResult(plain.id(), RunStatus.FAILED, "image_failed", null, null, null, BigDecimal.ZERO));
+
+        assertThat(unresolved(f)).hasSize(2);
+        AttentionItem dockerItem = unresolved(f).stream().filter(i -> i.dedupeKey().contains(":docker:")).findFirst()
+                .orElseThrow();
+        assertThat(dockerItem.title()).contains("with Docker (evidence-docker)");
+        assertThat(dockerItem.body()).contains("the docker variant does not build");
+
+        // The plain image builds: its own item goes, the docker variant's stays.
+        Run fixed = building(f, Variant.PLAIN, "f");
+        images.ready(images.findByRun(fixed.id()).orElseThrow().id(), fixed.id(), "sha256:" + "0".repeat(64));
+        projectImages.after(fixed, new RunResult(fixed.id(), RunStatus.SUCCEEDED, null, null, null, null,
+                BigDecimal.ZERO));
+
+        assertThat(unresolved(f)).singleElement().satisfies(i -> assertThat(i.id()).isEqualTo(dockerItem.id()));
+
+        // And the docker variant's build resolves only its own.
+        Run dockerFixed = building(f, Variant.DOCKER, "a");
+        images.ready(images.findByRun(dockerFixed.id()).orElseThrow().id(), dockerFixed.id(), "sha256:" + "1".repeat(64));
+        projectImages.after(dockerFixed, new RunResult(dockerFixed.id(), RunStatus.SUCCEEDED, null, null, null, null,
+                BigDecimal.ZERO));
+        assertThat(unresolved(f)).isEmpty();
+        assertThat(attention.findById(dockerItem.id()).orElseThrow().resolution()).contains(":docker-");
+    }
 }

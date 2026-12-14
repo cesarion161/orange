@@ -2,6 +2,7 @@ package com.ai.orange.images;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.images.WorkerImage.Variant;
 import com.ai.orange.project.Project;
 import java.time.Instant;
@@ -56,7 +57,26 @@ class ImageAskTest {
     @Test
     void aNewItemsKeyCarriesTheHashAndTheTime() {
         UUID id = UUID.randomUUID();
-        assertThat(ImageAsk.key(id, "ab".repeat(32), Instant.ofEpochMilli(1234)))
+        assertThat(ImageAsk.key(id, Variant.PLAIN, "ab".repeat(32), Instant.ofEpochMilli(1234)))
                 .isEqualTo("worker_image_failed:" + id + ":abababababababab:1234");
+    }
+
+    @Test
+    void theDockerVariantsItemSaysSoInItsKeyAndTitle() {
+        UUID id = PROJECT.id();
+        String key = ImageAsk.key(id, Variant.DOCKER, "ab".repeat(32), Instant.ofEpochMilli(1234));
+        assertThat(key).isEqualTo("worker_image_failed:" + id + ":docker:abababababababab:1234");
+        assertThat(ImageAsk.variantOf(item(key))).isEqualTo(Variant.DOCKER);
+        assertThat(ImageAsk.variantOf(item(ImageAsk.key(id, Variant.PLAIN, "ab".repeat(32), Instant.now()))))
+                .isEqualTo(Variant.PLAIN);
+        assertThat(ImageAsk.title(PROJECT, Variant.DOCKER)).isEqualTo("shop: its worker image with Docker "
+                + "(evidence-docker) does not build");
+        assertThat(ImageAsk.title(PROJECT, Variant.PLAIN)).isEqualTo("shop: its worker image does not build");
+    }
+
+    static AttentionItem item(String key) {
+        return new AttentionItem(UUID.randomUUID(), PROJECT.id(), null, null, ImageAsk.KIND, key,
+                AttentionItem.NORMAL, "t", "b", null, AttentionItem.OPEN, null, null, null, null, OffsetDateTime.now(),
+                null);
     }
 }

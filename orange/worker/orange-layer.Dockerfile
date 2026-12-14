@@ -1,7 +1,9 @@
 # orange's layer: what every contained run needs on top of a base image that has the repo's
 # toolchain. build.sh writes "FROM <base>" in front of this file and replaces the @ENTRY@ line
 # with orange/worker/entry; nothing else is assembled. The @VARIANT@ line is where the docker
-# variant of a project image puts Docker's binaries (the plain build leaves it a comment).
+# variant of a project image puts what a Docker daemon of its own needs: Docker's static binaries in
+# /opt/orange/bin, and what entry starts the daemon and the agent with (WorkerDockerfile; the plain
+# build leaves the line out).
 ARG CLAUDE_CODE_VERSION=2.1.322
 ARG AGENT_UID=1000
 ARG AGENT_GID=1000

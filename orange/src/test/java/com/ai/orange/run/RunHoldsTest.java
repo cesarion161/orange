@@ -2,12 +2,14 @@ package com.ai.orange.run;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.ai.orange.harness.container.ContainerRuntime;
-import com.ai.orange.harness.container.SysboxCheck;
 import com.ai.orange.images.ProjectImages;
+import com.ai.orange.images.SysboxWatch;
 import com.ai.orange.images.WorkerImage.Variant;
 import com.ai.orange.run.RunFootprints.Footprint;
 import com.ai.orange.run.RunRepository.QueuedRun;
@@ -15,13 +17,13 @@ import java.time.OffsetDateTime;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
-/** Why a queued run waits: its project's image, or sysbox. */
+/** Why a queued run waits: its project's image, sysbox, or its project's evidence container that did not come up. */
 class RunHoldsTest {
 
     final ProjectImages images = mock(ProjectImages.class);
-    final SysboxCheck sysbox = mock(SysboxCheck.class);
+    final SysboxWatch watch = mock(SysboxWatch.class);
     final ContainerRuntime containers = mock(ContainerRuntime.class);
-    final RunHolds holds = new RunHolds(images, sysbox, containers);
+    final RunHolds holds = new RunHolds(images, watch, containers);
     final UUID project = UUID.randomUUID();
 
     QueuedRun run(RunKind kind, UUID projectId) {
@@ -34,24 +36,25 @@ class RunHoldsTest {
 
         assertThat(holds.held(run(RunKind.IMAGE_BUILD, project), new Footprint(0, true))).isEmpty();
         assertThat(holds.held(run(RunKind.IMPLEMENT, project), new Footprint(0, false))).isEmpty();
-        verifyNoInteractions(images, sysbox);
+        verifyNoInteractions(images, watch);
     }
 
     @Test
     void aSysboxRunWaitsWhileSysboxIsMissing() {
         when(containers.enabled()).thenReturn(true);
-        when(sysbox.available()).thenReturn(false);
+        when(containers.sysboxAvailable()).thenReturn(false);
 
         assertThat(holds.held(run(RunKind.IMAGE_BUILD, project), new Footprint(3L << 30, true)))
                 .hasValue(RunHolds.SYSBOX_MISSING);
-        when(sysbox.available()).thenReturn(true);
+        verify(watch).sysboxHeld();
+        when(containers.sysboxAvailable()).thenReturn(true);
         assertThat(holds.held(run(RunKind.IMAGE_BUILD, project), new Footprint(3L << 30, true))).isEmpty();
     }
 
     @Test
     void agentRunsWaitForThePlainImageAndVerifiesForTheirVariant() {
         when(containers.enabled()).thenReturn(true);
-        when(sysbox.available()).thenReturn(true);
+        when(containers.sysboxAvailable()).thenReturn(true);
         when(images.held(project, Variant.PLAIN)).thenReturn(true);
         when(images.held(project, Variant.DOCKER)).thenReturn(false);
 
@@ -64,5 +67,30 @@ class RunHoldsTest {
         assertThat(holds.held(run(RunKind.DIFF_REVIEW, project), new Footprint(0, false)))
                 .as("a review starts from the default image").isEmpty();
         assertThat(holds.held(run(RunKind.IMPLEMENT, null), new Footprint(0, false))).as("no project").isEmpty();
+    }
+
+    @Test
+    void aPlainRunOnAHostWithoutSysboxFilesNothing() {
+        when(containers.enabled()).thenReturn(true);
+        when(containers.sysboxAvailable()).thenReturn(false);
+
+        assertThat(holds.held(run(RunKind.VERIFY, project), new Footprint(3L << 30, false))).isEmpty();
+        verify(watch, never()).sysboxHeld();
+    }
+
+    @Test
+    void anEvidenceDockerRunWaitsWhileItsProjectIsHeld() {
+        when(containers.enabled()).thenReturn(true);
+        when(containers.sysboxAvailable()).thenReturn(true);
+        when(watch.evidenceDockerHeld(project)).thenReturn(true);
+
+        assertThat(holds.held(run(RunKind.VERIFY, project), new Footprint(4L << 30, true)))
+                .hasValue(RunHolds.EVIDENCE_DOCKER_HOLD);
+        assertThat(holds.held(run(RunKind.EVIDENCE_TRIAL, project), new Footprint(4L << 30, true)))
+                .hasValue(RunHolds.EVIDENCE_DOCKER_HOLD);
+        assertThat(holds.held(run(RunKind.VERIFY, project), new Footprint(3L << 30, false)))
+                .as("a plain verify is not an evidence-docker run").isEmpty();
+        assertThat(holds.held(run(RunKind.IMAGE_BUILD, project), new Footprint(3L << 30, true)))
+                .as("a build is not held for it").isEmpty();
     }
 }

@@ -50,7 +50,7 @@ class WorkerDockerfileTest {
     void dockerVariantAddsStaticBinariesAndIptables() {
         String docker = WorkerDockerfile.render(D, null, Variant.DOCKER, LAYER, "node:20");
         assertThat(docker).contains("docker-29.9.3.tgz").contains("deadbeef  /tmp/docker.tgz").contains("sha256sum -c")
-                .contains("iptables");
+                .contains("iptables").contains("apt-get install -y --no-install-recommends setpriv");
         String plain = WorkerDockerfile.render(D, null, Variant.PLAIN, LAYER, "node:20");
         assertThat(plain).doesNotContain("docker-29.9.3.tgz").doesNotContain("sha256sum").doesNotContain("iptables");
     }

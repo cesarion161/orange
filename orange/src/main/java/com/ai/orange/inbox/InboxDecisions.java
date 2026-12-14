@@ -388,8 +388,12 @@ public class InboxDecisions {
      */
     private boolean waitedTooLong(Plan plan) {
         Run run = trials.pendingRun(plan.projectId()).flatMap(runs::findById).orElse(null);
-        return run != null && tooLong(run.status(), run.startedAt(),
-                runProps.timeout(RunKind.VERIFY).plus(props.decideGrace()), OffsetDateTime.now());
+        if (run == null) return false;
+        // What the trial may take: its commands' timeouts may stretch the verify's.
+        Duration timeout = runProps.timeout(RunKind.VERIFY);
+        Duration mayTake = trials.findByRun(run.id())
+                .map(t -> com.ai.orange.evidence.EvidenceTrials.deadline(timeout, t.commands().size())).orElse(timeout);
+        return tooLong(run.status(), run.startedAt(), mayTake.plus(props.decideGrace()), OffsetDateTime.now());
     }
 
     /** Pure: a trial run that is running and started more than {@code limit} before {@code now}. */

@@ -19,6 +19,7 @@ import com.ai.orange.repo.Repo;
 import com.ai.orange.repo.RepoRepository;
 import com.ai.orange.run.BaseCheckouts;
 import com.ai.orange.run.EvidenceGap;
+import com.ai.orange.run.EvidenceRunner;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunOutcome;
@@ -84,7 +85,7 @@ public class EvidenceTrials {
     /** Where a trial's head is kept in the mirror while it is cloned. */
     static final String REF_PREFIX = "refs/orange/trials/";
     /** A command's own limit, within the run's. */
-    static final Duration COMMAND_TIMEOUT = Duration.ofMinutes(20);
+    public static final Duration COMMAND_TIMEOUT = Duration.ofMinutes(20);
 
     /** What decides whether a project gets a trial, apart from its repo. */
     record Facts(boolean contained, String projectStatus, boolean inForce, boolean userDropped) {}
@@ -320,7 +321,8 @@ public class EvidenceTrials {
      *
      * @throws RepoUnavailableException when the repo's mirror or the head cannot be read
      */
-    public RunOutcome.Verification check(Run run, SessionChecks.Commands commands, long deadlineNanos) {
+    public RunOutcome.Verification check(Run run, SessionChecks.Commands commands, Duration kindTimeout) {
+        long started = System.nanoTime();
         EvidenceTrial trial = trials.findByRun(run.id())
                 .orElseThrow(() -> new IllegalStateException("run " + run.id() + " carries no evidence trial"));
         Repo repo = repos.findById(trial.repoId())
@@ -337,6 +339,7 @@ public class EvidenceTrials {
         String ref = REF_PREFIX + trial.id();
         Path runDir = harness.runRoot().resolve(run.id().toString()).toAbsolutePath();
         Git.run(mirror, Git.QUICK, "update-ref", ref, trial.headSha());
+        long deadlineNanos = started + deadline(kindTimeout, trial.commands().size()).toNanos();
         try {
             Path where;
             try {
@@ -357,9 +360,15 @@ public class EvidenceTrials {
             }
             return new RunOutcome.Verification(false, true, List.of());
         } finally {
+            commands.close();
             workspaces.discard(run.id(), runDir);
             Git.exitCode(mirror, Git.QUICK, "update-ref", "-d", ref);
         }
+    }
+
+    /** How long a trial of {@code commands} commands may take: {@link EvidenceRunner#deadline}, each {@link #COMMAND_TIMEOUT}. */
+    public static Duration deadline(Duration kindTimeout, int commands) {
+        return EvidenceRunner.deadline(kindTimeout, java.util.Collections.nCopies(commands, COMMAND_TIMEOUT));
     }
 
     // ─────────────────────────── its end ───────────────────────────
@@ -468,6 +477,7 @@ public class EvidenceTrials {
         String why = reason == null ? "its run ended without a result" : switch (reason) {
             case "container_unavailable" -> "docker could not start a command's container (is the worker image "
                     + "built and the Docker daemon running?)";
+            case "evidence_docker_unavailable" -> "the Docker daemon of its evidence container did not come up";
             case "not_contained" -> "orange is not in container mode, and trials run only in containers";
             case "repo_unavailable" -> "the repo's mirror or the head could not be read";
             case "lease_expired", "coordinator_restart", "lease_lost" -> "its run ended before it finished";
