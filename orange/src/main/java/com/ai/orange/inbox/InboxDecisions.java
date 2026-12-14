@@ -37,6 +37,8 @@ import java.util.UUID;
 import org.jooq.JSONB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -106,6 +108,11 @@ public class InboxDecisions {
     private final RunsProperties runProps;
     private final EvidenceTrialRepository trials;
     private final TransactionTemplate tx;
+    /**
+     * When a deploy hold was last seen (null: not since this instance started). A decide run queued during a
+     * drain is counted from then, not from its queueing, once the hold lifts.
+     */
+    private volatile OffsetDateTime holdSeen;
 
     public InboxDecisions(RunRepository runs, PlanRepository plans, PlanService planService, TaskRepository tasks,
                           TaskEventRepository events, TaskAttention taskAttention, StuckBranches branches,
@@ -188,8 +195,9 @@ public class InboxDecisions {
     /**
      * Takes a task that has just gone {@code needs_human} to a decide run, when orange may: the episode's
      * event was recorded, the reason is one orange can fix ({@link #fixable}), the task is under its cap
-     * ({@code orange.inbox.unstick-max}, counted over its life) and the scheduler is not paused. A deploy hold does not stop it: the decide run
-     * waits in the queue, and the hold is over within the drain and a restart.
+     * ({@code orange.inbox.unstick-max}, counted over its life) and the scheduler is not paused. A deploy
+     * hold does not stop it: the decide run waits in the queue, and the hold is over within the drain and a
+     * restart.
      *
      * @return true when a decide run was queued; false means the caller files the item now
      */
@@ -317,19 +325,42 @@ public class InboxDecisions {
         attention.resolve(item.id(), answer, ORANGE, rationale);
     }
 
+    /**
+     * At start: a hold still there (the deploy that restarted orange is not yet confirmed healthy) counts as seen
+     * now, so the decide runs it kept queued through the drain and the restart get their grace from here.
+     */
+    @EventListener(ApplicationReadyEvent.class)
+    void noteHoldAtStart() {
+        try {
+            if (gate.hold().isPresent()) holdSeen = OffsetDateTime.now();
+        } catch (RuntimeException e) {
+            log.warn("could not look at the deploy hold at start: {}", e.toString());
+        }
+    }
+
+    /** Forgets the hold it saw (tests: one test's hold is not the next one's). */
+    void forgetHold() {
+        holdSeen = null;
+    }
+
+    private static OffsetDateTime later(OffsetDateTime a, OffsetDateTime b) {
+        if (a == null) return b;
+        return b != null && b.isAfter(a) ? b : a;
+    }
+
     // ─────────────────────────── filing ───────────────────────────
 
-    /**
-     * Files a plan orange was deciding as an ask, and calls off its decide runs that have not started.
-     *
-     * @param orangesView why orange did not decide it, for the body; may be null
-     */
     /** Whether the plan's latest decide run is still queued: it has not started, so a restart lost nothing. */
     public boolean decideQueued(UUID planId) {
         return runs.findDetached(RunKind.DECIDE, "plan_id", planId).stream().findFirst()
                 .map(r -> r.status() == com.ai.orange.run.RunStatus.QUEUED).orElse(false);
     }
 
+    /**
+     * Files a plan orange was deciding as an ask, and calls off its decide runs that have not started.
+     *
+     * @param orangesView why orange did not decide it, for the body; may be null
+     */
     public boolean fileDecidingPlan(UUID planId, String orangesView) {
         boolean filed = planService.askDeciding(planId, null, orangesView).isPresent();
         runs.cancelQueuedDetached(RunKind.DECIDE, "plan_id", planId);
@@ -371,6 +402,8 @@ public class InboxDecisions {
         boolean paused = pause.current().isPresent();
         // A deploy hold is not a pause: a decide run queued meanwhile waits for the new version, not for the user.
         boolean held = !paused && gate.hold().isPresent();
+        if (held) holdSeen = OffsetDateTime.now();
+        OffsetDateTime seen = holdSeen;
         OffsetDateTime cutoff = OffsetDateTime.now().minus(props.decideGrace());
         int n = 0;
         for (Plan plan : plans.findByStatus(List.of(Plan.DECIDING))) {
@@ -385,7 +418,7 @@ public class InboxDecisions {
                     continue;
                 }
                 Run latest = runs.findDetached(RunKind.DECIDE, "plan_id", plan.id()).stream().findFirst().orElse(null);
-                String why = giveUp(latest, paused, held, cutoff);
+                String why = giveUp(latest, paused, held, seen, cutoff);
                 if (why != null && fileDecidingPlan(plan.id(), "orange could not decide this itself: " + why + ".")) n++;
             } catch (RuntimeException e) {
                 log.warn("plan {}: could not file it: {}", plan.id(), e.toString());
@@ -395,7 +428,7 @@ public class InboxDecisions {
             try {
                 Run latest = runs.findDetached(RunKind.DECIDE, "task_id", task.id()).stream().findFirst().orElse(null);
                 if (latest == null) continue;
-                String why = giveUp(latest, paused, held, cutoff);
+                String why = giveUp(latest, paused, held, seen, cutoff);
                 if (why == null) continue;
                 long eventId = Optional.ofNullable(DecideInput.input(latest, "event_id")).map(JsonNode::asLong)
                         .orElse(-1L);
@@ -435,16 +468,17 @@ public class InboxDecisions {
 
     /**
      * Why orange gives up deciding with {@code run}, or null while it may still answer. The grace counts from the
-     * run's start once it started, else from its queueing; a run queued while a deploy holds new work ({@code held})
-     * waits it out, so the time a deploy takes is never the user's item.
+     * run's start once it started; a queued run's from its queueing, or from when a deploy hold was last seen
+     * ({@code holdSeen}, may be null) if that is later. A run queued while a deploy holds new work ({@code held})
+     * waits it out: the time a deploy takes, its restart included, is never the user's item.
      */
-    static String giveUp(Run run, boolean paused, boolean held, OffsetDateTime cutoff) {
+    static String giveUp(Run run, boolean paused, boolean held, OffsetDateTime holdSeen, OffsetDateTime cutoff) {
         if (paused) return "the scheduler is paused";
         if (run == null) return "its decision run is gone";
         if (!run.status().isActive()) return "its decision run ended without an answer ("
                 + (run.error() == null ? run.status().dbValue() : run.error()) + ")";
         if (held && run.status() == com.ai.orange.run.RunStatus.QUEUED) return null;
-        OffsetDateTime from = run.startedAt() != null ? run.startedAt() : run.queuedAt();
+        OffsetDateTime from = run.startedAt() != null ? run.startedAt() : later(run.queuedAt(), holdSeen);
         if (from != null && from.isBefore(cutoff)) return "it took too long";
         return null;
     }

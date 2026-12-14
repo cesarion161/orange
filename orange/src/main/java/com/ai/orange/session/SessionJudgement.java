@@ -206,7 +206,8 @@ public class SessionJudgement {
      * pickup grace goes to the inbox as a question with that answer proposed, so it is not lost.
      * A session still being judged or verified falls back to the rules when nothing will decide it: its
      * run is gone (reaped, or its result could not be applied), has not started within the start
-     * grace, the scheduler is paused or a deploy holds it, or the hook has given up. Returns how many sessions it moved.
+     * grace, the scheduler is paused or a deploy holds it, or the hook has given up. Returns how many
+     * sessions it moved.
      */
     @Transactional
     public int sweep() {

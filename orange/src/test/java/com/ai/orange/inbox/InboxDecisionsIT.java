@@ -132,6 +132,7 @@ class InboxDecisionsIT {
         pause.resume();
         dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
         dsl.deleteFrom(DEPLOYS).where(DEPLOYS.HEAD_SHA.eq(HELD_HEAD)).execute();
+        decisions.forgetHold();
     }
 
     static final String HELD_HEAD = "9".repeat(40);
@@ -162,6 +163,23 @@ class InboxDecisionsIT {
     }
 
     @Test
+    void aDecideRunQueuedThroughAHoldGetsItsGraceFromTheLift() throws Exception {
+        Plan plan = decidingPlan(project(true), "the planner asks first", false);
+        Run run = DecideInput.plan(plan.id()).queue(runs);
+        holdForADeploy();
+        backdate(run);
+
+        decisions.sweep();
+        assertThat(fresh(plan).status()).as("held: it waits").isEqualTo(Plan.DECIDING);
+
+        dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
+        decisions.sweep();
+        assertThat(fresh(plan).status()).as("queued before the lift, counted from it").isEqualTo(Plan.DECIDING);
+        assertThat(items.findByKey("plan_approval:" + plan.id())).isEmpty();
+        assertThat(runs.findById(run.id()).orElseThrow().status()).isEqualTo(RunStatus.QUEUED);
+    }
+
+    @Test
     void aDeployHoldLetsOrangeDecideAPlanLater() throws Exception {
         Project p = project(false);
         Plan plan = decidingPlan(p, InboxDecisions.WAITING_FOR_TRIAL, false);
@@ -186,7 +204,14 @@ class InboxDecisionsIT {
     @Test
     void aDeployHoldKeepsTheRetryOfAFailedPlan() throws Exception {
         Project p = project(true);
+        OffsetDateTime before = OffsetDateTime.now();
         Plan first = planService.start(p.name(), "Build it. [[fake:error]]", null);
+        // Held once its planner runs (a planner that has not started yet waits for the hold itself).
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!dsl.fetchExists(RUNS, RUNS.KIND.eq(RunKind.PLAN.dbValue()).and(RUNS.STARTED_AT.ge(before)))
+                && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
         holdForADeploy();
 
         assertThat(settled(first).status()).isEqualTo(Plan.FAILED);

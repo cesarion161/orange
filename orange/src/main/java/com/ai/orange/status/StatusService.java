@@ -75,7 +75,8 @@ public class StatusService {
     private final WorkConventions work;
     private final ContainerRuntime containers;
 
-    public StatusService(DSLContext dsl, SchedulerPause pause, DeployHold hold, PlanRepository plans, MilestoneTracks tracks,
+    public StatusService(DSLContext dsl, SchedulerPause pause, DeployHold hold,
+                         PlanRepository plans, MilestoneTracks tracks,
                          BriefProperties brief, NotifyProperties notify, WorkerImageRepository images,
                          WorkConventions work, ContainerRuntime containers) {
         this.images = images;
@@ -141,7 +142,7 @@ public class StatusService {
                 .map(p -> new Pause(p.reason(), text(p.until()), text(p.since())))
                 .orElse(null);
         StatusReport.Hold held = hold.current()
-                .map(h -> new StatusReport.Hold(h.deployId().toString(), text(h.since())))
+                .map(h -> new StatusReport.Hold(h.deployId().toString(), text(h.since()), h.rollbackFailed()))
                 .orElse(null);
 
         Map<UUID, String> active = new LinkedHashMap<>();

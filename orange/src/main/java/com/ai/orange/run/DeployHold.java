@@ -43,7 +43,16 @@ public class DeployHold {
     private static final String GATE_LOCK = "orange-run-gate";
 
     /** @param since when the hold was set: the drain's cap counts from it */
-    public record Hold(UUID deployId, OffsetDateTime since) {}
+    /**
+     * @param since          when the hold was set: the drain's cap counts from it
+     * @param rollbackFailed its deploy's rollback failed: it holds until the user resumes, not until a new version
+     */
+    public record Hold(UUID deployId, OffsetDateTime since, boolean rollbackFailed) {
+
+        public Hold(UUID deployId, OffsetDateTime since) {
+            this(deployId, since, false);
+        }
+    }
 
     private final DSLContext dsl;
 
@@ -53,7 +62,12 @@ public class DeployHold {
 
     /** The hold in effect: empty when there is none, or its deploy is no longer under way. */
     public Optional<Hold> current() {
-        return read().filter(h -> h.deployId() != null && holding(h.deployId()));
+        Hold h = read().orElse(null);
+        if (h == null || h.deployId() == null) return Optional.empty();
+        String status = dsl.select(DEPLOYS.STATUS).from(DEPLOYS).where(DEPLOYS.ID.eq(h.deployId()))
+                .fetchOptional(DEPLOYS.STATUS).orElse(null);
+        if (status == null || !HOLDING.contains(status)) return Optional.empty();
+        return Optional.of(new Hold(h.deployId(), h.since(), ROLLBACK_FAILED.equals(status)));
     }
 
     /** The hold as stored, whatever its deploy's state; a value that cannot be read is a hold of no deploy. */

@@ -29,7 +29,10 @@ public class SchedulerController {
         this.view = view;
     }
 
-    /** {@code {paused: {reason, until, since} | null, deploy_hold: {deploy_id, since} | null, runs: {<kind>: {queued, running, slots}}, max_concurrent}} */
+    /**
+     * {@code {paused: {reason, until, since} | null, deploy_hold: {deploy_id, since, rollback_failed} | null,
+     * runs: {<kind>: {queued, running, slots}}, max_concurrent}}
+     */
     @GetMapping
     public Map<String, Object> status() {
         Map<String, Object> body = new LinkedHashMap<>();

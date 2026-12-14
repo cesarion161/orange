@@ -408,6 +408,25 @@ class BriefIT {
     }
 
     @Test
+    void aFailedRollbacksHoldGetsTheFactsAndSaysSo() {
+        working("alpha", null);
+        UUID deployId = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, "b".repeat(40))
+                .set(DEPLOYS.STATUS, "rollback_failed").set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID)
+                .fetchOne(DEPLOYS.ID);
+        hold.set(deployId);
+        try {
+            scheduler.tick(now);
+
+            assertThat(briefRuns()).isEmpty();
+            assertThat(brief().note()).isEqualTo("a failed rollback (deploy " + deployId.toString().substring(28)
+                    + ") holds orange until orange_resume: facts only");
+        } finally {
+            hold.clear(deployId);
+            dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(deployId)).execute();
+        }
+    }
+
+    @Test
     void aPlanLimitPausesAndStillBriefs() {
         working("alpha", "plan-limit");
 

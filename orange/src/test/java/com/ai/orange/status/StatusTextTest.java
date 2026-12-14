@@ -131,6 +131,16 @@ class StatusTextTest {
     }
 
     @Test
+    void aFailedRollbacksHoldTellsTheUserToResume() {
+        StatusReport held = new StatusReport("2026-11-16T10:00Z", null, List.of(), 0, 0, 0, List.of(), Map.of(), null,
+                new StatusReport.Hold("0123abcd-0000-7000-8000-00000000cafe", "2026-11-16T09:55Z", true));
+
+        assertThat(StatusText.text(held)).contains("deploy hold: 0000cafe since 2026-11-16T09:55Z: a failed rollback "
+                + "holds orange until orange_resume").contains("run orange_resume").doesNotContain("deploying itself");
+        assertThat(StatusText.startContext(held)).contains("a failed rollback holds orange until orange_resume");
+    }
+
+    @Test
     void startContextWithoutProjectsSaysHowToStartOne() {
         String context = StatusText.startContext(new StatusReport("2026-11-16T10:00Z", null, List.of(), 0, 0, 0, List.of()));
 

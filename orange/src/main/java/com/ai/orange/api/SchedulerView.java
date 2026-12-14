@@ -44,6 +44,7 @@ class SchedulerView {
             Map<String, Object> m = new HashMap<>();
             m.put("deploy_id", h.deployId().toString());
             m.put("since", h.since().toString());
+            m.put("rollback_failed", h.rollbackFailed());
             return m;
         }).orElse(null);
     }

@@ -34,9 +34,14 @@ public class RunGate {
         return hold.current();
     }
 
-    /** {@code orange is deploying itself (deploy 0000cafe)}. */
+    /**
+     * {@code orange is deploying itself (deploy 0000cafe)}, or for a deploy whose rollback failed
+     * {@code a failed rollback (deploy 0000cafe) holds orange until orange_resume}.
+     */
     public static String words(DeployHold.Hold h) {
-        return "orange is deploying itself (deploy " + short8(h.deployId().toString()) + ")";
+        String id = short8(h.deployId().toString());
+        return h.rollbackFailed() ? "a failed rollback (deploy " + id + ") holds orange until orange_resume"
+                : "orange is deploying itself (deploy " + id + ")";
     }
 
     /** What a resume that lifted a failed deploy's hold says. */

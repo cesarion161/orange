@@ -146,8 +146,12 @@ public final class StatusText {
     /** {@code deploy hold: 0000cafe since …}: the deploy drains, or the supervisor puts it live. */
     private static String holdLine(StatusReport r) {
         String id = r.hold().deployId() == null ? "?" : RunGate.short8(r.hold().deployId());
-        return "deploy hold: " + id + " since " + one(r.hold().since())
-                + ": orange is deploying itself; nothing new starts until the new version is up.";
+        String since = "deploy hold: " + id + " since " + one(r.hold().since());
+        if (r.hold().rollbackFailed()) {
+            return since + ": a failed rollback holds orange until orange_resume; nothing new starts. Check that "
+                    + "orange runs the version you expect, then run orange_resume.";
+        }
+        return since + ": orange is deploying itself; nothing new starts until the new version is up.";
     }
 
     private static String waitingLine(StatusReport r) {

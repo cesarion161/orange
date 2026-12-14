@@ -69,8 +69,17 @@ public record StatusReport(String at, Pause pause, List<ProjectStatus> projects,
     /** @param until null: until someone resumes */
     public record Pause(String reason, String until, String since) {}
 
-    /** @param deployId the deploy that holds new work; @param since when it set the hold */
-    public record Hold(String deployId, String since) {}
+    /**
+     * @param deployId       the deploy that holds new work
+     * @param since          when it set the hold
+     * @param rollbackFailed its rollback failed: the hold stays until the user runs orange_resume
+     */
+    public record Hold(String deployId, String since, boolean rollbackFailed) {
+
+        public Hold(String deployId, String since) {
+            this(deployId, since, false);
+        }
+    }
 
     /**
      * @param plans        its plans in flight: {@code planning} and {@code asking}, oldest first
