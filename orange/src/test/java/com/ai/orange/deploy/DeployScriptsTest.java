@@ -33,11 +33,12 @@ class DeployScriptsTest {
     @Test
     void deployShRefusesBeforeAnyBuild() throws IOException {
         String s = read(DEPLOY_SH);
-        assertThat(s).contains("--check-only", "status --porcelain",
-                "merge-base --is-ancestor HEAD origin/orange-e2e-base", "fetch");
+        assertThat(s).contains("--check-only", "status --porcelain", "status --porcelain --ignored -- orange/src",
+                "BASE=orange-e2e-base", "merge-base --is-ancestor HEAD \"origin/$BASE\"", "fetch");
         int build = s.indexOf("gradlew");
         assertThat(build).isPositive();
         assertThat(s.indexOf("status --porcelain")).isLessThan(build);
+        assertThat(s.indexOf("--ignored")).isLessThan(build);
         assertThat(s.indexOf("merge-base --is-ancestor")).isLessThan(build);
         // --check-only leaves before the build, the copy and ssh.
         assertThat(s.indexOf("CHECK_ONLY\" = 1")).isPositive().isLessThan(build)
@@ -45,14 +46,43 @@ class DeployScriptsTest {
     }
 
     @Test
-    void deployShLeavesARecordAfterAHealthyDeploy() throws IOException {
+    void deployShUploadsUnderSetupsOwnNameWithItsShaAndHead() throws IOException {
         String s = read(DEPLOY_SH);
-        int setup = s.indexOf("setup.sh\"");
-        assertThat(setup).isPositive();
-        assertThat(s.lastIndexOf("/opt/orange/DEPLOYED")).isGreaterThan(setup);
-        assertThat(s).contains("'laptop'", "-v head=", ":'head'",
-                // the supervisor's psql path
-                "docker exec -i orange-postgres-1 psql -U orange -d orange -v ON_ERROR_STOP=1");
+        assertThat(s).contains("\"$HOST:/opt/orange/orange.jar.laptop\"",
+                "ORANGE_DEPLOY_HEAD=$HEAD_SHA", "ORANGE_JAR_SHA256=$JAR_SHA");
+        // orange.jar.new is the supervisor's staging name; the laptop never writes it, nor the record itself.
+        assertThat(s).doesNotContain("orange.jar.new\"", "INSERT INTO deploys");
+    }
+
+    @Test
+    void setupRecordsTheLaptopDeployUnderTheHoldOnceHealthy() throws IOException {
+        String s = read(SETUP_SH);
+        int swap = s.indexOf("mv -f \"$LAPTOP_JAR\" \"$OPT/orange.jar\"");
+        int sha = s.indexOf("[ \"$got\" = \"$LAPTOP_SHA\" ]");
+        int healthy = s.indexOf("fail \"orange is not healthy\"");
+        int record = s.indexOf("INSERT INTO deploys");
+        int deployed = s.indexOf("\"$OPT/DEPLOYED\"");
+        int release = s.indexOf("\nrelease_deployer\n");
+        int checks = s.indexOf("say \"checks\"");
+        assertThat(List.of(swap, sha, healthy, record, deployed, release, checks)).allMatch(i -> i > 0);
+        assertThat(s.indexOf("\nhold_deployer\n")).isLessThan(sha);
+        assertThat(sha).isLessThan(swap);
+        assertThat(healthy).isLessThan(record);
+        assertThat(record).isLessThan(deployed);
+        assertThat(deployed).isLessThan(s.indexOf("say \"the memory budget\"")).isLessThan(release);
+        assertThat(release).isLessThan(checks);
+        String sql = s.substring(s.indexOf("BEGIN;", healthy), s.indexOf("COMMIT;", healthy));
+        assertThat(sql).contains(
+                "SET status = 'superseded', note = 'a laptop deploy replaced it'",
+                "WHERE status IN ('approved', 'verifying', 'building', 'built', 'draining', 'ready')",
+                "DELETE FROM settings WHERE key = 'deploy_hold'",
+                "d.status = 'rollback_failed'",
+                "VALUES (NULL, :'head', 'laptop',");
+        assertThat(s).contains("-v head=\"$LAPTOP_HEAD\"",
+                "docker exec -i \"$PG_CONTAINER\" psql -U orange -d orange -v ON_ERROR_STOP=1",
+                "PG_CONTAINER=orange-postgres-1");
+        // setup no longer takes the supervisor's staging file.
+        assertThat(s).doesNotContain("mv -f \"$OPT/orange.jar.new\"");
     }
 
     @Test
@@ -61,26 +91,53 @@ class DeployScriptsTest {
         assertThat(s).contains(
                 "/usr/local/sbin/orange-deployer",
                 "orange-deployer.service", "orange-deployer.timer",
-                "enable --now orange-deployer.timer",
-                "is-active orange-deployer.timer",
                 "/var/lib/orange-deployer",
                 "/var/log/orange",
                 "bash -n",
-                "ORANGE_DEPLOY_RELEASES_DIR", "ORANGE_DEPLOY_DEPLOYED_FILE",
                 "pg_dump --version", "pg_restore --version");
-        assertThat(s).containsPattern("-o orange -g orange -m 0750 \"\\$HOME_DIR/releases\"");
         assertThat(s).containsPattern("-o root -g root -m 0755 \"\\$OPT\" \"\\$OPT/releases\"");
         assertThat(s).containsPattern("-o root -g root -m 0700 \"\\$DEPLOYER_STATE\" \"\\$DEPLOYER_STATE/dumps\"");
-        // The env keys are written once: a value already set stays.
-        assertThat(s).contains("env.setdefault(\"ORANGE_DEPLOY_RELEASES_DIR\"",
-                "env.setdefault(\"ORANGE_DEPLOY_DEPLOYED_FILE\"");
+    }
+
+    @Test
+    void setupStartsTheTimerOnlyWhenItWasOnOrIsNew() throws IOException {
+        String s = read(SETUP_SH);
+        assertThat(s).contains(
+                "[ ! -f /etc/systemd/system/orange-deployer.timer ] || systemctl is-enabled -q orange-deployer.timer",
+                "if [ \"$DEPLOYER_WANTED\" = 1 ]; then systemctl enable --now orange-deployer.timer");
+        // Every enable and the active/enabled checks are under DEPLOYER_WANTED.
+        String checks = s.substring(s.indexOf("say \"checks\""));
+        int wanted = checks.indexOf("if [ \"$DEPLOYER_WANTED\" = 1 ]; then");
+        assertThat(wanted).isPositive().isLessThan(checks.indexOf("is-active orange-deployer.timer"));
+        assertThat(checks).contains("stays disabled, as the user left it");
+        Matcher m = Pattern.compile("(?m)^(?!\\s*echo)[^#\\n]*systemctl enable[^\\n]*orange-deployer\\.timer").matcher(s);
+        int enables = 0;
+        while (m.find()) {
+            enables++;
+            String before = s.substring(Math.max(0, m.start() - 120), m.end());
+            assertThat(before).as("enable at %d", m.start()).contains("DEPLOYER_WANTED\" = 1");
+        }
+        assertThat(enables).isEqualTo(2);
+    }
+
+    @Test
+    void theEnvKeysAreTheSupervisorsPaths() throws IOException {
+        String s = read(SETUP_SH);
+        String deployer = read(DEPLOY.resolve("vps/orange-deployer"));
+        // Written every time (env.update), never only once.
+        assertThat(s).contains("\"ORANGE_DEPLOY_RELEASES_DIR\": h + \"/releases\",",
+                "\"ORANGE_DEPLOY_DEPLOYED_FILE\": \"/opt/orange/DEPLOYED\",", "HOME_DIR=/var/lib/orange\n",
+                "OPT=/opt/orange\n");
+        assertThat(s).doesNotContain("setdefault(\"ORANGE_DEPLOY");
+        assertThat(deployer).contains("RELEASES_IN=${RELEASES_IN:-/var/lib/orange/releases}",
+                "OPT=${OPT:-/opt/orange}", "\"$OPT/DEPLOYED\"");
     }
 
     @Test
     void setupHoldsTheSupervisorWhileItSwapsTheJar() throws IOException {
         String s = read(SETUP_SH);
         int hold = s.indexOf("\nhold_deployer\n");
-        int swap = s.indexOf("mv -f \"$OPT/orange.jar.new\" \"$OPT/orange.jar\"");
+        int swap = s.indexOf("mv -f \"$LAPTOP_JAR\" \"$OPT/orange.jar\"");
         int compose = s.indexOf("compose up -d --wait");
         assertThat(hold).isPositive();
         assertThat(swap).isPositive();
@@ -90,6 +147,49 @@ class DeployScriptsTest {
         // On a failed setup the EXIT trap starts the timer again.
         String trap = s.substring(s.indexOf("on_exit() {"), s.indexOf("trap on_exit EXIT"));
         assertThat(trap).contains("release_deployer");
+    }
+
+    @Test
+    void setupNeverFollowsALinkInOrangesHome() throws IOException {
+        String s = read(SETUP_SH);
+        // orange's directories go through orange-dirs.py only, releases among them.
+        assertThat(s).doesNotContainPattern("install -d -o orange");
+        assertThat(s).containsPattern("orange_dirs 0750 [^\\n]*\\\\\\n\\s*\"\\$HOME_DIR/releases\"");
+        assertThat(s).contains("orange_dirs 0750 \"$HOME_DIR\"\n", "\"$HOME_DIR/runs\" \"$HOME_DIR/worktrees\" \"$HOME_DIR/repos\" \"$HOME_DIR/logs\" \"$MIRROR_DIR\"");
+        // Root writes nothing into orange's home itself: no chown, chmod or redirect onto a path in it.
+        for (String line : s.split("\n")) {
+            String code = line.strip();
+            if (code.startsWith("#")) continue;
+            assertThat(code).as(line).doesNotContainPattern("(chown|chmod)[^|;&]*\\$(HOME_DIR|MIRROR_DIR)");
+            assertThat(code).as(line).doesNotContainPattern("(^|[^'])> ?\"\\$HOME_DIR");
+        }
+    }
+
+    @Test
+    void orangeDirsRefusesALinkOrAFile() throws Exception {
+        assumeTrue(runs(tmp, "python3", "--version") == 0, "python3 is not installed");
+        Path helper = DEPLOY.resolve("vps/orange-dirs.py");
+        String uid = String.valueOf(Files.getAttribute(tmp, "unix:uid"));
+        String gid = String.valueOf(Files.getAttribute(tmp, "unix:gid"));
+        Path home = Files.createDirectory(tmp.resolve("home"));
+        Path outside = Files.createDirectory(tmp.resolve("outside"));
+        Files.setPosixFilePermissions(outside, PosixFilePermissions.fromString("rwx------"));
+
+        // Made, and given the mode.
+        assertThat(runs(tmp, "python3", "-I", helper.toString(), uid, gid, "0750", home.resolve("releases").toString()))
+                .isZero();
+        assertThat(Files.isDirectory(home.resolve("releases"), java.nio.file.LinkOption.NOFOLLOW_LINKS)).isTrue();
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(home.resolve("releases"))))
+                .isEqualTo("rwxr-x---");
+
+        // A link where a directory should be: refused, and what it points at is left alone.
+        Path link = Files.createSymbolicLink(home.resolve("runs"), outside);
+        assertThat(runs(tmp, "python3", "-I", helper.toString(), uid, gid, "0755", link.toString())).isNotZero();
+        assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(outside))).isEqualTo("rwx------");
+
+        // A file where a directory should be: refused.
+        Path file = Files.writeString(home.resolve("logs"), "x");
+        assertThat(runs(tmp, "python3", "-I", helper.toString(), uid, gid, "0750", file.toString())).isNotZero();
     }
 
     @Test
@@ -125,6 +225,7 @@ class DeployScriptsTest {
         Path script = repo.resolve("deploy/deploy.sh");
         Files.copy(DEPLOY_SH, script);
         Files.setPosixFilePermissions(script, PosixFilePermissions.fromString("rwxr-xr-x"));
+        Files.writeString(repo.resolve(".gitignore"), "*.local\n");
         assertThat(git(repo, "add", "-A")).isZero();
         assertThat(git(repo, "commit", "-q", "-m", "first")).isZero();
         assertThat(git(repo, "remote", "add", "origin", origin.toString())).isZero();
@@ -142,6 +243,16 @@ class DeployScriptsTest {
         Files.writeString(script, "\n# edited\n", java.nio.file.StandardOpenOption.APPEND);
         assertThat(checkOnly(repo)).isNotZero();
         assertThat(git(repo, "checkout", "-q", "--", "deploy/deploy.sh")).isZero();
+        assertThat(checkOnly(repo)).isZero();
+
+        // An ignored file under orange/src: refused (it would go into the jar); ignored elsewhere: fine.
+        Files.createDirectories(repo.resolve("orange/src"));
+        Files.createDirectories(repo.resolve("orange/build"));
+        Files.writeString(repo.resolve("orange/build/out.local"), "z");
+        assertThat(checkOnly(repo)).isZero();
+        Files.writeString(repo.resolve("orange/src/secret.local"), "z");
+        assertThat(checkOnly(repo)).isNotZero();
+        Files.delete(repo.resolve("orange/src/secret.local"));
         assertThat(checkOnly(repo)).isZero();
 
         // A commit that is not pushed: refused.

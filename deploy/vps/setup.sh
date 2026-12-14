@@ -4,7 +4,9 @@
 # image's files under /opt/orange. Nothing host-specific is in this repo: the tailnet name and
 # addresses are read from the host itself.
 #
-# Environment (from deploy.sh): ORANGE_ZONE, the user's time zone for quiet hours and briefs.
+# Environment (from deploy.sh): ORANGE_ZONE, the user's time zone for quiet hours and briefs; with the jar it
+# uploaded as /opt/orange/orange.jar.laptop, ORANGE_JAR_SHA256 (the jar's) and ORANGE_DEPLOY_HEAD (the commit it
+# was built from), for the deploy record.
 set -euo pipefail
 
 OPT=/opt/orange
@@ -66,6 +68,7 @@ CHECK_DIR=
 DEB_DIR=
 DEPLOYER_HELD=0
 DEPLOYER_WAS_ACTIVE=0
+DEPLOYER_WANTED=0
 on_exit() {
   [ -z "$DROPIN" ] || rm -f "$DROPIN.new"
   [ -z "$SYSCHK" ] || docker rm -f "$SYSCHK" >/dev/null 2>&1 || true
@@ -84,7 +87,11 @@ trap on_exit EXIT
 # hold_deployer: the supervisor's timer stopped and its lock taken (waiting for a tick under way to end), so no deploy
 # swaps the jar, stops orange or needs Postgres while setup changes the host. release_deployer gives the lock back
 # and starts the timer again if it was running (the EXIT trap does, also after a failed setup).
+# The timer is wanted on the first install and whenever it was enabled; one the user disabled stays disabled.
 hold_deployer() {
+  if [ ! -f /etc/systemd/system/orange-deployer.timer ] || systemctl is-enabled -q orange-deployer.timer 2>/dev/null; then
+    DEPLOYER_WANTED=1
+  fi
   if systemctl is-active -q orange-deployer.timer 2>/dev/null; then DEPLOYER_WAS_ACTIVE=1; fi
   systemctl stop orange-deployer.timer 2>/dev/null || true
   DEPLOYER_HELD=1
@@ -110,7 +117,12 @@ stop_orange() {
 }
 
 [ "$(id -u)" = 0 ] || fail "run me as root"
-[ -f "$OPT/orange.jar.new" ] || [ -f "$OPT/orange.jar" ] || fail "no jar under $OPT"
+# The jar deploy.sh uploads goes under a name only setup uses (orange.jar.new is the supervisor's) and into place only
+# under the hold, checked against the sha256 deploy.sh computed.
+LAPTOP_JAR=$OPT/orange.jar.laptop
+LAPTOP_SHA=${ORANGE_JAR_SHA256:-}
+LAPTOP_HEAD=${ORANGE_DEPLOY_HEAD:-}
+[ -f "$LAPTOP_JAR" ] || [ -f "$OPT/orange.jar" ] || fail "no jar under $OPT"
 command -v docker >/dev/null && command -v java >/dev/null && command -v tailscale >/dev/null \
   || fail "docker, java and tailscale must be installed"
 # setup.sh and the supervisor are python3, flock and timeout as much as bash.
@@ -132,8 +144,14 @@ if ! id orange >/dev/null 2>&1; then
   useradd --system --create-home --home-dir "$HOME_DIR" --shell /usr/sbin/nologin orange
 fi
 usermod -aG docker orange
-install -d -o orange -g orange -m 0750 "$HOME_DIR" "$HOME_DIR/runs" "$HOME_DIR/worktrees" "$HOME_DIR/repos" "$HOME_DIR/logs" \
-  "$MIRROR_DIR"
+# orange owns its home and may have put a link or a file where one of these should be: root makes and changes them
+# only through orange-dirs.py, which refuses a link or a non-directory instead of following it.
+orange_dirs() { # orange_dirs <mode> <dir>...: orange's directories, never through a link
+  python3 -I "$OPT/deploy/orange-dirs.py" "$(id -u orange)" "$(id -g orange)" "$@" || fail "orange's directories: see above"
+}
+orange_dirs 0750 "$HOME_DIR"
+orange_dirs 0750 "$HOME_DIR/runs" "$HOME_DIR/worktrees" "$HOME_DIR/repos" "$HOME_DIR/logs" "$MIRROR_DIR" \
+  "$HOME_DIR/releases"
 install -d -o root -g root -m 0700 "$ETC"
 install -d -o root -g root -m 0755 "$ETC/ntfy"
 ORANGE_UID_GID="$(id -u orange):$(id -g orange)"
@@ -303,17 +321,16 @@ env.update({
     "ORANGE_RUNNER_MIRROR": "http://" + gw + ":" + os.environ["MIRROR_PORT"],
     "ORANGE_IMAGES_MIRROR_DIR": os.environ["MIRROR_DIR"],
     "ORANGE_IMAGES_MIRROR_CONTAINER": os.environ["MIRROR_CONTAINER"],
-    # (orange.deploy's paths are set below, once.)
+    # orange's self-deploy (R7 spec §5.4, §5.6): written every time, since they must be the supervisor's own paths
+    # (its RELEASES_IN and OPT/DEPLOYED).
+    "ORANGE_DEPLOY_RELEASES_DIR": h + "/releases",
+    "ORANGE_DEPLOY_DEPLOYED_FILE": "/opt/orange/DEPLOYED",
     # No OpenTelemetry collector here (the laptop's Grafana LGTM is for development).
     "MANAGEMENT_OTLP_METRICS_EXPORT_ENABLED": "false",
     "MANAGEMENT_OTLP_TRACING_EXPORT_ENABLED": "false",
     "MANAGEMENT_OTLP_LOGGING_EXPORT_ENABLED": "false",
     "MANAGEMENT_TRACING_EXPORT_ENABLED": "false",
 })
-# orange's self-deploy (R7 spec §5.4, §5.6): where it puts built jars for the supervisor and where the deployed
-# head is read. Written once: a value already in the file stays.
-env.setdefault("ORANGE_DEPLOY_RELEASES_DIR", h + "/releases")
-env.setdefault("ORANGE_DEPLOY_DEPLOYED_FILE", "/opt/orange/DEPLOYED")
 if os.environ["ORANGE_ZONE"]:
     env["ORANGE_NOTIFY_ZONE"] = os.environ["ORANGE_ZONE"]
 missing = [k for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ORANGE_GITHUB_TOKENS") if not env.get(k)]
@@ -404,12 +421,14 @@ fi
 
 say "the worker image"
 want=$(cat "$OPT/worker/orange-layer.Dockerfile" "$OPT/worker/entry" "$OPT/worker/build.sh" | sha256sum | cut -c1-16)
-have=$(cat "$HOME_DIR/.worker-inputs" 2>/dev/null || true)
+# What it was built from is root's (a file in orange's home could be a link root would write through); the build's
+# log is written by orange itself.
+have=$(cat "$ETC/worker-inputs" 2>/dev/null || true)
 if [ "$want" != "$have" ] || ! docker image inspect orange-worker:local >/dev/null 2>&1; then
   # As orange: the image's agent user gets orange's uid.
-  sudo -u orange -H bash -c "cd '$OPT/worker' && ./build.sh" \
-    > "$HOME_DIR/logs/worker-build.log" 2>&1 || fail "the worker image did not build: $HOME_DIR/logs/worker-build.log"
-  echo "$want" > "$HOME_DIR/.worker-inputs"
+  sudo -u orange -H bash -c "cd '$OPT/worker' && ./build.sh > '$HOME_DIR/logs/worker-build.log' 2>&1" \
+    || fail "the worker image did not build: $HOME_DIR/logs/worker-build.log"
+  echo "$want" > "$ETC/worker-inputs"
 fi
 
 say "the supervisor"
@@ -418,7 +437,7 @@ say "the supervisor"
 install -d -o root -g root -m 0755 "$OPT" "$OPT/releases"
 chown root:root "$OPT" "$OPT/releases"
 chmod 0755 "$OPT" "$OPT/releases"
-install -d -o orange -g orange -m 0750 "$HOME_DIR/releases"
+# (orange's releases directory is made with orange's others, above.)
 install -d -o root -g root -m 0700 "$DEPLOYER_STATE" "$DEPLOYER_STATE/dumps"
 install -d -o root -g root -m 0755 "$DEPLOY_LOG_DIR"
 touch "$DEPLOY_LOG_DIR/deploys.log"
@@ -429,18 +448,27 @@ install -o root -g root -m 0755 "$OPT/deploy/orange-deployer" "$DEPLOYER"
 install -o root -g root -m 0644 "$OPT/deploy/orange-deployer.service" /etc/systemd/system/orange-deployer.service
 install -o root -g root -m 0644 "$OPT/deploy/orange-deployer.timer" /etc/systemd/system/orange-deployer.timer
 systemctl daemon-reload
-# Started once setup no longer changes orange (release_deployer, below). Installed before orange starts, so the
-# new orange finds its releases directory.
-systemctl enable orange-deployer.timer >/dev/null 2>&1
-DEPLOYER_WAS_ACTIVE=1
+# Started once setup no longer changes orange (release_deployer, below), unless the user disabled it.
+if [ "$DEPLOYER_WANTED" = 1 ]; then
+  systemctl enable orange-deployer.timer >/dev/null 2>&1
+  DEPLOYER_WAS_ACTIVE=1
+else
+  echo "the supervisor's timer stays disabled, as it was (systemctl enable --now orange-deployer.timer turns it on)"
+fi
 
 say "orange"
 install -m 0644 "$OPT/deploy/orange.service" /etc/systemd/system/orange.service
 systemctl daemon-reload
 systemctl enable orange.service >/dev/null 2>&1
-if [ -f "$OPT/orange.jar.new" ]; then
+FROM_LAPTOP=0
+if [ -f "$LAPTOP_JAR" ]; then
+  [[ $LAPTOP_SHA =~ ^[0-9a-f]{64}$ ]] || fail "$LAPTOP_JAR came without its sha256 (ORANGE_JAR_SHA256): rerun deploy.sh"
+  [[ $LAPTOP_HEAD =~ ^[0-9a-f]{40}$ ]] || fail "$LAPTOP_JAR came without its head (ORANGE_DEPLOY_HEAD): rerun deploy.sh"
+  got=$(sha256sum "$LAPTOP_JAR" | cut -d' ' -f1)
+  [ "$got" = "$LAPTOP_SHA" ] || fail "$LAPTOP_JAR is not the jar deploy.sh sent (sha256 $got): rerun deploy.sh"
   [ -f "$OPT/orange.jar" ] && mv -f "$OPT/orange.jar" "$OPT/orange.jar.prev"
-  mv -f "$OPT/orange.jar.new" "$OPT/orange.jar"
+  mv -f "$LAPTOP_JAR" "$OPT/orange.jar"
+  FROM_LAPTOP=1
 fi
 chown root:root "$OPT/orange.jar"
 chmod 0644 "$OPT/orange.jar"
@@ -465,6 +493,26 @@ if ! healthy; then
     healthy || fail "the previous jar is not healthy either"
   fi
   fail "orange is not healthy"
+fi
+if [ "$FROM_LAPTOP" = 1 ]; then
+  # Still under the hold: the laptop's head is what runs now. Deploys orange had under way would put an older jar
+  # over it, so they are superseded, and their deploy hold goes (a rollback_failed deploy's stays until resumed);
+  # then the head goes into a laptop row (of no project: it counts for every project) and /opt/orange/DEPLOYED.
+  echo "the laptop deploy's record: ${LAPTOP_HEAD:0:7}"
+  docker exec -i "$PG_CONTAINER" psql -U orange -d orange -v ON_ERROR_STOP=1 -At -X -q -v head="$LAPTOP_HEAD" <<'SQL' \
+    || fail "orange runs ${LAPTOP_HEAD:0:7}, but its deploy record could not be written"
+BEGIN;
+UPDATE deploys SET status = 'superseded', note = 'a laptop deploy replaced it'
+WHERE status IN ('approved', 'verifying', 'building', 'built', 'draining', 'ready');
+DELETE FROM settings WHERE key = 'deploy_hold'
+  AND NOT EXISTS (SELECT 1 FROM deploys d WHERE d.status = 'rollback_failed' AND d.id::text = settings.value->>'deploy_id');
+INSERT INTO deploys (project_id, head_sha, status, note)
+VALUES (NULL, :'head', 'laptop', 'deployed from the laptop by deploy.sh');
+COMMIT;
+SQL
+  { (umask 022 && printf '%s\n' "$LAPTOP_HEAD" > "$OPT/DEPLOYED.new") && chown root:root "$OPT/DEPLOYED.new" \
+      && chmod 0644 "$OPT/DEPLOYED.new" && mv -f "$OPT/DEPLOYED.new" "$OPT/DEPLOYED"; } \
+    || fail "orange runs ${LAPTOP_HEAD:0:7}, but $OPT/DEPLOYED could not be written"
 fi
 
 say "the memory budget"
@@ -524,7 +572,7 @@ systemctl reload ssh.service 2>/dev/null || true
 
 # Done with the jar, orange and Postgres: the supervisor may tick again.
 release_deployer
-systemctl enable --now orange-deployer.timer >/dev/null 2>&1
+if [ "$DEPLOYER_WANTED" = 1 ]; then systemctl enable --now orange-deployer.timer >/dev/null 2>&1; fi
 
 say "checks"
 API_TOKEN=$(get ORANGE_API_TOKEN)
@@ -615,8 +663,13 @@ check "the mirror within 15 GB" within "$(within "$(bytes_of "$MIRROR_DIR")" 150
 check "sysbox's inner stores within 8 GB" within "$(within "$(bytes_of /var/lib/sysbox)" 8000000000)"
 
 # R7: the supervisor, its directories, and its way to Postgres.
-check "the supervisor's timer is active" active "$(systemctl is-active orange-deployer.timer 2>/dev/null || true)"
-check "the supervisor's timer is enabled" enabled "$(systemctl is-enabled orange-deployer.timer 2>/dev/null || true)"
+if [ "$DEPLOYER_WANTED" = 1 ]; then
+  check "the supervisor's timer is active" active "$(systemctl is-active orange-deployer.timer 2>/dev/null || true)"
+  check "the supervisor's timer is enabled" enabled "$(systemctl is-enabled orange-deployer.timer 2>/dev/null || true)"
+else
+  check "the supervisor's timer stays disabled, as the user left it" yes \
+    "$(systemctl is-enabled -q orange-deployer.timer 2>/dev/null && echo no || echo yes)"
+fi
 check "the supervisor script parses" yes "$(bash -n "$DEPLOYER" 2>/dev/null && echo yes || echo no)"
 check "the supervisor script is root's, 755" "root 755" "$(stat -c '%U %a' "$DEPLOYER" 2>&1 || true)"
 for spec in "$OPT:root 755" "$OPT/releases:root 755" "$OPT/orange.jar:root 644" "$HOME_DIR/releases:orange 750" \
