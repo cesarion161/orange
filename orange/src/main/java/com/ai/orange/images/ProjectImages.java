@@ -420,10 +420,10 @@ public class ProjectImages implements RunImages {
         if (row.isEmpty()) return new Resolved(HeadImage.NEEDED, row);
         HeadImage state = switch (row.get().status()) {
             case WorkerImage.READY -> HeadImage.READY;
-            // Only inputs that do not build are the head's gap. A build that ran out of transient tries (a
-            // registry or the network) is no fault of the task's: it is tried again, and the verify waits.
-            case WorkerImage.FAILED -> WorkerImage.DETERMINISTIC.equals(row.get().failureKind()) ? HeadImage.FAILED
-                    : rearm(row.get());
+            // Inputs that do not build are the head's gap. A build that ran out of transient tries (a registry or
+            // the network) is tried again once, and the verify waits; running out a second time is the head's gap
+            // too: the trouble may well be the fragment's own (a misspelled host), and a person must hear of it.
+            case WorkerImage.FAILED -> isGap(row.get()) ? HeadImage.FAILED : rearm(row.get());
             // Recorded but never queued (the queueing failed): queued again.
             case WorkerImage.BUILDING -> row.get().runId() == null ? HeadImage.NEEDED : HeadImage.PENDING;
             default -> HeadImage.PENDING;
@@ -432,11 +432,28 @@ public class ProjectImages implements RunImages {
     }
 
     /**
-     * An exhausted transient candidate goes back to {@code retrying}: its attempts start over and the first is
-     * {@link #CANDIDATE_REARM} away. The task waits for it; nothing counts.
+     * Whether a failed row is the head's gap: it failed for good, or it ran out of transient tries again after
+     * {@link #rearm} gave it another round.
+     */
+    static boolean isGap(WorkerImage row) {
+        return WorkerImage.FAILED.equals(row.status()) && (WorkerImage.DETERMINISTIC.equals(row.failureKind())
+                || row.notes().contains(REARMED));
+    }
+
+    /** The note on a row that {@link #rearm} gave another round. */
+    static final String REARMED = "orange: its transient tries ran out once; it was given another round";
+    /** What the head's gap says of a row that ran out of transient tries twice. */
+    static final String TWICE = "orange: the build failed with what looked like network trouble (transient "
+            + "failures twice in a row); check the hosts and URLs in .orange/worker.Dockerfile";
+
+    /**
+     * An exhausted transient candidate goes back to {@code retrying}, once: its attempts start over and the first
+     * is {@link #CANDIDATE_REARM} away. The task waits for it; nothing counts. This is a write on a read path
+     * ({@link #forHead}, {@link #imageFor(Run)}, {@link #imageGap}, the heir lookup of {@link #cancelled}); it
+     * is conditional, so whichever reads first re-arms the row and the others change nothing.
      */
     private HeadImage rearm(WorkerImage row) {
-        if (images.rearm(row.id(), OffsetDateTime.now().plus(CANDIDATE_REARM))) {
+        if (images.rearm(row.id(), OffsetDateTime.now().plus(CANDIDATE_REARM), REARMED)) {
             log.info("the build of {} ran out of tries without failing for good: trying again in {}", row.tag(),
                     CANDIDATE_REARM);
         }
@@ -531,9 +548,11 @@ public class ProjectImages implements RunImages {
 
     @Override
     public Optional<String> imageGap(Run run) {
-        return headRow(run).filter(r -> WorkerImage.FAILED.equals(r.status())
-                        && WorkerImage.DETERMINISTIC.equals(r.failureKind()))
-                .map(r -> r.logTail() == null || r.logTail().isBlank() ? "(no build log)" : r.logTail());
+        return headRow(run).filter(ProjectImages::isGap).map(r -> {
+            String tail = r.logTail() == null || r.logTail().isBlank() ? "(no build log)" : r.logTail();
+            // Last, so that the end of the output, which is what the gap keeps, says it.
+            return WorkerImage.DETERMINISTIC.equals(r.failureKind()) ? tail : tail.stripTrailing() + "\n" + TWICE;
+        });
     }
 
     /** For a task's verify: the row of the inputs its head asks for, when they are not the current image's. */

@@ -296,16 +296,13 @@ class CandidateIT {
     }
 
     @Test
-    void anExhaustedTransientCandidateIsTriedAgainAndCountsNothing() throws Exception {
+    void anExhaustedTransientCandidateIsTriedAgainOnceThenIsTheTasksGap() throws Exception {
         Fixture f = project();
         Task t = task(f, "RUN echo \"Temporary failure resolving 'deb.debian.org'\" && exit 100");
         await("the candidate waits for another try", () -> candidateOf(f, t)
                 .filter(i -> WorkerImage.RETRYING.equals(i.status())).isPresent());
         WorkerImage row = candidateOf(f, t).orElseThrow();
-        // Its transient tries ran out (four attempts, as the builder would leave it).
-        dsl.update(WORKER_IMAGES).set(WORKER_IMAGES.STATUS, WorkerImage.FAILED)
-                .set(WORKER_IMAGES.FAILURE_KIND, WorkerImage.TRANSIENT).set(WORKER_IMAGES.ATTEMPTS, 4)
-                .setNull(WORKER_IMAGES.NEXT_ATTEMPT_AT).where(WORKER_IMAGES.ID.eq(row.id())).execute();
+        exhaustTransientTries(row);
 
         await("it is tried again", () -> images.findById(row.id())
                 .filter(i -> WorkerImage.RETRYING.equals(i.status()) && i.attempts() == 0).isPresent());
@@ -318,6 +315,27 @@ class CandidateIT {
         assertThat(runsOf(t, RunKind.VERIFY)).as("nothing is verified meanwhile").isEmpty();
         assertThat(evidence.findByTask(t.id())).noneMatch(e -> "image".equals(e.kind()));
         assertThat(projectImages.forHead(fresh(t), fresh(t).headSha(), Variant.PLAIN)).isEqualTo(HeadImage.PENDING);
+
+        // Its second round runs out too: that is the head's gap, and it counts, so a person hears of it.
+        exhaustTransientTries(row);
+        await("the task is sent back for a fix", () -> !runsOf(t, RunKind.CI_FIX).isEmpty());
+        assertThat(evidence.findByTask(t.id())).filteredOn(e -> "image".equals(e.kind())).singleElement()
+                .satisfies(e -> {
+                    assertThat(e.passed()).isFalse();
+                    assertThat(e.outputTail()).startsWith("the worker image does not build: ")
+                            .contains("transient failures twice in a row")
+                            .contains("check the hosts and URLs in .orange/worker.Dockerfile");
+                });
+        assertThat(fresh(t).failures()).isEqualTo(1);
+        assertThat(images.findById(row.id()).orElseThrow().status()).as("not tried a third time")
+                .isEqualTo(WorkerImage.FAILED);
+    }
+
+    /** The row's transient tries ran out (four attempts), as the builder would leave it. */
+    void exhaustTransientTries(WorkerImage row) {
+        dsl.update(WORKER_IMAGES).set(WORKER_IMAGES.STATUS, WorkerImage.FAILED)
+                .set(WORKER_IMAGES.FAILURE_KIND, WorkerImage.TRANSIENT).set(WORKER_IMAGES.ATTEMPTS, 4)
+                .setNull(WORKER_IMAGES.NEXT_ATTEMPT_AT).where(WORKER_IMAGES.ID.eq(row.id())).execute();
     }
 
     @Test

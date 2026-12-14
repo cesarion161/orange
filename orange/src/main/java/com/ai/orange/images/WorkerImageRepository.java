@@ -201,15 +201,19 @@ public class WorkerImageRepository {
 
     /**
      * A row that failed without failing for good (its transient tries ran out) is {@code retrying} again at
-     * {@code next}, its attempts starting over. False unless it was such a row.
+     * {@code next}, its attempts starting over, and {@code note} is added to its notes. Once only: false unless it
+     * was such a row and its notes do not hold {@code note} yet.
      */
-    public boolean rearm(UUID id, OffsetDateTime next) {
+    public boolean rearm(UUID id, OffsetDateTime next, String note) {
+        JSONB one = json(List.of(note));
         return dsl.update(WORKER_IMAGES)
                 .set(WORKER_IMAGES.STATUS, WorkerImage.RETRYING)
                 .set(WORKER_IMAGES.ATTEMPTS, 0)
                 .set(WORKER_IMAGES.NEXT_ATTEMPT_AT, next)
+                .set(WORKER_IMAGES.NOTES, DSL.field("{0} || {1}", JSONB.class, WORKER_IMAGES.NOTES, DSL.val(one)))
                 .where(WORKER_IMAGES.ID.eq(id).and(WORKER_IMAGES.STATUS.eq(WorkerImage.FAILED))
-                        .and(WORKER_IMAGES.FAILURE_KIND.isDistinctFrom(WorkerImage.DETERMINISTIC)))
+                        .and(WORKER_IMAGES.FAILURE_KIND.isDistinctFrom(WorkerImage.DETERMINISTIC))
+                        .and(DSL.condition("not ({0} @> {1})", WORKER_IMAGES.NOTES, DSL.val(one))))
                 .execute() > 0;
     }
 
