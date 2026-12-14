@@ -3,6 +3,7 @@ package com.ai.orange.chat;
 import com.ai.orange.inbox.InboxDecisions;
 import com.ai.orange.json.Json;
 import com.ai.orange.planner.PlanService;
+import com.ai.orange.project.WorkConventions;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Locale;
@@ -67,6 +68,14 @@ public final class CriticalActions {
         /** When the space item is a convention in force (status {@code active}): its key and value. */
         Optional<Convention> activeConvention(UUID spaceItemId);
 
+        /**
+         * The value in force of a project's own convention {@code key} (no session's), the project found by name
+         * or id as {@code orange_set} finds it; a missing node when it cannot be read. Empty when it has none.
+         */
+        default Optional<JsonNode> activeConvention(String project, String key) {
+            return Optional.empty();
+        }
+
         /** The attention item is a {@code project_proposed} item that is still open. */
         boolean isProjectProposal(UUID attentionId);
 
@@ -100,9 +109,14 @@ public final class CriticalActions {
     public record Convention(String key, JsonNode value) {}
 
     static final String EVIDENCE = "evidence";
-    /** The conventions that guard what reaches the user's repos: setting or dropping one waits for a tap. */
+    static final String EVIDENCE_DOCKER = "evidence-docker";
+    static final String RISK_PATHS = "risk-paths";
+    /**
+     * The conventions that guard what reaches the user's repos: dropping one waits for a tap. Not
+     * {@code evidence-docker}: dropping it takes Docker away from evidence again, which tightens.
+     */
     static final java.util.Set<String> GUARDS =
-            java.util.Set.of(EVIDENCE, "remote-push", "integration", "base-branch", "done", "review");
+            java.util.Set.of(EVIDENCE, "remote-push", "integration", "base-branch", "done", "review", RISK_PATHS);
     /** The most characters of one value a summary shows. */
     static final int MAX_VALUE = 300;
     /** The most commands of one list a summary shows. */
@@ -137,7 +151,7 @@ public final class CriticalActions {
                 case "orange_project_update" -> projectUpdate(args, lookups);
                 case "orange_accept" -> evidenceProposal(args, lookups);
                 case "orange_drop", "orange_done" -> activeGuard(tool, args, lookups);
-                case "orange_set" -> set(args);
+                case "orange_set" -> set(args, lookups);
                 case "orange_resolve" -> resolve(args, lookups);
                 case "orange_track" -> track(args, lookups);
                 default -> Verdict.NONE;
@@ -257,21 +271,59 @@ public final class CriticalActions {
                 + ": it falls back to the default");
     }
 
-    private static Verdict set(JsonNode args) {
+    private static Verdict set(JsonNode args, Lookups lookups) {
         String key = text(args, "key").toLowerCase(Locale.ROOT);
         JsonNode value = args == null ? null : args.get("value");
-        boolean typable = "base-branch".equals(key) || "done".equals(key);
+        if (RISK_PATHS.equals(key)) return riskPaths(args, value, lookups);
+        boolean typable = "base-branch".equals(key) || "done".equals(key) || EVIDENCE_DOCKER.equals(key);
         boolean critical = switch (key) {
             case EVIDENCE, "remote-push", "integration", "base-branch", "done" -> true;
             case "review" -> value != null && "never".equals(value.asText("").strip().toLowerCase(Locale.ROOT));
+            // Docker for evidence loosens a sandbox (R5 spec §7.1): only the user turns it on; off tightens.
+            case EVIDENCE_DOCKER -> dockerOn(value);
             default -> false;
         };
         if (!critical) return Verdict.NONE;
         String session = text(args, "session");
-        String to = EVIDENCE.equals(key) ? ":" + commands(value) : " to " + (value == null ? "nothing" : bounded(value));
+        String to = EVIDENCE.equals(key) ? ":" + commands(value)
+                : EVIDENCE_DOCKER.equals(key) ? " to true: its evidence commands run with Docker, in a sysbox container"
+                : " to " + (value == null ? "nothing" : bounded(value));
         String summary = "set " + key + " of project " + quote(text(args, "project"))
                 + (session.isEmpty() ? "" : " for session " + quote(session)) + to;
         return typable ? Verdict.typable(summary) : Verdict.of(summary);
+    }
+
+    /** Whether an {@code evidence-docker} value turns it on, read as {@code WorkConventions.evidenceDocker} reads it. */
+    private static boolean dockerOn(JsonNode value) {
+        if (value == null) return false;
+        return value.isBoolean() ? value.asBoolean() : "true".equalsIgnoreCase(value.asText("").strip());
+    }
+
+    /**
+     * {@code risk-paths} adds to the global guard paths (R5 spec §7.4): a value that keeps every entry in force
+     * acts at once; one that lacks any of them loosens a guard and waits for a tap. A value in force that cannot
+     * be read counts as having entries.
+     */
+    private static Verdict riskPaths(JsonNode args, JsonNode value, Lookups lookups) {
+        String project = text(args, "project");
+        Optional<JsonNode> active = project.isEmpty() ? Optional.empty()
+                : lookups.activeConvention(project, RISK_PATHS);
+        if (active.isEmpty()) return Verdict.NONE;
+        List<String> removed;
+        if (active.get().isMissingNode()) {
+            removed = null;
+        } else {
+            List<String> next = WorkConventions.riskPathList(value);
+            removed = WorkConventions.riskPathList(active.get()).stream().filter(p -> !next.contains(p)).toList();
+            if (removed.isEmpty()) return Verdict.NONE;
+        }
+        String session = text(args, "session");
+        return Verdict.of("set risk-paths of project " + quote(project)
+                + (session.isEmpty() ? "" : " for session " + quote(session)) + " to "
+                + (value == null ? "nothing" : bounded(value)) + ": it removes guard paths in force, "
+                + (removed == null ? "(the value in force could not be read)"
+                        : bounded(Json.mapper().valueToTree(removed)))
+                + "; diffs there are no longer reviewed for that");
     }
 
     private static Verdict resolve(JsonNode args, Lookups lookups) {

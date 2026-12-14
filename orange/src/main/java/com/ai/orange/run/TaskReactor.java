@@ -200,7 +200,7 @@ public class TaskReactor {
         boolean taskAsks = meta.path("review").asBoolean(false) || meta.path("risk").asBoolean(false);
         if (mode == ReviewPolicy.Mode.RISKY && taskAsks) return true;
         Optional<List<String>> changed = riskPaths.changed(worktrees.resolve(t.id()), worktrees.base(t.id()).ref(), head);
-        boolean risky = changed.map(riskPaths::anyRisky).orElse(true);
+        boolean risky = changed.map(c -> riskPaths.anyRisky(t.projectId(), c)).orElse(true);
         // A diff that cannot be read may change the image as well: it is reviewed, as it counts as risky.
         boolean imageInputs = changed.isEmpty() || !imageInputsTouched(t, head, changed).isEmpty();
         return ReviewPolicy.required(mode, taskAsks, risky, imageInputs);

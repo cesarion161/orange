@@ -3,6 +3,7 @@ package com.ai.orange.evidence;
 import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
+import com.ai.orange.images.ImageAsk;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.SpaceItem;
@@ -23,7 +24,8 @@ import org.springframework.stereotype.Component;
  * to accept, because these commands run their code (project-space spec decision 13). In container
  * mode orange first tries what it detected itself ({@link EvidenceTrials}, inbox spec §5.2): a trial
  * that passes puts the commands in force, one that fails or cannot run files or updates the item
- * ({@link #trialFailed}).
+ * ({@link #trialFailed}). While the project's {@code worker_image_failed} item is open, nothing is
+ * filed: without an image no evidence can run, and that item already says what to fix (R5 spec §6.4).
  */
 @Component
 public class EvidenceAsk {
@@ -34,9 +36,11 @@ public class EvidenceAsk {
     private final AttentionService attention;
     private final AttentionRepository attentionItems;
     private final SpaceRepository spaceItems;
+    private final ImageAsk imageAsk;
 
     public EvidenceAsk(SpaceService space, AttentionService attention, AttentionRepository attentionItems,
-                       SpaceRepository spaceItems) {
+                       SpaceRepository spaceItems, ImageAsk imageAsk) {
+        this.imageAsk = imageAsk;
         this.space = space;
         this.spaceItems = spaceItems;
         this.attention = attention;
@@ -57,11 +61,15 @@ public class EvidenceAsk {
      */
     public void trialFailed(Project project, EvidenceTrial trial) {
         if (project == null || trial == null || !Project.ACTIVE.equals(project.status())) return;
+        if (imageAsk.open(project.id())) return;
         String commands = String.join(", ", trial.commands());
         String head = EvidenceTrials.shortSha(trial.headSha());
         StringBuilder body = new StringBuilder("orange cannot tell when work in ").append(project.name())
                 .append(" is done: the project has no evidence commands, so its work is not verified or integrated.\n");
         String tail = trial.outputTail() == null ? "" : trial.outputTail().strip();
+        // The Docker hint is orange's own line: outside the output's fence.
+        boolean dockerHint = tail.endsWith(EvidenceTrials.DOCKER_HINT);
+        if (dockerHint) tail = tail.substring(0, tail.length() - EvidenceTrials.DOCKER_HINT.length()).strip();
         if (EvidenceTrial.FAILED.equals(trial.result())) {
             body.append("orange tried the commands it found in the repo (").append(commands)
                     .append(") on the head of its base (").append(head).append("), in a container, and they failed:\n");
@@ -72,6 +80,7 @@ public class EvidenceAsk {
         if (!tail.isEmpty()) {
             body.append(EvidenceTrial.FAILED.equals(trial.result()) ? "```\n" + tail + "\n```\n" : tail + ".\n");
         }
+        if (dockerHint) body.append(EvidenceTrials.DOCKER_HINT).append(".\n");
         body.append("Set the project's commands with orange_set: key \"evidence\", value a list such as [\"")
                 .append(trial.commands().isEmpty() ? "make test" : trial.commands().getFirst())
                 .append("\"]. orange tries them again when the base moves.")
@@ -122,6 +131,7 @@ public class EvidenceAsk {
      */
     public void ask(Project project, List<String> detected) {
         if (project == null || !Project.ACTIVE.equals(project.status())) return;
+        if (imageAsk.open(project.id())) return;
         if (attentionItems.findByKey(key(project)).isPresent()) return;
         StringBuilder body = new StringBuilder("orange cannot tell when work in ").append(project.name())
                 .append(" is done: the project has no evidence commands, so its work is not verified or integrated.\n");

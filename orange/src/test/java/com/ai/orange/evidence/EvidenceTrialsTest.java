@@ -56,11 +56,13 @@ class EvidenceTrialsTest {
     }
 
     @Test
-    void exit127SaysTheWorkerImageLacksTheTool() {
+    void exit127NamesTheFragment() {
+        assertThat(EvidenceTrials.EXIT_127)
+                .isEqualTo("the image lacks this tool: add it in .orange/worker.Dockerfile, or set worker-image");
         String tail = EvidenceTrials.failedTail(new com.ai.orange.run.EvidenceGap("tests", "pnpm test", 127,
                 "sh: pnpm: not found"));
-        assertThat(tail).startsWith("$ pnpm test  (exit 127: the worker image lacks this tool; build it with "
-                + "worker/build.sh --base <an image that has it>)").contains("pnpm: not found");
+        assertThat(tail).startsWith("$ pnpm test  (exit 127: the image lacks this tool: add it in "
+                + ".orange/worker.Dockerfile, or set worker-image)").contains("pnpm: not found");
         assertThat(EvidenceTrials.failedTail(new com.ai.orange.run.EvidenceGap("tests", "make test", 2, "x")))
                 .startsWith("$ make test  (exit 2)\n");
     }
@@ -72,5 +74,36 @@ class EvidenceTrialsTest {
         assertThat(EvidenceTrials.retried("cancelled")).isTrue();
         assertThat(EvidenceTrials.retried("container_unavailable")).isFalse();
         assertThat(EvidenceTrials.retried(null)).isFalse();
+    }
+
+    static final String NO_DOCKER = "org.testcontainers.DockerClientFactory: Could not find a valid Docker environment";
+
+    @Test
+    void dockerShapedFailureSuggestsEvidenceDocker(@org.junit.jupiter.api.io.TempDir java.nio.file.Path repo)
+            throws Exception {
+        java.nio.file.Files.createDirectories(repo.resolve("orange"));
+        java.nio.file.Files.writeString(repo.resolve("orange/build.gradle.kts"),
+                "dependencies { testImplementation(\"org.testcontainers:postgresql\") }\n");
+        assertThat(EvidenceTrials.dockerHint("FAILED\n" + NO_DOCKER + "\n", repo))
+                .contains("these tests need Docker; set evidence-docker to true to run them under sysbox");
+        assertThat(EvidenceTrials.dockerHint("sh: docker: not found", repo)).contains(EvidenceTrials.DOCKER_HINT);
+        assertThat(EvidenceTrials.dockerHint("1 test failed: expected 2", repo)).as("not Docker-shaped").isEmpty();
+
+        java.nio.file.Path compose = java.nio.file.Files.createTempDirectory("compose");
+        java.nio.file.Files.writeString(compose.resolve("Makefile"), "test:\n\tdocker-compose up -d && pytest\n");
+        assertThat(EvidenceTrials.dockerHint("sh: docker: not found", compose)).contains(EvidenceTrials.DOCKER_HINT);
+    }
+
+    @Test
+    void dockerShapedWithoutTestcontainersSaysNothing(@org.junit.jupiter.api.io.TempDir java.nio.file.Path repo)
+            throws Exception {
+        java.nio.file.Files.writeString(repo.resolve("build.gradle.kts"), "dependencies { testImplementation(\"junit\") }\n");
+        assertThat(EvidenceTrials.dockerHint(NO_DOCKER, repo)).isEmpty();
+        // A link is never followed, even to a file that names it.
+        java.nio.file.Path outside = java.nio.file.Files.createTempFile("pom", ".xml");
+        java.nio.file.Files.writeString(outside, "<artifactId>testcontainers</artifactId>");
+        java.nio.file.Files.createSymbolicLink(repo.resolve("pom.xml"), outside);
+        assertThat(EvidenceTrials.dockerHint(NO_DOCKER, repo)).isEmpty();
+        assertThat(EvidenceTrials.dockerHint(NO_DOCKER, null)).isEmpty();
     }
 }

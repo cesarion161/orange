@@ -72,7 +72,7 @@ public record StatusReport(String at, Pause pause, List<ProjectStatus> projects,
      */
     public record ProjectStatus(String id, String name, List<PlanLine> plans, Map<String, Integer> tasksByState,
                                 List<TaskLine> tasks, int integratedToday, List<Milestone> milestones,
-                                int openAttention) {
+                                int openAttention, ImageLine image) {
 
         public ProjectStatus {
             plans = plans == null ? List.of() : List.copyOf(plans);
@@ -80,6 +80,34 @@ public record StatusReport(String at, Pause pause, List<ProjectStatus> projects,
                     : Collections.unmodifiableMap(new LinkedHashMap<>(tasksByState));
             tasks = tasks == null ? List.of() : List.copyOf(tasks);
             milestones = milestones == null ? List.of() : List.copyOf(milestones);
+        }
+
+        /** A project whose image is not told. */
+        public ProjectStatus(String id, String name, List<PlanLine> plans, Map<String, Integer> tasksByState,
+                             List<TaskLine> tasks, int integratedToday, List<Milestone> milestones, int openAttention) {
+            this(id, name, plans, tasksByState, tasks, integratedToday, milestones, openAttention, null);
+        }
+    }
+
+    /**
+     * The worker image a project's runs start from (R5 spec §6.1), its plain variant.
+     *
+     * @param state          {@link #READY}, {@link #BUILDING}, {@link #FAILED} or {@link #DEFAULT}
+     * @param tag            the ready image's tag; null otherwise
+     * @param source         what it was picked from (convention, devcontainer, build_files); null unless ready
+     * @param baseRef        the image it was built on; null unless ready
+     * @param evidenceDocker the project's {@code evidence-docker} is on
+     * @param leftOut        what detection left out, each in a few words
+     */
+    public record ImageLine(String state, String tag, String source, String baseRef, boolean evidenceDocker,
+                            List<String> leftOut) {
+        public static final String READY = "ready";
+        public static final String BUILDING = "building";
+        public static final String FAILED = "failed";
+        public static final String DEFAULT = "default";
+
+        public ImageLine {
+            leftOut = leftOut == null ? List.of() : List.copyOf(leftOut);
         }
     }
 

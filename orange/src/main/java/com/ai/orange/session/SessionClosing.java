@@ -322,7 +322,7 @@ public class SessionClosing {
      */
     private boolean reviewRequired(Session s, Optional<List<String>> changed, boolean imageInputs) {
         ReviewPolicy.Mode mode = conventions.review(s.projectId(), s.id());
-        boolean risky = changed.map(riskPaths::anyRisky).orElse(true);
+        boolean risky = changed.map(c -> riskPaths.anyRisky(s.projectId(), c)).orElse(true);
         return ReviewPolicy.required(mode, false, risky, imageInputs);
     }
 

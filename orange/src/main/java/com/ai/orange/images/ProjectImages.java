@@ -251,6 +251,12 @@ public class ProjectImages implements RunImages {
         return current.map(WorkerImage::tag);
     }
 
+    /** The tag {@link #imageFor} would give, its use not recorded: what a trial is keyed by. */
+    public Optional<String> currentTag(UUID projectIdOrNull, Variant v) {
+        if (projectIdOrNull == null || !containers.enabled()) return Optional.empty();
+        return images.current(projectIdOrNull, v).map(WorkerImage::tag);
+    }
+
     /** Whether the project's runs of this variant wait for an image (see {@link WorkerImageRepository#held}). */
     public boolean held(UUID projectId, Variant v) {
         return images.held(projectId, v);

@@ -1,5 +1,6 @@
 package com.ai.orange.project;
 
+import com.ai.orange.images.ImageDetector;
 import com.ai.orange.json.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -88,6 +89,7 @@ public class SpaceService {
         if (Conventions.GLOBAL_ONLY.contains(key.strip())) {
             throw new IllegalArgumentException(key.strip() + " is global only: set it under orange.conventions");
         }
+        refuseBadValue(key.strip(), value);
         lock(projectId);
         String status = author.initialStatus();
         UUID supersedes = null;
@@ -124,6 +126,23 @@ public class SpaceService {
                 SpaceItem.PROPOSED, SpaceItem.ORANGE, null, null, null);
     }
 
+    /**
+     * A value no convention of its key can hold: a {@code worker-image} must be an image reference or
+     * {@code default} ({@link ImageDetector#validConvention}), so a run never starts from what it refuses.
+     *
+     * @throws IllegalArgumentException saying why
+     */
+    static void refuseBadValue(String key, JsonNode value) {
+        if (!WorkConventions.WORKER_IMAGE.equals(key)) return;
+        if (value == null || !value.isTextual()) {
+            throw new IllegalArgumentException("worker-image must be an image reference (such as \"node:22\") or "
+                    + "\"default\"");
+        }
+        ImageDetector.validConvention(value.asText().strip()).ifPresent(why -> {
+            throw new IllegalArgumentException("worker-image refused: " + why);
+        });
+    }
+
     /** Makes a proposal active. A proposed convention replaces the active value of its key. */
     @Transactional
     public SpaceItem accept(UUID id) {
@@ -134,6 +153,7 @@ public class SpaceService {
             throw new IllegalArgumentException("only a proposal can be accepted; this item is " + item.status());
         }
         if (SpaceItem.CONVENTION.equals(item.kind())) {
+            refuseBadValue(item.key(), Conventions.value(item));
             items.activeConvention(item.projectId(), item.sessionId(), item.key())
                     .ifPresent(old -> items.setStatus(old.id(), Set.of(SpaceItem.ACTIVE), SpaceItem.SUPERSEDED));
         } else if (item.supersedesId() != null

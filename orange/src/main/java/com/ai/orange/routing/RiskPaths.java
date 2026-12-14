@@ -1,18 +1,25 @@
 package com.ai.orange.routing;
 
+import com.ai.orange.project.WorkConventions;
 import com.ai.orange.worktree.Git;
+import java.nio.file.FileSystems;
 import java.nio.file.Path;
+import java.nio.file.PathMatcher;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
- * Whether a diff touches {@code orange.routing.risk.paths}, which makes work risky enough for a
- * review under the {@code risky} convention (remote-first spec §7.3). A diff that cannot be read
- * counts as risky: one review too many is cheaper than one skipped that was due.
+ * Whether a diff touches {@code orange.routing.risk.paths}, or the project's own {@code risk-paths}
+ * convention, which adds to them (R5 spec §7.4); that makes work risky enough for a review under the
+ * {@code risky} convention (remote-first spec §7.3). A diff that cannot be read counts as risky: one
+ * review too many is cheaper than one skipped that was due. So does a project entry that is not a glob.
  */
 @Component
 public class RiskPaths {
@@ -20,9 +27,17 @@ public class RiskPaths {
     private static final Logger log = LoggerFactory.getLogger(RiskPaths.class);
 
     private final RoutingTable routing;
+    /** A project's own globs ({@link WorkConventions#riskPaths}). */
+    private final Function<UUID, List<String>> projectPaths;
 
-    public RiskPaths(RoutingTable routing) {
+    @Autowired
+    public RiskPaths(RoutingTable routing, WorkConventions conventions) {
+        this(routing, conventions::riskPaths);
+    }
+
+    RiskPaths(RoutingTable routing, Function<UUID, List<String>> projectPaths) {
         this.routing = routing;
+        this.projectPaths = projectPaths;
     }
 
     /**
@@ -31,13 +46,29 @@ public class RiskPaths {
      * since does not count. Renames count by both their paths, and names are read raw (NUL-separated),
      * so a move out of a risk path or a quoted non-ASCII name is not missed.
      */
-    public boolean touches(Path repo, String from, String to) {
-        return changed(repo, from, to).map(names -> names.stream().anyMatch(routing::isRiskPath)).orElse(true);
+    public boolean touches(UUID projectIdOrNull, Path repo, String from, String to) {
+        return changed(repo, from, to).map(names -> anyRisky(projectIdOrNull, names)).orElse(true);
     }
 
-    /** Whether one of {@code paths} is a risk path. */
-    public boolean anyRisky(List<String> paths) {
-        return paths.stream().anyMatch(routing::isRiskPath);
+    /** Whether one of {@code paths} is a risk path: a global one, or one of the project's (none for no project). */
+    public boolean anyRisky(UUID projectIdOrNull, List<String> paths) {
+        if (paths.stream().anyMatch(routing::isRiskPath)) return true;
+        if (projectIdOrNull == null || paths.isEmpty()) return false;
+        List<PathMatcher> own = new java.util.ArrayList<>();
+        for (String glob : projectPaths.apply(projectIdOrNull)) {
+            try {
+                own.add(FileSystems.getDefault().getPathMatcher("glob:" + glob));
+            } catch (RuntimeException e) {
+                log.warn("risk-paths of project {}: {} is not a glob ({}): counting every path as risky",
+                        projectIdOrNull, glob, e.getMessage());
+                return true;
+            }
+        }
+        return paths.stream().anyMatch(p -> {
+            Path plain = Path.of(p);
+            Path rooted = Path.of("/" + p);
+            return own.stream().anyMatch(m -> m.matches(plain) || m.matches(rooted));
+        });
     }
 
     /**

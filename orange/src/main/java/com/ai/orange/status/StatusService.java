@@ -10,12 +10,18 @@ import com.ai.orange.attention.AttentionItem;
 import com.ai.orange.brief.BriefProperties;
 import com.ai.orange.brief.BriefSnapshot.Milestone;
 import com.ai.orange.brief.MilestoneTracks;
+import com.ai.orange.harness.container.ContainerRuntime;
+import com.ai.orange.images.WorkerImage;
+import com.ai.orange.images.WorkerImage.Variant;
+import com.ai.orange.images.WorkerImageRepository;
 import com.ai.orange.notify.NotifyProperties;
 import com.ai.orange.planner.Plan;
 import com.ai.orange.planner.PlanRepository;
 import com.ai.orange.project.Project;
+import com.ai.orange.project.WorkConventions;
 import com.ai.orange.run.RunStatus;
 import com.ai.orange.run.SchedulerPause;
+import com.ai.orange.status.StatusReport.ImageLine;
 import com.ai.orange.status.StatusReport.Pause;
 import com.ai.orange.status.StatusReport.PlanLine;
 import com.ai.orange.status.StatusReport.ProjectStatus;
@@ -63,15 +69,57 @@ public class StatusService {
     private final MilestoneTracks tracks;
     private final BriefProperties brief;
     private final NotifyProperties notify;
+    private final WorkerImageRepository images;
+    private final WorkConventions work;
+    private final ContainerRuntime containers;
 
     public StatusService(DSLContext dsl, SchedulerPause pause, PlanRepository plans, MilestoneTracks tracks,
-                         BriefProperties brief, NotifyProperties notify) {
+                         BriefProperties brief, NotifyProperties notify, WorkerImageRepository images,
+                         WorkConventions work, ContainerRuntime containers) {
+        this.images = images;
+        this.work = work;
+        this.containers = containers;
         this.dsl = dsl;
         this.pause = pause;
         this.plans = plans;
         this.tracks = tracks;
         this.brief = brief;
         this.notify = notify;
+    }
+
+    /**
+     * The image a project's runs start from (R5 spec §6.1), its plain variant: the image its base asks for now,
+     * ready, building or failed; the default image when it asks for none, and always in process mode.
+     */
+    public ImageLine image(UUID projectId) {
+        if (!containers.enabled()) return new ImageLine(ImageLine.DEFAULT, null, null, null, false, List.of());
+        boolean docker = work.evidenceDocker(projectId);
+        Optional<WorkerImage> wanted = images.wanted(projectId, Variant.PLAIN);
+        if (wanted.isEmpty()) return new ImageLine(ImageLine.DEFAULT, null, null, null, docker, List.of());
+        WorkerImage w = wanted.get();
+        return switch (w.status()) {
+            case WorkerImage.READY -> new ImageLine(ImageLine.READY, w.tag(), w.source(), w.baseRef(), docker,
+                    leftOut(w.notes()));
+            case WorkerImage.FAILED -> new ImageLine(ImageLine.FAILED, null, null, null, docker, List.of());
+            default -> new ImageLine(ImageLine.BUILDING, null, null, null, docker, List.of());
+        };
+    }
+
+    /** {@link #image} in words ({@link StatusText#imageLine}), for {@code orange_project}. */
+    @Transactional(readOnly = true)
+    public String imageLine(UUID projectId) {
+        return StatusText.imageLine(image(projectId));
+    }
+
+    /** The notes that say what detection left out, each as what it left out ({@code snake (rust)}). */
+    static List<String> leftOut(List<String> notes) {
+        if (notes == null) return List.of();
+        List<String> out = new ArrayList<>();
+        for (String n : notes) {
+            int at = n == null ? -1 : n.indexOf(" is left out");
+            if (at > 0) out.add(n.substring(0, at));
+        }
+        return out;
     }
 
     private record TaskRow(UUID id, UUID projectId, String title, TaskStatus status, UUID milestoneId,
@@ -159,7 +207,7 @@ public class StatusService {
                             .filter(x -> x.id().equals(current.toString())).map(Milestone::text).findFirst())));
             projects.add(new ProjectStatus(id.toString(), p.getValue(), planLines.getOrDefault(id, List.of()),
                     counts(rows), lines, integratedToday.getOrDefault(id, 0), own,
-                    attentionByProject.getOrDefault(id, 0)));
+                    attentionByProject.getOrDefault(id, 0), image(id)));
         }
         projects.sort(Comparator.comparingInt(StatusService::rank)
                 .thenComparing(ProjectStatus::name, String.CASE_INSENSITIVE_ORDER));

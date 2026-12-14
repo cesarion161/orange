@@ -241,4 +241,30 @@ class TypedCommandsTest {
                 new TypedCommands.Turn(List.of("track me/site"), PROJECT, "web"), Set.of()))
                 .as("a track is not an attach").isFalse();
     }
+
+    static final String DOCKER = "{\"project\":\"web\",\"key\":\"evidence-docker\",\"value\":true}";
+
+    @Test
+    void setEvidenceDockerIsTyped() {
+        assertThat(typed("orange_set", DOCKER, "set evidence-docker to true")).isTrue();
+        assertThat(typed("orange_set", DOCKER, "Set evidence-docker of web to true.")).isTrue();
+        assertThat(typed("orange_set", DOCKER, "please set evidence-docker for project web to `true`")).isTrue();
+        assertThat(typed("orange_set", "{\"project\":\"web\",\"key\":\"evidence-docker\",\"value\":\"true\"}",
+                "set evidence-docker in web to true")).isTrue();
+        assertThat(typed("orange_set", DOCKER, "set evidence-docker to false")).as("another value").isFalse();
+        assertThat(typed("orange_set", DOCKER, "should I set evidence-docker to true?")).as("a question").isFalse();
+        assertThat(typed("orange_set", "{\"project\":\"web\",\"key\":\"evidence-docker\",\"value\":true,"
+                + "\"session\":\"s1\"}", "set evidence-docker to true")).as("a session override").isFalse();
+        assertThat(typed("orange_set", "{\"project\":\"web\",\"key\":\"evidence-docker\",\"value\":false}",
+                "set evidence-docker to true")).as("the call sets false").isFalse();
+    }
+
+    @Test
+    void setEvidenceDockerOfAnotherProjectIsNot() {
+        assertThat(typed("orange_set", DOCKER, "set evidence-docker of api to true")).isFalse();
+        assertThat(typed("orange_set", "{\"project\":\"api\",\"key\":\"evidence-docker\",\"value\":true}",
+                "set evidence-docker to true")).as("the chat's project is web").isFalse();
+        assertThat(typed("orange_set", "{\"project\":\"api\",\"key\":\"evidence-docker\",\"value\":true}",
+                "set evidence-docker of api to true")).as("named").isTrue();
+    }
 }

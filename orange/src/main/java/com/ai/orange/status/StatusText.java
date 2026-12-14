@@ -4,6 +4,7 @@ import com.ai.orange.brief.BriefSnapshot.Milestone;
 import com.ai.orange.brief.MilestoneTracks;
 import com.ai.orange.brief.OnTrack;
 import com.ai.orange.planner.Plan;
+import com.ai.orange.status.StatusReport.ImageLine;
 import com.ai.orange.status.StatusReport.PlanLine;
 import com.ai.orange.status.StatusReport.ProjectStatus;
 import com.ai.orange.status.StatusReport.TaskLine;
@@ -90,6 +91,7 @@ public final class StatusText {
             out.append('\n');
             taskLines(out, p.tasks());
             for (Milestone m : p.milestones()) out.append("  ").append(milestoneLine(m)).append('\n');
+            if (p.image() != null) out.append("  ").append(imageLine(p.image())).append('\n');
             if (p.openAttention() > 0) {
                 out.append("  waiting for you: ").append(p.openAttention()).append(p.openAttention() == 1 ? " item" : " items")
                         .append('\n');
@@ -100,6 +102,22 @@ public final class StatusText {
             taskLines(out, r.unplaced());
         }
         return out.toString().stripTrailing();
+    }
+
+    /**
+     * {@code image: <tag> (<source>: <base ref>)[, evidence-docker][; left out: <notes>]}, or {@code image: default}
+     * (with {@code , evidence-docker} when it is on), or {@code image: building} / {@code image: failed (see the item)}.
+     */
+    public static String imageLine(ImageLine i) {
+        String docker = i.evidenceDocker() ? ", evidence-docker" : "";
+        return switch (i.state()) {
+            case ImageLine.BUILDING -> "image: building";
+            case ImageLine.FAILED -> "image: failed (see the item)";
+            case ImageLine.READY -> "image: " + one(i.tag()) + " (" + one(i.source()) + ": " + one(i.baseRef()) + ")"
+                    + docker + (i.leftOut().isEmpty() ? ""
+                            : "; left out: " + String.join(", ", i.leftOut().stream().map(StatusText::one).toList()));
+            default -> "image: default" + docker;
+        };
     }
 
     private static String planWords(String status) {

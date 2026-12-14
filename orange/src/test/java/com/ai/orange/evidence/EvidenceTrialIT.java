@@ -11,6 +11,13 @@ import com.ai.orange.attention.AttentionRepository;
 import com.ai.orange.attention.AttentionService;
 import com.ai.orange.harness.FakeClaude;
 import com.ai.orange.harness.container.ContainerTestSupport;
+import com.ai.orange.images.ImageAsk;
+import com.ai.orange.images.ImageBuilder;
+import com.ai.orange.images.ImageInputs;
+import com.ai.orange.images.ProjectImages;
+import com.ai.orange.images.WorkerImage;
+import com.ai.orange.images.WorkerImage.Variant;
+import com.ai.orange.images.WorkerImageRepository;
 import com.ai.orange.planner.PlanApproval;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectCreation;
@@ -26,6 +33,9 @@ import com.ai.orange.repo.RepoKey;
 import com.ai.orange.repo.RepoRepository;
 import com.ai.orange.run.EvidenceRunner;
 import com.ai.orange.run.Run;
+import com.ai.orange.run.RunFootprints;
+import com.ai.orange.run.RunHolds;
+import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunResult;
 import com.ai.orange.run.RunStatus;
@@ -43,6 +53,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.jooq.DSLContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -76,6 +87,9 @@ class EvidenceTrialIT {
         r.add("orange.repos.github-url", GITHUB::url);
         // Every sweep looks at the base again.
         r.add("orange.evidence.trial-recheck", () -> "0s");
+        // Project images (R5) are built on the host, with the test layer.
+        r.add("orange.images.builder", () -> "host");
+        r.add("orange.images.layer", () -> "worker-test/orange-layer.Dockerfile");
     }
 
     @Autowired EvidenceTrials trials;
@@ -96,11 +110,32 @@ class EvidenceTrialIT {
     @Autowired SchedulerPause pause;
     @Autowired DSLContext dsl;
     @Autowired ApplicationEvents events;
+    @Autowired ProjectImages projectImages;
+    @Autowired ImageBuilder builder;
+    @Autowired WorkerImageRepository images;
+    @Autowired ImageAsk imageAsk;
+    @Autowired RunHolds holds;
+    @Autowired RunFootprints footprints;
     @MockitoSpyBean RunWorkspaces workspaces;
+
+    /** Only a project image has it: the fragment writes it. */
+    static final String MARKER = "/opt/orange/project-marker";
+    static final String MARKED = "RUN mkdir -p /opt/orange && touch " + MARKER;
 
     @BeforeEach
     void unpause() {
         pause.resume();
+    }
+
+    @AfterEach
+    void removeImages() {
+        for (WorkerImage i : images.findAll()) {
+            try {
+                ContainerTestSupport.docker("image", "rm", "--force", i.tag());
+            } catch (RuntimeException ignored) {
+                // never built
+            }
+        }
     }
 
     record Fixture(Project project, Repo repo, RepoKey key) {}
@@ -458,5 +493,103 @@ class EvidenceTrialIT {
                 throw new IllegalStateException(e);
             }
         }
+    }
+
+    // ─────────────────────────── R5: trials keyed by image ───────────────────────────
+
+    /** The project's base image of this variant whose build is queued. */
+    WorkerImage queuedBuild(Project p, Variant v) {
+        return images.findAll().stream()
+                .filter(i -> i.projectId().equals(p.id()) && i.taskId() == null && i.variant() == v
+                        && WorkerImage.BUILDING.equals(i.status()) && i.runId() != null
+                        && runs.findById(i.runId()).orElseThrow().status() == RunStatus.QUEUED)
+                .findFirst().orElseThrow(() -> new AssertionError("no " + v.dbValue() + " build of " + p.name()));
+    }
+
+    WorkerImage build(WorkerImage queued) {
+        builder.execute(claim(queued.runId()));
+        return images.findById(queued.id()).orElseThrow();
+    }
+
+    @Test
+    void settingWorkerImageRunsTheTrialAgain() {
+        Fixture f = project("test -f " + MARKER);
+        GITHUB.commit(f.key(), "main", ImageInputs.FRAGMENT, MARKED + "\n");
+        String head = GITHUB.head(f.key(), "main");
+        UUID id = f.project().id();
+
+        // On the default image the marker is not there: the trial fails.
+        UUID first = trials.request(id).orElseThrow();
+        execute(first);
+        EvidenceTrial failed = trialRows.findByRun(first).orElseThrow();
+        assertThat(failed.result()).isEqualTo(EvidenceTrial.FAILED);
+        assertThat(failed.imageTag()).as("the default image").isNull();
+        assertThat(trials.request(id)).as("the same head on the same image is judged once").isEmpty();
+
+        spaceService.setConvention(id, null, WorkConventions.WORKER_IMAGE,
+                com.fasterxml.jackson.databind.node.TextNode.valueOf(ContainerTestSupport.image()),
+                SpaceService.Author.USER);
+        // What the convention's change does with the run loop on.
+        projectImages.ensure(id);
+        assertThat(trials.request(id)).as("its image is not built yet: no trial").isEmpty();
+        WorkerImage built = build(queuedBuild(f.project(), Variant.PLAIN));
+        assertThat(built.status()).as(built.logTail()).isEqualTo(WorkerImage.READY);
+
+        UUID second = trials.request(id).orElseThrow();
+        EvidenceTrial again = trialRows.findByRun(second).orElseThrow();
+        assertThat(again.id()).isNotEqualTo(failed.id());
+        assertThat(again.headSha()).isEqualTo(head);
+        assertThat(again.imageTag()).isEqualTo(built.tag());
+        RunResult result = execute(second);
+
+        assertThat(result.status()).as(String.valueOf(result.reason())).isEqualTo(RunStatus.SUCCEEDED);
+        assertThat(trialRows.findByRun(second).orElseThrow().result()).isEqualTo(EvidenceTrial.PASSED);
+        assertThat(work.evidence(id, null)).extracting(EvidenceProperties.Command::command).containsExactly("make test");
+    }
+
+    @Test
+    void settingEvidenceDockerQueuesATrialOnTheDockerImage() {
+        Fixture f = project("exit 0");
+        UUID id = f.project().id();
+
+        spaceService.setConvention(id, null, WorkConventions.EVIDENCE_DOCKER,
+                com.fasterxml.jackson.databind.node.BooleanNode.TRUE, SpaceService.Author.USER);
+        projectImages.ensure(id);
+        WorkerImage queued = queuedBuild(f.project(), Variant.DOCKER);
+        assertThat(trials.request(id)).as("no trial until the docker image is ready").isEmpty();
+        assertThat(trialRows.latest(id, f.repo().id())).isEmpty();
+
+        // Not built here: on the default base (Debian) the test layer's apk is missing, so the docker variant of a
+        // project that asks for the default image fails to build in tests. Its record is made ready as a build
+        // would make it, tag and all.
+        images.ready(queued.id(), "sha256:" + "0".repeat(64));
+        WorkerImage built = images.findById(queued.id()).orElseThrow();
+        assertThat(built.status()).isEqualTo(WorkerImage.READY);
+
+        UUID runId = trials.request(id).orElseThrow();
+        EvidenceTrial trial = trialRows.findByRun(runId).orElseThrow();
+        assertThat(trial.imageTag()).isEqualTo(built.tag()).contains(":docker-");
+        // Its verify waits for sysbox, which tests do not have: no result appears.
+        var run = runs.findById(runId).orElseThrow();
+        assertThat(holds.held(new RunRepository.QueuedRun(runId, RunKind.EVIDENCE_TRIAL, run.priority(),
+                run.queuedAt(), id), footprints.of(RunKind.EVIDENCE_TRIAL, true))).hasValue(RunHolds.SYSBOX_MISSING);
+        assertThat(trialRows.findByRun(runId).orElseThrow().result()).isEqualTo(EvidenceTrial.RUNNING);
+    }
+
+    @Test
+    void noEvidenceMissingWhileTheImageItemIsOpen() {
+        Fixture f = project("exit 0");
+        GITHUB.commit(f.key(), "main", ImageInputs.FRAGMENT, "RUN exit 3\n");
+        UUID id = f.project().id();
+        spaceService.setConvention(id, null, WorkConventions.WORKER_IMAGE,
+                com.fasterxml.jackson.databind.node.TextNode.valueOf(ContainerTestSupport.image()),
+                SpaceService.Author.USER);
+        projectImages.ensure(id);
+        assertThat(build(queuedBuild(f.project(), Variant.PLAIN)).status()).isEqualTo(WorkerImage.FAILED);
+        assertThat(imageAsk.open(id)).isTrue();
+
+        evidenceAsk.ask(f.project(), List.of("make test"));
+        assertThat(attention.findByKey(EvidenceAsk.key(f.project()))).as("the image item says what to fix").isEmpty();
+        assertThat(trials.request(id)).as("no image: no trial").isEmpty();
     }
 }

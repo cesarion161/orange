@@ -148,4 +148,32 @@ class StatusTextTest {
                 .contains("abcdef12").contains("Build auth").contains("Beta").contains("behind")
                 .contains("2 integrated today").contains("12345678").contains("No project");
     }
+
+    @Test
+    void theImageLineOfAReadyABuildingAndADefaultProject() {
+        StatusReport.ImageLine ready = new StatusReport.ImageLine(StatusReport.ImageLine.READY,
+                "orange-project-1234abcd:plain-0123456789abcdef", "build_files", "eclipse-temurin:27-jdk", true,
+                List.of("snake (rust)"));
+        assertThat(StatusText.imageLine(ready)).isEqualTo("image: orange-project-1234abcd:plain-0123456789abcdef "
+                + "(build_files: eclipse-temurin:27-jdk), evidence-docker; left out: snake (rust)");
+        assertThat(StatusText.imageLine(new StatusReport.ImageLine(StatusReport.ImageLine.READY, "t:1", "convention",
+                "node:22", false, List.of()))).isEqualTo("image: t:1 (convention: node:22)");
+        assertThat(StatusText.imageLine(new StatusReport.ImageLine(StatusReport.ImageLine.BUILDING, null, null, null,
+                false, List.of()))).isEqualTo("image: building");
+        assertThat(StatusText.imageLine(new StatusReport.ImageLine(StatusReport.ImageLine.FAILED, null, null, null,
+                false, List.of()))).isEqualTo("image: failed (see the item)");
+        assertThat(StatusText.imageLine(new StatusReport.ImageLine(StatusReport.ImageLine.DEFAULT, null, null, null,
+                false, List.of()))).isEqualTo("image: default");
+
+        ProjectStatus p = new ProjectStatus("id", "sandbox", List.of(), Map.of(), List.of(), 0, List.of(), 0, ready);
+        String text = StatusText.text(new StatusReport("2026-11-16T10:00Z", null, List.of(p), 0, 0, 0, List.of()));
+        assertThat(text).contains("\n  image: orange-project-1234abcd:plain-0123456789abcdef (build_files: ");
+    }
+
+    @Test
+    void leftOutNotesAreWhatDetectionLeftOut() {
+        assertThat(StatusService.leftOut(List.of("the evidence command enters orange/",
+                "snake (rust) is left out: use .orange/worker.Dockerfile or set worker-image", "detected java in orange")))
+                .containsExactly("snake (rust)");
+    }
 }

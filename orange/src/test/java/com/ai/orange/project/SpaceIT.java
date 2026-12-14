@@ -144,6 +144,22 @@ class SpaceIT {
     }
 
     @Test
+    void aWorkerImageTheDetectorRefusesIsRefusedWhereverItIsSet() throws Exception {
+        Project p = project();
+        for (String bad : java.util.List.of("\"-v\"", "\"node 22\"", "\"orange-project-1234abcd:plain-x\"", "42", "\"\"")) {
+            assertThatThrownBy(() -> space.setConvention(p.id(), null, WorkConventions.WORKER_IMAGE, json(bad),
+                    Author.USER)).as(bad).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("worker-image");
+        }
+        assertThat(space.setConvention(p.id(), null, WorkConventions.WORKER_IMAGE, json("\"node:22\""), Author.USER)
+                .status()).isEqualTo(SpaceItem.ACTIVE);
+        // A proposal that slipped in with a refused value is not accepted either.
+        SpaceItem proposal = space.proposeConvention(p.id(), WorkConventions.WORKER_IMAGE, json("\"-it\""));
+        assertThatThrownBy(() -> space.accept(proposal.id())).isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("cannot start with '-'");
+    }
+
+    @Test
     void quietHoursAreGlobalOnly() throws Exception {
         Project p = project();
         assertThatThrownBy(() -> space.setConvention(p.id(), null, Conventions.QUIET_HOURS,
