@@ -122,7 +122,7 @@ public class ImageBuilder implements RunExecutor {
         this.tx = new TransactionTemplate(txManager);
         this.backend = hostBuilder()
                 ? new BuildBackend.HostBackend(containers, harness.runRoot())
-                : new BuildBackend.SysboxBackend(containers, runsProps.workerId());
+                : new BuildBackend.SysboxBackend(containers, runsProps.workerId(), harness.runRoot());
     }
 
     @Override
@@ -438,7 +438,8 @@ public class ImageBuilder implements RunExecutor {
                 built = backend.build(run, context, image.tag(), args(d), l -> line(run, seq, l));
             }
             if (Thread.currentThread().isInterrupted()) return new Stopped();
-            if (!built.ok()) return new Failed(built.logTail());
+            // An archive orange refused to load is the build's own doing: failed for good.
+            if (!built.ok()) return built.refused() ? new Refused(built.logTail()) : new Failed(built.logTail());
             line(run, seq, "orange: built " + image.tag() + "; running the smoke checks");
             SmokeChecks smoke = new SmokeChecks(containers, props.claudeVersion(), hostBuilder(), run.id(),
                     runsProps.workerId());

@@ -15,15 +15,18 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
@@ -44,8 +47,14 @@ public interface BuildBackend {
     /**
      * @param ok      whether the image is now in the host's Docker under its tag
      * @param logTail the last lines of the build's log
+     * @param refused orange refused what the build made (an image archive that names more than its tag): the
+     *                build failed for good
      */
-    record BuildResult(boolean ok, String logTail) {}
+    record BuildResult(boolean ok, String logTail, boolean refused) {
+        BuildResult(boolean ok, String logTail) {
+            this(ok, logTail, false);
+        }
+    }
 
     /**
      * The build arguments of each build: the devcontainer's for {@code Dockerfile.base}, orange's own (its pins
@@ -127,8 +136,10 @@ public interface BuildBackend {
     /**
      * In a sysbox container of the pinned builder image ({@code orange.runner.container.builder-image}): the
      * run network, the builder limits, no mounts, root of a user namespace. The context goes in on stdin, a
-     * fresh {@code dockerd} builds it and {@code docker save}s the image to stdout, which the host's
-     * {@code docker load} reads; the log comes on stderr.
+     * fresh {@code dockerd} builds it and {@code docker save}s the image to stdout, which orange writes to a file
+     * under the run's directory; the log comes on stderr. Only an archive that names exactly the tag it built
+     * ({@link ImageArchive}) is then given to the host's {@code docker load -i}: a build that escaped into its
+     * builder could otherwise overwrite any image of the host, orange's own default image among them.
      */
     final class SysboxBackend implements BuildBackend {
 
@@ -166,12 +177,17 @@ public interface BuildBackend {
         private static final Logger log = LoggerFactory.getLogger(SysboxBackend.class);
         private static final long DRAIN_MILLIS = 5_000;
 
+        /** The start of what orange says of an archive it refused: deterministic ({@link BuildFailures}). */
+        static final String REFUSED = "orange: refused: ";
+
         private final ContainerRuntime containers;
         private final String workerId;
+        private final Path runRoot;
 
-        SysboxBackend(ContainerRuntime containers, String workerId) {
+        SysboxBackend(ContainerRuntime containers, String workerId, Path runRoot) {
             this.containers = containers;
             this.workerId = workerId;
+            this.runRoot = runRoot;
         }
 
         /** The builder container of {@code runId}. */
@@ -198,28 +214,33 @@ public interface BuildBackend {
                 throws ContainerUnavailableException, InterruptedException {
             Log out = new Log(logLine);
             ContainerSpec spec = spec(run.id(), tag, args, containers.settings(), workerId);
+            Path archive = runRoot.resolve(run.id().toString()).resolve("image.tar").toAbsolutePath();
             Process builder = null;
             Process load = null;
             try {
+                try {
+                    Files.createDirectories(archive.getParent());
+                    Files.deleteIfExists(archive);
+                } catch (IOException e) {
+                    out.accept("orange: the image archive could not be written: " + e.getMessage());
+                    return new BuildResult(false, out.tail());
+                }
                 try {
                     builder = containers.systemCommand(spec, "/bin/sh").start();
                 } catch (IOException e) {
                     throw new ContainerUnavailableException("could not start the builder: " + e.getMessage(), e);
                 }
-                try {
-                    load = containers.client(List.of("load")).redirectErrorStream(true).start();
-                } catch (IOException e) {
-                    throw new ContainerUnavailableException("could not start docker load: " + e.getMessage(), e);
-                }
                 Thread errs = out.pump(builder.getErrorStream(), "build-log-" + run.id());
-                Thread loadOut = out.pump(load.getInputStream(), "build-load-" + run.id());
                 Process b = builder;
-                Process l = load;
+                AtomicBoolean spooled = new AtomicBoolean();
                 Thread image = Thread.ofVirtual().name("build-image-" + run.id()).start(() -> {
-                    try (InputStream from = b.getInputStream(); OutputStream to = l.getOutputStream()) {
+                    try (InputStream from = b.getInputStream();
+                         OutputStream to = Files.newOutputStream(archive, StandardOpenOption.CREATE_NEW,
+                                 StandardOpenOption.WRITE)) {
                         from.transferTo(to);
-                    } catch (IOException ignored) {
-                        // the builder or docker load went away; their exit codes say which
+                        spooled.set(true);
+                    } catch (IOException e) {
+                        out.accept("orange: the image archive could not be written: " + e.getMessage());
                     }
                 });
                 Thread context = Thread.ofVirtual().name("build-context-" + run.id()).start(() -> {
@@ -242,21 +263,54 @@ public interface BuildBackend {
                 int built = builder.waitFor();
                 context.join(DRAIN_MILLIS);
                 image.join(DRAIN_MILLIS);
-                if (built != 0) {
-                    kill(load);
-                    errs.join(DRAIN_MILLIS);
+                errs.join(DRAIN_MILLIS);
+                if (built != 0) return new BuildResult(false, out.tail());
+                if (image.isAlive() || !spooled.get()) {
+                    out.accept("orange: the image archive was not written whole");
                     return new BuildResult(false, out.tail());
                 }
+                Optional<String> refused = ImageArchive.refusal(archive, tag);
+                if (refused.isPresent()) {
+                    log.error("run {}: the builder's image archive for {} is refused, nothing was loaded: {}. A build "
+                            + "may have escaped into its builder: look at its log.", run.id(), tag, refused.get());
+                    out.accept(REFUSED + refused.get());
+                    return new BuildResult(false, out.tail(), true);
+                }
+                List<String> loaded = new ArrayList<>();
+                Log loadOut = new Log(line -> {
+                    synchronized (loaded) {
+                        loaded.add(line);
+                    }
+                    out.accept(line);
+                });
+                try {
+                    load = containers.client(List.of("load", "-i", archive.toString())).redirectErrorStream(true)
+                            .start();
+                } catch (IOException e) {
+                    throw new ContainerUnavailableException("could not start docker load: " + e.getMessage(), e);
+                }
+                try {
+                    load.getOutputStream().close();
+                } catch (IOException ignored) {
+                    // it reads the file, not stdin
+                }
+                Thread loadPump = loadOut.pump(load.getInputStream(), "build-load-" + run.id());
                 if (!load.waitFor(10, TimeUnit.MINUTES)) {
                     kill(load);
                     out.accept("orange: docker load did not end");
                     return new BuildResult(false, out.tail());
                 }
-                errs.join(DRAIN_MILLIS);
-                loadOut.join(DRAIN_MILLIS);
+                loadPump.join(DRAIN_MILLIS);
                 if (load.exitValue() != 0) {
                     out.accept("orange: docker load failed with exit code " + load.exitValue());
                     return new BuildResult(false, out.tail());
+                }
+                Optional<String> other = loadedOther(loaded, tag);
+                if (other.isPresent()) {
+                    log.error("run {}: docker load of {} reported {}: the archive named more than it was checked for",
+                            run.id(), tag, other.get());
+                    out.accept(REFUSED + "docker load reported " + other.get() + ", not " + tag);
+                    return new BuildResult(false, out.tail(), true);
                 }
                 return new BuildResult(true, out.tail());
             } catch (InterruptedException e) {
@@ -267,7 +321,27 @@ public interface BuildBackend {
                 kill(load);
                 // The client's end is not the container's.
                 containers.remove(spec.name());
+                try {
+                    Files.deleteIfExists(archive);
+                } catch (IOException e) {
+                    log.warn("run {}: could not delete {}: {}", run.id(), archive, e.toString());
+                }
             }
+        }
+
+        /** A {@code Loaded image: <name>} line of {@code docker load} that names something else than {@code tag}. */
+        static Optional<String> loadedOther(List<String> lines, String tag) {
+            synchronized (lines) {
+                for (String line : lines) {
+                    String l = line.strip();
+                    if (l.startsWith("Loaded image ID:")) return Optional.of(l);
+                    if (l.startsWith("Loaded image:")) {
+                        String name = l.substring("Loaded image:".length()).strip();
+                        if (!ImageArchive.isTag(name, tag)) return Optional.of(l);
+                    }
+                }
+            }
+            return Optional.empty();
         }
     }
 
