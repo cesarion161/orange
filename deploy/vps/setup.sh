@@ -43,6 +43,15 @@ MIRROR_DIR=$HOME_DIR/mirror
 MIRROR_CONFIG=$ETC/mirror.yml
 # The optional Docker Hub read-only token: put in orange.env, moved here, never in orange's environment.
 MIRROR_HUB=$ETC/mirror-hub.env
+# The supervisor (R7 spec §5.6, deploy/vps/orange-deployer): root's, ticked by its timer; it takes the same lock
+# setup.sh holds while it changes the host, and reaches Postgres through the container compose names.
+DEPLOYER=/usr/local/sbin/orange-deployer
+DEPLOYER_LOCK=/run/orange-deployer.lock
+DEPLOYER_STATE=/var/lib/orange-deployer
+DEPLOY_LOG_DIR=/var/log/orange
+PG_CONTAINER=orange-postgres-1
+# A tick takes up to its unit's TimeoutStartSec (1 h): setup waits that long for one to end, and a minute more.
+DEPLOYER_WAIT=3660
 
 say() { printf '\n== %s\n' "$*"; }
 fail() { printf 'setup: %s\n' "$*" >&2; exit 1; }
@@ -55,6 +64,8 @@ DROPIN=
 SYSCHK=
 CHECK_DIR=
 DEB_DIR=
+DEPLOYER_HELD=0
+DEPLOYER_WAS_ACTIVE=0
 on_exit() {
   [ -z "$DROPIN" ] || rm -f "$DROPIN.new"
   [ -z "$SYSCHK" ] || docker rm -f "$SYSCHK" >/dev/null 2>&1 || true
@@ -67,8 +78,30 @@ on_exit() {
     fi
     systemctl start orange.service 2>/dev/null || true
   fi
+  release_deployer || true
 }
 trap on_exit EXIT
+# hold_deployer: the supervisor's timer stopped and its lock taken (waiting for a tick under way to end), so no deploy
+# swaps the jar, stops orange or needs Postgres while setup changes the host. release_deployer gives the lock back
+# and starts the timer again if it was running (the EXIT trap does, also after a failed setup).
+hold_deployer() {
+  if systemctl is-active -q orange-deployer.timer 2>/dev/null; then DEPLOYER_WAS_ACTIVE=1; fi
+  systemctl stop orange-deployer.timer 2>/dev/null || true
+  DEPLOYER_HELD=1
+  exec 8>>"$DEPLOYER_LOCK"
+  if ! flock -n 8; then
+    echo "setup: waiting for the supervisor's tick to end (at most $DEPLOYER_WAIT s)"
+    flock -w "$DEPLOYER_WAIT" 8 || fail "the supervisor's tick did not end within $DEPLOYER_WAIT s"
+  fi
+}
+release_deployer() {
+  [ "$DEPLOYER_HELD" = 1 ] || return 0
+  DEPLOYER_HELD=0
+  exec 8>&-
+  if [ "$DEPLOYER_WAS_ACTIVE" = 1 ] && [ -f /etc/systemd/system/orange-deployer.timer ]; then
+    systemctl start orange-deployer.timer 2>/dev/null || true
+  fi
+}
 stop_orange() {
   if systemctl is-active -q orange.service 2>/dev/null; then
     ORANGE_STOPPED=1
@@ -80,6 +113,14 @@ stop_orange() {
 [ -f "$OPT/orange.jar.new" ] || [ -f "$OPT/orange.jar" ] || fail "no jar under $OPT"
 command -v docker >/dev/null && command -v java >/dev/null && command -v tailscale >/dev/null \
   || fail "docker, java and tailscale must be installed"
+# setup.sh and the supervisor are python3, flock and timeout as much as bash.
+if ! command -v python3 >/dev/null || ! command -v flock >/dev/null || ! command -v timeout >/dev/null; then
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 util-linux coreutils >/dev/null
+fi
+
+say "the supervisor holds still"
+hold_deployer
 
 TS_NAME=$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
 [ -n "$TS_NAME" ] || fail "tailscale has no name for this host (is it logged in, with MagicDNS on?)"
@@ -262,12 +303,17 @@ env.update({
     "ORANGE_RUNNER_MIRROR": "http://" + gw + ":" + os.environ["MIRROR_PORT"],
     "ORANGE_IMAGES_MIRROR_DIR": os.environ["MIRROR_DIR"],
     "ORANGE_IMAGES_MIRROR_CONTAINER": os.environ["MIRROR_CONTAINER"],
+    # (orange.deploy's paths are set below, once.)
     # No OpenTelemetry collector here (the laptop's Grafana LGTM is for development).
     "MANAGEMENT_OTLP_METRICS_EXPORT_ENABLED": "false",
     "MANAGEMENT_OTLP_TRACING_EXPORT_ENABLED": "false",
     "MANAGEMENT_OTLP_LOGGING_EXPORT_ENABLED": "false",
     "MANAGEMENT_TRACING_EXPORT_ENABLED": "false",
 })
+# orange's self-deploy (R7 spec §5.4, §5.6): where it puts built jars for the supervisor and where the deployed
+# head is read. Written once: a value already in the file stays.
+env.setdefault("ORANGE_DEPLOY_RELEASES_DIR", h + "/releases")
+env.setdefault("ORANGE_DEPLOY_DEPLOYED_FILE", "/opt/orange/DEPLOYED")
 if os.environ["ORANGE_ZONE"]:
     env["ORANGE_NOTIFY_ZONE"] = os.environ["ORANGE_ZONE"]
 missing = [k for k in ("CLAUDE_CODE_OAUTH_TOKEN", "ORANGE_GITHUB_TOKENS") if not env.get(k)]
@@ -366,6 +412,28 @@ if [ "$want" != "$have" ] || ! docker image inspect orange-worker:local >/dev/nu
   echo "$want" > "$HOME_DIR/.worker-inputs"
 fi
 
+say "the supervisor"
+# orange writes built jars to its releases (root reads them); the supervisor copies them into OPT/releases, which,
+# like OPT, only root may write (it refuses to deploy otherwise). Its state and the database dumps are root's alone.
+install -d -o root -g root -m 0755 "$OPT" "$OPT/releases"
+chown root:root "$OPT" "$OPT/releases"
+chmod 0755 "$OPT" "$OPT/releases"
+install -d -o orange -g orange -m 0750 "$HOME_DIR/releases"
+install -d -o root -g root -m 0700 "$DEPLOYER_STATE" "$DEPLOYER_STATE/dumps"
+install -d -o root -g root -m 0755 "$DEPLOY_LOG_DIR"
+touch "$DEPLOY_LOG_DIR/deploys.log"
+chown root:root "$DEPLOY_LOG_DIR/deploys.log"
+chmod 0640 "$DEPLOY_LOG_DIR/deploys.log"
+bash -n "$OPT/deploy/orange-deployer" || fail "the supervisor script does not parse"
+install -o root -g root -m 0755 "$OPT/deploy/orange-deployer" "$DEPLOYER"
+install -o root -g root -m 0644 "$OPT/deploy/orange-deployer.service" /etc/systemd/system/orange-deployer.service
+install -o root -g root -m 0644 "$OPT/deploy/orange-deployer.timer" /etc/systemd/system/orange-deployer.timer
+systemctl daemon-reload
+# Started once setup no longer changes orange (release_deployer, below). Installed before orange starts, so the
+# new orange finds its releases directory.
+systemctl enable orange-deployer.timer >/dev/null 2>&1
+DEPLOYER_WAS_ACTIVE=1
+
 say "orange"
 install -m 0644 "$OPT/deploy/orange.service" /etc/systemd/system/orange.service
 systemctl daemon-reload
@@ -374,6 +442,7 @@ if [ -f "$OPT/orange.jar.new" ]; then
   [ -f "$OPT/orange.jar" ] && mv -f "$OPT/orange.jar" "$OPT/orange.jar.prev"
   mv -f "$OPT/orange.jar.new" "$OPT/orange.jar"
 fi
+chown root:root "$OPT/orange.jar"
 chmod 0644 "$OPT/orange.jar"
 healthy() {
   for _ in $(seq 1 90); do
@@ -452,6 +521,10 @@ SSHD
 mv -f "$DROPIN.new" "$DROPIN"
 sshd -t || { rm -f "$DROPIN"; fail "sshd refused the new config; left it as it was"; }
 systemctl reload ssh.service 2>/dev/null || true
+
+# Done with the jar, orange and Postgres: the supervisor may tick again.
+release_deployer
+systemctl enable --now orange-deployer.timer >/dev/null 2>&1
 
 say "checks"
 API_TOKEN=$(get ORANGE_API_TOKEN)
@@ -540,6 +613,23 @@ within() { if [ "${1:-0}" -le "$2" ]; then echo within; else echo "over: $(( ${1
 check "Docker's images and build cache within 32 GB" within "$(within "$docker_bytes" 32000000000)"
 check "the mirror within 15 GB" within "$(within "$(bytes_of "$MIRROR_DIR")" 15000000000)"
 check "sysbox's inner stores within 8 GB" within "$(within "$(bytes_of /var/lib/sysbox)" 8000000000)"
+
+# R7: the supervisor, its directories, and its way to Postgres.
+check "the supervisor's timer is active" active "$(systemctl is-active orange-deployer.timer 2>/dev/null || true)"
+check "the supervisor's timer is enabled" enabled "$(systemctl is-enabled orange-deployer.timer 2>/dev/null || true)"
+check "the supervisor script parses" yes "$(bash -n "$DEPLOYER" 2>/dev/null && echo yes || echo no)"
+check "the supervisor script is root's, 755" "root 755" "$(stat -c '%U %a' "$DEPLOYER" 2>&1 || true)"
+for spec in "$OPT:root 755" "$OPT/releases:root 755" "$OPT/orange.jar:root 644" "$HOME_DIR/releases:orange 750" \
+    "$DEPLOYER_STATE:root 700" "$DEPLOYER_STATE/dumps:root 700" "$DEPLOY_LOG_DIR:root 755"; do
+  check "${spec%%:*} is ${spec#*:}" "${spec#*:}" "$(stat -c '%U %a' "${spec%%:*}" 2>&1 || true)"
+done
+check "pg_dump in the Postgres container" yes \
+  "$(docker exec "$PG_CONTAINER" pg_dump --version >/dev/null 2>&1 && echo yes || echo no)"
+check "pg_restore in the Postgres container" yes \
+  "$(docker exec "$PG_CONTAINER" pg_restore --version >/dev/null 2>&1 && echo yes || echo no)"
+check "the supervisor's psql reads the deploys table" t \
+  "$(docker exec "$PG_CONTAINER" psql -U orange -d orange -v ON_ERROR_STOP=1 -At -X -q \
+      -c 'SELECT count(*) >= 0 FROM deploys' 2>&1 || true)"
 
 echo
 echo "memory-budget: $(get ORANGE_RUNNER_MEMORY_BUDGET)"
