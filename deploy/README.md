@@ -190,8 +190,9 @@ conventions:
    "orange/src/main/java/com/ai/orange/deploy/**", "orange/src/main/resources/db/migration/**",
    "orange/worker/**", ".orange/**", "deploy/**"]
   ```
-  The same globs make a task's diff risky for review (`review: risky`). Change the list here first, then
-  put it in force with `orange_set project=orange-ai key=risk-paths`.
+  These globs add to `orange.routing.risk.paths`: a task's diff that touches either is risky for review
+  (`review: risky`). Change the list here first, then put it in force with
+  `orange_set project=orange-ai key=risk-paths`.
 
 ### When a deploy goes wrong
 
