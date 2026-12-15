@@ -55,9 +55,14 @@ public final class WorkerDockerfile {
         return t.replace(VARIANT_MARKER + "\n", "");
     }
 
+    private static final String BUILDX_DIR = "/usr/local/libexec/docker/cli-plugins";
+    private static final String BUILDX_PATH = BUILDX_DIR + "/docker-buildx";
+
     private static String dockerBlock(Layer l) {
         // Docker publishes one archive per architecture; the hosts that build are x86_64.
         String url = "https://download.docker.com/linux/static/stable/x86_64/docker-" + l.dockerStaticVersion() + ".tgz";
+        String buildxUrl = "https://github.com/docker/buildx/releases/download/v" + l.buildxVersion()
+                + "/buildx-v" + l.buildxVersion() + ".linux-amd64";
         return "RUN apt-get update \\\n"
                 + " && apt-get install -y --no-install-recommends iptables \\\n"
                 // entry's setpriv: in util-linux on older releases, a package of its own on newer ones.
@@ -68,6 +73,12 @@ public final class WorkerDockerfile {
                 + "RUN curl -fsSL -o /tmp/docker.tgz " + url + " \\\n"
                 + " && echo \"" + l.dockerStaticSha256() + "  /tmp/docker.tgz\" | sha256sum -c - \\\n"
                 + " && tar -xzf /tmp/docker.tgz --strip-components=1 -C /opt/orange/bin \\\n"
-                + " && rm /tmp/docker.tgz";
+                + " && rm /tmp/docker.tgz\n"
+                // The docker CLI's static archive has no buildx: without it `docker build` is the legacy builder,
+                // which refuses heredocs and --chmod. A system-wide plugin dir, so the agent user finds it too.
+                + "RUN mkdir -p " + BUILDX_DIR + " \\\n"
+                + " && curl -fsSL -o " + BUILDX_PATH + " " + buildxUrl + " \\\n"
+                + " && echo \"" + l.buildxSha256() + "  " + BUILDX_PATH + "\" | sha256sum -c - \\\n"
+                + " && chmod 0755 " + BUILDX_PATH;
     }
 }

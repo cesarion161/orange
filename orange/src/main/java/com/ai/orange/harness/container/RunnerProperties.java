@@ -64,6 +64,8 @@ public record RunnerProperties(@DefaultValue("process") Isolation isolation, @De
      * @param mirror        a registry mirror the evidence daemon pulls through; blank = none
      * @param dockerStaticVersion Docker's static binaries that the docker variant of a project image carries
      * @param dockerStaticSha256  the checksum of their archive
+     * @param buildxVersion       the buildx plugin that the docker variant carries beside them
+     * @param buildxSha256        the checksum of its binary
      */
     public record Container(@DefaultValue("docker") List<String> docker,
                             @DefaultValue(Container.DEFAULT_IMAGE) String image,
@@ -78,13 +80,17 @@ public record RunnerProperties(@DefaultValue("process") Isolation isolation, @De
                             @DefaultValue(Container.DEFAULT_BUILDER_IMAGE) String builderImage,
                             @DefaultValue("") String mirror,
                             @DefaultValue(Container.DEFAULT_DOCKER_VERSION) String dockerStaticVersion,
-                            @DefaultValue(Container.DEFAULT_DOCKER_SHA256) String dockerStaticSha256) {
+                            @DefaultValue(Container.DEFAULT_DOCKER_SHA256) String dockerStaticSha256,
+                            @DefaultValue(Container.DEFAULT_BUILDX_VERSION) String buildxVersion,
+                            @DefaultValue(Container.DEFAULT_BUILDX_SHA256) String buildxSha256) {
 
         static final String DEFAULT_IMAGE = "orange-worker:local";
         static final String DEFAULT_CLAUDE = "/opt/orange/bin/claude";
         static final String DEFAULT_BUILDER_IMAGE = "orange-builder:local";
         static final String DEFAULT_DOCKER_VERSION = "29.9.3";
         static final String DEFAULT_DOCKER_SHA256 = "3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973";
+        static final String DEFAULT_BUILDX_VERSION = "0.39.1";
+        static final String DEFAULT_BUILDX_SHA256 = "903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4";
         static final String DEFAULT_NETWORK = "orange-runs";
         static final String DEFAULT_HOME = "/home/agent";
         static final int DEFAULT_PIDS_LIMIT = 4096;
@@ -180,6 +186,16 @@ public record RunnerProperties(@DefaultValue("process") Isolation isolation, @De
             if (!HEX64.matcher(dockerStaticSha256).matches()) {
                 throw new IllegalArgumentException("orange.runner.container.docker-static-sha256 is not a sha256: " + dockerStaticSha256);
             }
+            buildxVersion = buildxVersion == null || buildxVersion.isBlank()
+                    ? DEFAULT_BUILDX_VERSION : buildxVersion.strip();
+            if (!VERSION.matcher(buildxVersion).matches()) {
+                throw new IllegalArgumentException("orange.runner.container.buildx-version is not a version: " + buildxVersion);
+            }
+            buildxSha256 = buildxSha256 == null || buildxSha256.isBlank()
+                    ? DEFAULT_BUILDX_SHA256 : buildxSha256.strip().toLowerCase();
+            if (!HEX64.matcher(buildxSha256).matches()) {
+                throw new IllegalArgumentException("orange.runner.container.buildx-sha256 is not a sha256: " + buildxSha256);
+            }
         }
 
         /** Every setting but the host's address (Docker's host-gateway) and the ones of the images, at their defaults. */
@@ -192,7 +208,7 @@ public record RunnerProperties(@DefaultValue("process") Isolation isolation, @De
         public Container(List<String> docker, String image, List<String> claudeCommand, String network, String user,
                          String home, int pidsLimit, List<String> volumes, String hostAddress) {
             this(docker, image, claudeCommand, network, user, home, pidsLimit, volumes, hostAddress, null, null, null,
-                    null, null);
+                    null, null, null, null);
         }
 
         /** The limits of one kind of container; an unknown key is a bug of the caller. */

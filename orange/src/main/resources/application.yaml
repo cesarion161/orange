@@ -322,6 +322,9 @@ orange:
       # Docker's static binaries in the docker variant of a project image: version and archive checksum.
       docker-static-version: 29.9.3
       docker-static-sha256: 3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973
+      # The buildx plugin beside them (BuildKit: heredoc COPY, --chmod): version and its binary's checksum.
+      buildx-version: 0.39.1
+      buildx-sha256: 903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4
       pids-limit: 4096
       # Extra mounts for agent and evidence containers, "source:target[:ro]", e.g. a named volume
       # for a dependency cache. Whatever is mounted here is shared by every run.

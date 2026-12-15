@@ -57,7 +57,7 @@ class DockerEvidenceTest {
     @Test
     void theMirrorGoesToTheDaemonWhenThereIsOne() {
         RunnerProperties.Container mirrored = new RunnerProperties.Container(null, null, null, null, null, null, 4096,
-                null, null, null, null, "http://10.0.0.1:5000", null, null);
+                null, null, null, null, "http://10.0.0.1:5000", null, null, null, null);
         ContainerSpec spec = DockerEvidence.spec(RUN, "verify", "n", CLONE, null, mirrored.limits("evidence-docker"),
                 mirrored, "1000:1000", "w1");
         assertThat(values(DockerEvidence.startArgv(spec, mirrored), "--env")).contains("ORANGE_MIRROR=http://10.0.0.1:5000");

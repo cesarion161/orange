@@ -23,7 +23,7 @@ class BuildBackendTest {
     static RunnerProperties.Container settings(String mirror) {
         RunnerProperties.Container d = RunnerProperties.Container.defaults();
         return new RunnerProperties.Container(d.docker(), d.image(), d.claudeCommand(), d.network(), d.user(), d.home(),
-                d.pidsLimit(), d.volumes(), d.hostAddress(), null, null, mirror, null, null);
+                d.pidsLimit(), d.volumes(), d.hostAddress(), null, null, mirror, null, null, null, null);
     }
 
     static List<String> argv(String mirror) {

@@ -140,6 +140,7 @@ public class ImageBuilder implements RunExecutor {
         if (l == null) {
             l = new Layer(Layer.load(props.layer(), "worker/entry"), props.claudeVersion(),
                     containers.settings().dockerStaticVersion(), containers.settings().dockerStaticSha256(),
+                    containers.settings().buildxVersion(), containers.settings().buildxSha256(),
                     containers.user());
             layer = l;
         }
