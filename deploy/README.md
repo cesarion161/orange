@@ -175,6 +175,25 @@ them; its jar still deploys by the rule, and those files go live only with `depl
   orange-deployer.timer` turns it on again). With `self-deploy` still on, the next deploy that gets
   `ready` holds orange (see below): set `self-deploy` off as well.
 
+### orange's own project
+
+orange deploys only one project: `orange-ai`, on `cesarion161/orange`, base `orange-e2e-base`. Its
+conventions:
+- `evidence`: `["cd orange && ./gradlew test"]` with `evidence-docker: true` (the suite needs Docker);
+- `self-deploy`: `auto`, and `off` for every other project;
+- `risk-paths`: the guard paths (R7 spec §5.2). Under `auto` a deploy whose diff touches one asks first,
+  and so does one that adds or changes a migration, whatever this list says:
+  ```json
+  ["orange/src/main/java/com/ai/orange/harness/**", "orange/src/main/java/com/ai/orange/config/**",
+   "orange/src/main/java/com/ai/orange/mcp/**", "orange/src/main/java/com/ai/orange/roles/**",
+   "orange/src/main/resources/roles/**", "orange/src/main/java/com/ai/orange/run/RunWorkspaces.java",
+   "orange/src/main/java/com/ai/orange/deploy/**", "orange/src/main/resources/db/migration/**",
+   "orange/worker/**", ".orange/**", "deploy/**"]
+  ```
+  These globs add to `orange.routing.risk.paths`: a task's diff that touches either is risky for review
+  (`review: risky`). Change the list here first, then put it in force with
+  `orange_set project=orange-ai key=risk-paths`.
+
 ### When a deploy goes wrong
 
 All of it is in `/var/log/orange/deploys.log`, one line per step, and in `orange_deploys`.
