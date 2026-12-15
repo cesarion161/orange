@@ -5,6 +5,9 @@ Description=orange coordinator
 Wants=network-online.target
 After=network-online.target docker.service
 Requires=docker.service
+# The supervisor restores the database while this file exists (deploy/vps/orange-deployer), and leaves it when the
+# restore failed: orange never starts on a database that may be incomplete. deploy/README.md says how to go on.
+ConditionPathExists=!/var/lib/orange-deployer/restoring
 
 [Service]
 Type=simple

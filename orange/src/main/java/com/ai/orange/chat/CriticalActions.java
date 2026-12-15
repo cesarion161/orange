@@ -36,6 +36,12 @@ import java.util.UUID;
 public final class CriticalActions {
 
     /**
+     * Why the steering tab (Claude Code) may not approve a {@code deploy_approval} item: only a web chat's
+     * Confirm card does.
+     */
+    public static final String DEPLOY_IN_WEB_APP = "approve it in the orange web app; it asks you to confirm";
+
+    /**
      * Whether a call is critical, and what it would do in a line for the Confirm card. {@code typable}: the
      * user typing the same command in the chat stands for the tap ({@link TypedCommands}); such a call is
      * also written to the audit log ({@link SteeringAudit}).
@@ -106,6 +112,11 @@ public final class CriticalActions {
 
         /** The project a track of {@code repo} would act on, if orange has one for it. */
         default Optional<ProjectState> trackedProject(String repo) {
+            return Optional.empty();
+        }
+
+        /** When the attention item is an open {@code deploy_approval} item: its title (it names the head). */
+        default Optional<String> deployApproval(UUID attentionId) {
             return Optional.empty();
         }
     }
@@ -264,6 +275,11 @@ public final class CriticalActions {
             return Verdict.of("accept the proposal (" + id + ") to set evidence-docker to true: its evidence commands "
                     + "run with Docker, in a sysbox container");
         }
+        if ("self-deploy".equals(key) && !isOff(p.get().value())) {
+            return Verdict.of("accept the proposal (" + id + ") to set self-deploy to "
+                    + (p.get().value() == null ? "nothing" : bounded(p.get().value()))
+                    + ": orange may replace itself with its own new heads");
+        }
         if (WORKER_IMAGE.equals(key) && !isDefaultImage(p.get().value())) {
             return Verdict.of("accept the proposal (" + id + ") to set worker-image to "
                     + (p.get().value() == null ? "nothing" : bounded(p.get().value()))
@@ -331,6 +347,8 @@ public final class CriticalActions {
                 || WORKER_IMAGE.equals(key);
         boolean critical = switch (key) {
             case EVIDENCE, "remote-push", "integration", "base-branch", "done" -> true;
+            // Raising it lets orange replace itself: only the user does that; off tightens.
+            case "self-deploy" -> !isOff(value);
             case "review" -> value != null && "never".equals(value.asText("").strip().toLowerCase(Locale.ROOT));
             // Docker for evidence loosens a sandbox (R5 spec §7.1): only the user turns it on; off tightens.
             case EVIDENCE_DOCKER -> dockerOn(value);
@@ -349,6 +367,11 @@ public final class CriticalActions {
         String summary = "set " + key + " of project " + quote(text(args, "project"))
                 + (session.isEmpty() ? "" : " for session " + quote(session)) + to;
         return typable ? Verdict.typable(summary) : Verdict.of(summary);
+    }
+
+    /** Whether a {@code self-deploy} value is {@code off}. */
+    private static boolean isOff(JsonNode value) {
+        return value != null && "off".equals(value.asText("").strip().toLowerCase(Locale.ROOT));
     }
 
     /** Whether a {@code worker-image} value is {@code default}, orange's own image, as the space stores it. */
@@ -396,6 +419,13 @@ public final class CriticalActions {
             }
         }
         if (!PlanService.approves(text(args, "answer"))) return Verdict.NONE;
+        // orange replacing itself with a new head (R7 spec §5.2): always the Confirm card's tap, never typed
+        // (Verdict.of is not typable), so the chat run cannot approve it on a line the user wrote.
+        Optional<String> deploy = lookups.deployApproval(id);
+        if (deploy.isPresent()) {
+            return Verdict.of("approve the deploy of item " + id + ", " + quote(deploy.get())
+                    + ": orange replaces itself with that head");
+        }
         Optional<List<String>> proposed = lookups.planApprovalEvidence(id);
         if (proposed.isEmpty()) return Verdict.NONE;
         String what = proposed.get().isEmpty() ? " (its plan could not be read)"

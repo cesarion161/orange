@@ -19,6 +19,7 @@ import com.ai.orange.brief.BriefSnapshot.Milestone;
 import com.ai.orange.brief.BriefSnapshot.ProjectFacts;
 import com.ai.orange.brief.BriefSnapshot.SessionFacts;
 import com.ai.orange.brief.BriefSnapshot.TaskFacts;
+import com.ai.orange.deploy.DeployService;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
@@ -49,7 +50,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Reads the facts of a brief (project-space spec §7): where each active project stands, what
- * waits on the user, where the user's attention went and each project's rhythm. Everything is a
+ * waits on the user, where the user's attention went, each project's rhythm and orange's own deploys. Everything is a
  * query; nothing here is a model's opinion. The caps on {@link BriefSnapshot} bound what is read
  * into the snapshot, and every text is flattened to one line and cut.
  */
@@ -80,9 +81,11 @@ public class BriefSnapshots {
     private final AttentionProperties attention;
     private final MilestoneTracks tracks;
     private final BriefProperties props;
+    private final DeployService deploys;
 
     public BriefSnapshots(DSLContext dsl, Conventions conventions, AttentionProperties attention,
-                          MilestoneTracks tracks, BriefProperties props) {
+                          MilestoneTracks tracks, BriefProperties props, DeployService deploys) {
+        this.deploys = deploys;
         this.dsl = dsl;
         this.conventions = conventions;
         this.attention = attention;
@@ -150,7 +153,7 @@ public class BriefSnapshots {
                 dsl.fetchCount(PROJECTS, PROJECTS.STATUS.eq(Project.PROPOSED)),
                 dsl.fetchCount(PROJECTS, PROJECTS.STATUS.eq(Project.PAUSED)),
                 promptsTotal, capped(elsewhere, BriefSnapshot.MAX_ELSEWHERE), elsewhere.size(), orphanTasks(since),
-                decided(since));
+                decided(since), deploys.facts().orElse(null));
     }
 
     /**

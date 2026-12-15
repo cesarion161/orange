@@ -1,8 +1,10 @@
 package com.ai.orange.inbox;
 
 import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
+import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.EVIDENCE_TRIALS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
+import static com.ai.orange.db.jooq.Tables.SETTINGS;
 import static com.ai.orange.db.jooq.Tables.TASKS;
 import static com.ai.orange.run.RunTestSupport.runningTask;
 import static com.ai.orange.run.RunTestSupport.start;
@@ -29,6 +31,7 @@ import com.ai.orange.repo.FakeGithub;
 import com.ai.orange.repo.RepoKey;
 import com.ai.orange.repo.RepoRepository;
 import com.ai.orange.routing.RoutingProperties;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
@@ -103,6 +106,7 @@ class InboxDecisionsIT {
     @Autowired TaskRepository tasks;
     @Autowired TaskEventRepository taskEvents;
     @Autowired SchedulerPause pause;
+    @Autowired DeployHold hold;
     @Autowired ApplicationEventPublisher publisher;
     @Autowired DSLContext dsl;
     @Autowired TransactionTemplate tx;
@@ -126,6 +130,100 @@ class InboxDecisionsIT {
     @AfterEach
     void resume() {
         pause.resume();
+        dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
+        dsl.deleteFrom(DEPLOYS).where(DEPLOYS.HEAD_SHA.eq(HELD_HEAD)).execute();
+        decisions.forgetHold();
+    }
+
+    static final String HELD_HEAD = "9".repeat(40);
+
+    /** A deploy that drains, holding new work; {@link #resume} lifts it. */
+    void holdForADeploy() {
+        UUID id = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, HELD_HEAD).set(DEPLOYS.STATUS, "draining")
+                .set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+        hold.set(id);
+    }
+
+    // ─────────────────────────── a deploy hold is not a pause ───────────────────────────
+
+    @Test
+    void aDeployHoldQueuesTheStuckTasksDecideRunAndFilesNothing() {
+        holdForADeploy();
+        Task task = runningTask(taskService, tasks, "[[fake:report-blocked]]");
+        implement(task);
+
+        assertThat(status(task)).isEqualTo(TaskStatus.NEEDS_HUMAN);
+        Run queued = queuedDecide().orElseThrow();
+        assertThat(itemsOf(task)).as("the decide run waits in the queue; no item").isEmpty();
+
+        backdate(queued);
+        decisions.sweep();
+        assertThat(itemsOf(task)).as("the time a deploy takes is not given up").isEmpty();
+        assertThat(runs.findById(queued.id()).orElseThrow().status()).isEqualTo(RunStatus.QUEUED);
+    }
+
+    @Test
+    void aDecideRunQueuedThroughAHoldGetsItsGraceFromTheLift() throws Exception {
+        Plan plan = decidingPlan(project(true), "the planner asks first", false);
+        Run run = DecideInput.plan(plan.id()).queue(runs);
+        holdForADeploy();
+        backdate(run);
+
+        decisions.sweep();
+        assertThat(fresh(plan).status()).as("held: it waits").isEqualTo(Plan.DECIDING);
+
+        dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
+        decisions.sweep();
+        assertThat(fresh(plan).status()).as("queued before the lift, counted from it").isEqualTo(Plan.DECIDING);
+        assertThat(items.findByKey("plan_approval:" + plan.id())).isEmpty();
+        assertThat(runs.findById(run.id()).orElseThrow().status()).isEqualTo(RunStatus.QUEUED);
+    }
+
+    @Test
+    void aDeployHoldLetsOrangeDecideAPlanLater() throws Exception {
+        Project p = project(false);
+        Plan plan = decidingPlan(p, InboxDecisions.WAITING_FOR_TRIAL, false);
+        space.setConvention(p.id(), null, "evidence", Json.mapper().readTree("[\"sh test.sh\"]"),
+                SpaceService.Author.ORANGE);
+        holdForADeploy();
+
+        publisher.publishEvent(new TrialFinished(p.id(), true));
+
+        assertThat(fresh(plan).status()).as("not asked: orange decides it once the hold is over")
+                .isEqualTo(Plan.DECIDING);
+        assertThat(items.findByKey("plan_approval:" + plan.id())).isEmpty();
+        assertThat(decisions.decideQueued(plan.id())).isTrue();
+
+        decisions.sweep();
+        planService.failLeftovers();
+        assertThat(fresh(plan).status()).as("a queued decide run survives the sweep and the restart")
+                .isEqualTo(Plan.DECIDING);
+        assertThat(items.findByKey("plan_approval:" + plan.id())).isEmpty();
+    }
+
+    @Test
+    void aDeployHoldKeepsTheRetryOfAFailedPlan() throws Exception {
+        Project p = project(true);
+        OffsetDateTime before = OffsetDateTime.now();
+        Plan first = planService.start(p.name(), "Build it. [[fake:error]]", null);
+        // Held once its planner runs (a planner that has not started yet waits for the hold itself).
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!dsl.fetchExists(RUNS, RUNS.KIND.eq(RunKind.PLAN.dbValue()).and(RUNS.STARTED_AT.ge(before)))
+                && System.nanoTime() < deadline) {
+            Thread.sleep(10);
+        }
+        holdForADeploy();
+
+        assertThat(settled(first).status()).isEqualTo(Plan.FAILED);
+        assertThat(items.findByKey("plan_failed:" + first.id())).as("retried, not filed").isEmpty();
+        await("the retry is made", () -> plans.findRecent(p.id(), 10).size() == 2);
+        Plan retry = plans.findRecent(p.id(), 10).getFirst();
+        Thread.sleep(500);
+        assertThat(fresh(retry).status()).as("the retry waits for the hold").isEqualTo(Plan.PLANNING);
+
+        dsl.deleteFrom(SETTINGS).where(SETTINGS.KEY.eq(DeployHold.KEY)).execute();
+        await("the retry runs once the hold is lifted", () -> Plan.FAILED.equals(fresh(retry).status()));
+        assertThat(items.findByKey("plan_failed:" + retry.id())).isPresent();
     }
 
     // ─────────────────────────── plans ───────────────────────────

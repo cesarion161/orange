@@ -2,6 +2,7 @@ package com.ai.orange.mcp;
 
 import static com.ai.orange.db.jooq.Tables.ATTENTION_ITEMS;
 import static com.ai.orange.db.jooq.Tables.BRIEFS;
+import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.PROJECTS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
 import static com.ai.orange.db.jooq.Tables.TASKS;
@@ -22,6 +23,7 @@ import com.ai.orange.project.TaskPlacement;
 import com.ai.orange.repo.FakeGithub;
 import com.ai.orange.repo.Mirrors;
 import com.ai.orange.repo.RepoKey;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunEventRepository;
 import com.ai.orange.run.RunKind;
@@ -136,6 +138,7 @@ class SteeringMcpIT {
     @Autowired RunEventRepository runEvents;
     @Autowired EvidenceRepository evidence;
     @Autowired SchedulerPause pause;
+    @Autowired DeployHold hold;
     @Autowired Mirrors mirrors;
     @Autowired Conventions conventions;
     @Autowired TaskEventRepository taskEvents;
@@ -345,8 +348,8 @@ class SteeringMcpIT {
         assertThat(mcp.listTools()).containsExactlyInAnyOrder("orange_projects", "orange_project",
                 "orange_project_update", "orange_add", "orange_set", "orange_accept", "orange_drop", "orange_done",
                 "orange_attention", "orange_resolve", "orange_sessions", "orange_focus", "orange_plan", "orange_status",
-                "orange_task", "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create",
-                "orange_track", "chat_title");
+                "orange_task", "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_deploys",
+                "orange_deploy_now", "orange_project_create", "orange_track", "chat_title");
     }
 
     @Test
@@ -660,7 +663,21 @@ class SteeringMcpIT {
 
         JsonNode resumed = call("orange_resume", args());
         assertThat(resumed.path("paused").isNull()).isTrue();
+        assertThat(resumed.has("deploy_hold_lifted")).isFalse();
         assertThat(pause.current()).isEmpty();
+
+        // A deploy whose rollback failed keeps its hold until the user resumes, and the answer says so.
+        UUID failed = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, "f".repeat(40))
+                .set(DEPLOYS.STATUS, "rollback_failed").set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID)
+                .fetchOne(DEPLOYS.ID);
+        try {
+            hold.set(failed);
+            assertThat(call("orange_resume", args()).path("deploy_hold_lifted").asText()).contains("rollback failed");
+            assertThat(hold.stored()).isEmpty();
+        } finally {
+            hold.clear(failed);
+            dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(failed)).execute();
+        }
         assertThat(call("orange_pause", args()).path("paused").path("reason").asText()).isEqualTo("user");
     }
 

@@ -55,7 +55,7 @@ public class RunHolds {
             return Optional.of(EVIDENCE_DOCKER_HOLD);
         }
         Variant variant = switch (r.kind()) {
-            case IMPLEMENT, CI_FIX -> Variant.PLAIN;
+            case IMPLEMENT, CI_FIX, DEPLOY_BUILD -> Variant.PLAIN;
             case VERIFY, EVIDENCE_TRIAL -> f.sysbox() ? Variant.DOCKER : Variant.PLAIN;
             default -> null;
         };

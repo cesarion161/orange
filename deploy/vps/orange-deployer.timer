@@ -1,0 +1,13 @@
+# Every 30 s: a tick of orange's supervisor (orange-deployer.service). A tick still deploying is not started again.
+# Installed by setup.sh; `systemctl disable --now orange-deployer.timer` stops orange from deploying itself.
+[Unit]
+Description=orange: look for a ready deploy every 30 s
+
+[Timer]
+OnActiveSec=30s
+OnBootSec=1min
+OnUnitInactiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

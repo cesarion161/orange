@@ -1,13 +1,14 @@
 package com.ai.orange.run;
 
-import com.ai.orange.session.SessionClosing;
-import com.ai.orange.session.SessionJudgement;
-import org.springframework.context.annotation.Lazy;
+import com.ai.orange.deploy.DeployBuilder;
+import com.ai.orange.deploy.DeployEvidence;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.evidence.EvidenceTrials;
 import com.ai.orange.images.ProjectImages;
 import com.ai.orange.inbox.InboxDecisions;
 import com.ai.orange.json.Json;
+import com.ai.orange.session.SessionClosing;
+import com.ai.orange.session.SessionJudgement;
 import com.ai.orange.task.StuckBranches;
 import com.ai.orange.task.Task;
 import com.ai.orange.task.TaskAttention;
@@ -24,6 +25,7 @@ import java.util.stream.Collectors;
 import org.jooq.JSONB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
 /**
@@ -41,6 +43,8 @@ import org.springframework.stereotype.Component;
  *   <li>evidence_trial: the trial's result, and the commands in force when it passed ({@link EvidenceTrials});</li>
  *   <li>decide: orange acts on its answer about a plan or a stuck task, or files the item ({@link InboxDecisions});</li>
  *   <li>image_build: the project's {@code worker_image_failed} item is filed, rewritten or resolved ({@link ProjectImages});</li>
+ *   <li>a deploy's own verify: the deploy builds, or stops with its item ({@link DeployEvidence});</li>
+ *   <li>deploy_build: the deploy is built, or stops with its item ({@link DeployBuilder});</li>
  *   <li>any run: model failures count, a {@code blocked} report asks a person, infra failures
  *       pause the scheduler.</li>
  * </ul>
@@ -64,12 +68,17 @@ public class PostRunSteps {
     private final EvidenceTrials trials;
     private final InboxDecisions decisions;
     private final ProjectImages images;
+    private final DeployEvidence deployEvidence;
+    private final DeployBuilder deployBuilder;
 
     public PostRunSteps(TaskRepository tasks, TaskEventRepository taskEvents, SchedulerPause pause,
                         WorktreeService worktrees, EvidenceRepository evidence, RunRepository runs,
                         @Lazy SessionJudgement judgement, @Lazy SessionClosing closing, TaskAttention taskAttention,
                         StuckBranches stuckBranches, @Lazy EvidenceTrials trials, @Lazy InboxDecisions decisions,
-                        @Lazy ProjectImages images) {
+                        @Lazy ProjectImages images, @Lazy DeployEvidence deployEvidence,
+                        @Lazy DeployBuilder deployBuilder) {
+        this.deployEvidence = deployEvidence;
+        this.deployBuilder = deployBuilder;
         this.images = images;
         this.decisions = decisions;
         this.trials = trials;
@@ -92,6 +101,8 @@ public class PostRunSteps {
         else if (run.kind() == RunKind.EVIDENCE_TRIAL) trials.after(run, r);
         else if (run.kind() == RunKind.DECIDE) decisions.after(run, r);
         else if (run.kind() == RunKind.IMAGE_BUILD) images.after(run, r);
+        else if (DeployEvidence.deployOf(run) != null) deployEvidence.after(run, r);
+        else if (run.kind() == RunKind.DEPLOY_BUILD) deployBuilder.after(run, r);
         else if (run.attendedSessionId() != null) closing.after(run, r);
         if (run.taskId() != null) {
             r = switch (run.kind()) {
@@ -112,9 +123,9 @@ public class PostRunSteps {
         // A session's run that could not be prepared says something about that session's checkout, not
         // about the workspace task runs use: the session falls back to the rules and nothing pauses. So
         // does an evidence trial's, which is about one project's repo, and a decide run's, which is about
-        // one plan or task.
+        // one plan or task, and a deploy's verify, which is about one head.
         boolean judgeOnly = (run.attendedSessionId() != null || run.kind() == RunKind.EVIDENCE_TRIAL
-                || run.kind() == RunKind.DECIDE)
+                || run.kind() == RunKind.DECIDE || DeployEvidence.deployOf(run) != null)
                 && "workspace_failed".equals(r.reason());
         if (!judgeOnly) FailureReasons.pauseFor(r.reason(), text, ZonedDateTime.now()).ifPresent(p -> {
             log.warn("run {} failed with {}: pausing the scheduler {}", run.id(), p.reason(),

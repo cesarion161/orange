@@ -1,5 +1,6 @@
 package com.ai.orange.brief;
 
+import com.ai.orange.deploy.DeployFacts;
 import com.ai.orange.json.Json;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import java.time.Duration;
@@ -27,10 +28,13 @@ import org.jooq.JSONB;
  * @param elsewhere        open attention items outside {@code projects}
  * @param tasks            orange's own tasks, which belong to no project yet
  * @param decided          what orange decided itself since {@code since}, oldest first, at most {@link #MAX_DECIDED}
+ * @param deploys          orange's own deploys (R7 spec §5.7), printed by rule and never told to the model; null when
+ *                         there is nothing to tell, and in a snapshot stored before deploys were read
  */
 public record BriefSnapshot(String at, String since, String zone, List<ProjectFacts> projects,
                             List<String> otherProjects, int proposedProjects, int pausedProjects, int promptsTotal,
-                            List<Item> elsewhere, int elsewhereTotal, TaskFacts tasks, List<Decided> decided) {
+                            List<Item> elsewhere, int elsewhereTotal, TaskFacts tasks, List<Decided> decided,
+                            DeployFacts deploys) {
 
     public static final int MAX_PROJECTS = 12;
     public static final int MAX_GOALS = 5;
@@ -70,6 +74,14 @@ public record BriefSnapshot(String at, String since, String zone, List<ProjectFa
         elsewhere = list(elsewhere);
         decided = list(decided);
         if (tasks == null) tasks = new TaskFacts(null, 0, null);
+    }
+
+    /** Facts without deploys. */
+    public BriefSnapshot(String at, String since, String zone, List<ProjectFacts> projects, List<String> otherProjects,
+                         int proposedProjects, int pausedProjects, int promptsTotal, List<Item> elsewhere,
+                         int elsewhereTotal, TaskFacts tasks, List<Decided> decided) {
+        this(at, since, zone, projects, otherProjects, proposedProjects, pausedProjects, promptsTotal, elsewhere,
+                elsewhereTotal, tasks, decided, null);
     }
 
     /**
@@ -177,11 +189,13 @@ public record BriefSnapshot(String at, String since, String zone, List<ProjectFa
     /**
      * Whether a scheduled brief has anything to say that the one before ({@code previous}, null
      * when there was none) did not: something waits on the user, the user or orange did something
-     * since, a milestone is close or overdue, or a project went quiet.
+     * since, a milestone is close or overdue, a project went quiet, another head went live or a deploy
+     * failed.
      */
     public boolean hasNews(BriefSnapshot previous) {
         if (previous == null) return true;
         if (elsewhereTotal > 0 || !decided.isEmpty()) return true;
+        if (deploysChanged(previous.deploys())) return true;
         if (tasks.integratedSince() > 0 || !tasks.needsHuman().isEmpty()
                 || tasks.byStatus().getOrDefault("needs_human", 0) > 0) {
             return true;
@@ -199,6 +213,18 @@ public record BriefSnapshot(String at, String since, String zone, List<ProjectFa
             if (p.quiet().quiet() && !previous.wasQuiet(p)) return true;
         }
         return false;
+    }
+
+    /** Whether another head runs now than in {@code before}, or a deploy failed that {@code before} did not have. */
+    private boolean deploysChanged(DeployFacts before) {
+        if (deploys == null) return false;
+        String head = deploys.deployed() == null ? null : deploys.deployed().head();
+        String headBefore = before == null || before.deployed() == null ? null : before.deployed().head();
+        if (head != null && !head.equals(headBefore)) return true;
+        String failed = deploys.failed() == null ? null : deploys.failed().id() + deploys.failed().status();
+        String failedBefore = before == null || before.failed() == null ? null
+                : before.failed().id() + before.failed().status();
+        return failed != null && !failed.equals(failedBefore);
     }
 
     /** Whether this snapshot already had the project as quiet. */

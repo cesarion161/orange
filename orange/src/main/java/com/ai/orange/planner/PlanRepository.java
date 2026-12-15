@@ -89,6 +89,12 @@ public class PlanRepository {
                 .where(PLANS.ID.eq(id)).execute();
     }
 
+    /** Sets why a plan that is still {@code status} waits (null: it no longer does); false when it moved on. */
+    public boolean reason(UUID id, String status, String reason) {
+        return dsl.update(PLANS).set(PLANS.REASON, reason).where(PLANS.ID.eq(id)).and(PLANS.STATUS.eq(status))
+                .execute() > 0;
+    }
+
     public void setAttention(UUID id, UUID attentionId) {
         dsl.update(PLANS).set(PLANS.ATTENTION_ID, attentionId).where(PLANS.ID.eq(id)).execute();
     }

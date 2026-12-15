@@ -32,6 +32,7 @@ class SpaceIT {
     @Autowired ProjectService projects;
     @Autowired SpaceService space;
     @Autowired Conventions conventions;
+    @Autowired WorkConventions workConventions;
     @Autowired SessionRepository sessions;
 
     Project project() {
@@ -141,6 +142,18 @@ class SpaceIT {
 
         space.accept(proposal.id());
         assertThat(conventions.resolve("evidence", p.id(), null)).contains(json("[\"true\"]"));
+    }
+
+    @Test
+    void selfDeployTakesOnlyAutoAskOrOff() throws Exception {
+        Project p = project();
+        for (String bad : java.util.List.of("\"yes\"", "true", "\"\"")) {
+            assertThatThrownBy(() -> space.setConvention(p.id(), null, WorkConventions.SELF_DEPLOY, json(bad),
+                    Author.USER)).as(bad).isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("self-deploy");
+        }
+        space.setConvention(p.id(), null, WorkConventions.SELF_DEPLOY, json("\"auto\""), Author.USER);
+        assertThat(workConventions.selfDeploy(p.id())).isEqualTo("auto");
     }
 
     @Test

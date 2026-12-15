@@ -9,9 +9,9 @@ import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectRepository;
 import com.ai.orange.project.ProjectService;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
-import com.ai.orange.run.SchedulerPause;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -55,19 +55,19 @@ public class SessionService {
     private final Conventions conventions;
     private final RunRepository runs;
     private final VerdictRepository verdicts;
-    private final SchedulerPause pause;
+    private final RunGate gate;
     private final SessionWorkRepository work;
 
     public SessionService(SessionRepository sessions, ProjectService projectService, ProjectRepository projects,
                           AttentionService attention, AttentionRepository attentionItems, AttentionProperties props,
                           JudgeProperties judge, Conventions conventions, RunRepository runs,
-                          VerdictRepository verdicts, SchedulerPause pause, SessionWorkRepository work) {
+                          VerdictRepository verdicts, RunGate gate, SessionWorkRepository work) {
         this.work = work;
         this.judge = judge;
         this.conventions = conventions;
         this.runs = runs;
         this.verdicts = verdicts;
-        this.pause = pause;
+        this.gate = gate;
         this.sessions = sessions;
         this.projectService = projectService;
         this.projects = projects;
@@ -201,13 +201,13 @@ public class SessionService {
 
     /**
      * Whether this stop goes to the judge. Not when the judge is off or cannot run now (a paused
-     * scheduler would leave the stop hook waiting for nothing), not for a muted project, not when
+     * scheduler or a deploy hold would leave the stop hook waiting for nothing), not for a muted project, not when
      * the project's {@code auto-answer} convention is {@code none}; and after too many answers in
      * a row the loop guard asks the user instead. Nor a stop the reporter replayed from its
      * queue ({@code payload.replayed}), nor one it made longer than {@code hook-wait} ago.
      */
     private SessionReactor.Judging judging(NeutralEvent e, Session s, Project project, boolean muted) {
-        if (!NeutralEvent.STOPPED.equals(e.type()) || muted || !judge.enabled() || pause.current().isPresent()) {
+        if (!NeutralEvent.STOPPED.equals(e.type()) || muted || !judge.enabled() || gate.blocked()) {
             return SessionReactor.Judging.OFF;
         }
         // Replayed from the reporter's disk queue (it says so), or older than any hook waits: the hook

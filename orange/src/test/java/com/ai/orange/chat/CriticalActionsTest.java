@@ -17,6 +17,7 @@ class CriticalActionsTest {
     static final UUID ACTIVE_EVIDENCE = UUID.randomUUID();
     static final UUID PROPOSED_NOTE = UUID.randomUUID();
     static final UUID APPROVAL_WITH_EVIDENCE = UUID.randomUUID();
+    static final UUID DEPLOY_APPROVAL = UUID.randomUUID();
     static final UUID APPROVAL_WITHOUT_EVIDENCE = UUID.randomUUID();
     static final UUID STUCK_TASK_ITEM = UUID.randomUUID();
     static final UUID UNREADABLE_APPROVAL = UUID.randomUUID();
@@ -29,6 +30,8 @@ class CriticalActionsTest {
     static final UUID ACTIVE_LONG_EVIDENCE = UUID.randomUUID();
     static final UUID ACTIVE_RISK_PATHS = UUID.randomUUID();
     static final UUID ACTIVE_EVIDENCE_DOCKER = UUID.randomUUID();
+    static final UUID PROPOSED_SELF_DEPLOY_AUTO = UUID.randomUUID();
+    static final UUID PROPOSED_SELF_DEPLOY_OFF = UUID.randomUUID();
     static final UUID PROPOSED_DOCKER_ON = UUID.randomUUID();
     static final UUID PROPOSED_DOCKER_OFF = UUID.randomUUID();
     static final UUID PROPOSED_IMAGE = UUID.randomUUID();
@@ -77,6 +80,12 @@ class CriticalActionsTest {
         @Override
         public Optional<CriticalActions.Proposed> proposedConvention(UUID id) {
             JsonNode active = Json.mapper().valueToTree(AI_RISK_PATHS);
+            if (PROPOSED_SELF_DEPLOY_AUTO.equals(id)) {
+                return Optional.of(new CriticalActions.Proposed("self-deploy", Json.mapper().valueToTree("auto"), null));
+            }
+            if (PROPOSED_SELF_DEPLOY_OFF.equals(id)) {
+                return Optional.of(new CriticalActions.Proposed("self-deploy", Json.mapper().valueToTree("off"), null));
+            }
             if (PROPOSED_DOCKER_ON.equals(id)) {
                 return Optional.of(new CriticalActions.Proposed("evidence-docker", Json.mapper().valueToTree(true), null));
             }
@@ -131,6 +140,12 @@ class CriticalActionsTest {
         @Override
         public Optional<CriticalActions.ProjectState> proposalProject(UUID attentionId) {
             return PROJECT_PROPOSAL.equals(attentionId) ? Optional.of(projects.get("seen")) : Optional.empty();
+        }
+
+        @Override
+        public Optional<String> deployApproval(UUID attentionId) {
+            return DEPLOY_APPROVAL.equals(attentionId) ? Optional.of("Deploy orange-ai at 0123456789ab? it touches guard paths")
+                    : Optional.empty();
         }
 
         @Override
@@ -192,6 +207,21 @@ class CriticalActionsTest {
         for (String answer : new String[] {"approve", "yes", "ok", " Approve "}) {
             critical("orange_resolve", "{\"id\":\"" + APPROVAL_WITH_EVIDENCE + "\",\"answer\":\"" + answer + "\"}");
         }
+    }
+
+    @Test
+    void resolveApproveDeploy() {
+        for (String answer : new String[] {"approve", "yes", "ok", " Approve "}) {
+            CriticalActions.Verdict v = check("orange_resolve",
+                    "{\"id\":\"" + DEPLOY_APPROVAL + "\",\"answer\":\"" + answer + "\"}");
+            assertThat(v.critical()).isTrue();
+            assertThat(v.refusal()).as("a chat's Confirm card approves a deploy").isNull();
+            assertThat(v.typable()).as("never typed: always the card").isFalse();
+            assertThat(v.summary()).contains("approve the deploy of item " + DEPLOY_APPROVAL)
+                    .contains("orange replaces itself with that head");
+        }
+        notCritical("orange_resolve", "{\"id\":\"" + DEPLOY_APPROVAL + "\",\"answer\":\"drop\"}");
+        notCritical("orange_resolve", "{\"id\":\"" + DEPLOY_APPROVAL + "\",\"answer\":\"after Monday\"}");
     }
 
     @Test
@@ -315,6 +345,19 @@ class CriticalActionsTest {
     }
 
     // ── what acts at once ──
+
+    @Test
+    void raisingSelfDeployIsCriticalButOffIsNot() {
+        critical("orange_set", "{\"project\":\"x\",\"key\":\"self-deploy\",\"value\":\"auto\"}");
+        critical("orange_set", "{\"project\":\"x\",\"key\":\"self-deploy\",\"value\":\"ask\"}");
+        notCritical("orange_set", "{\"project\":\"x\",\"key\":\"self-deploy\",\"value\":\"off\"}");
+    }
+
+    @Test
+    void acceptingASelfDeployProposalIsCriticalUnlessOff() {
+        critical("orange_accept", "{\"id\":\"" + PROPOSED_SELF_DEPLOY_AUTO + "\"}");
+        notCritical("orange_accept", "{\"id\":\"" + PROPOSED_SELF_DEPLOY_OFF + "\"}");
+    }
 
     @Test
     void reviewRiskyIsNotCritical() {

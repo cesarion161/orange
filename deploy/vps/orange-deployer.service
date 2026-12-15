@@ -1,0 +1,16 @@
+# orange's supervisor (R7 spec §5.6): one tick, as root, started by orange-deployer.timer. It deploys the oldest
+# deploy orange has marked ready, checks orange's health and rolls back; nothing to do is a quick exit. Installed by
+# setup.sh, with the script at /usr/local/sbin/orange-deployer.
+[Unit]
+Description=orange: deploy a ready jar, check it, roll back
+# Postgres is reached through docker; a tick without docker logs that the database does not answer and leaves.
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/orange-deployer
+# A deploy takes minutes (two health waits of up to 180 s and soaks of 120 s, a dump and a restore, each bounded by
+# the script). A tick stopped at the limit ends its deploy as rollback_failed (its EXIT trap; a tick killed outright
+# is ended by the next one).
+TimeoutStartSec=1h

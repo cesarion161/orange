@@ -1,5 +1,6 @@
 package com.ai.orange.api;
 
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.RunKind;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunStatus;
@@ -15,11 +16,13 @@ import org.springframework.stereotype.Component;
 class SchedulerView {
 
     private final SchedulerPause pause;
+    private final DeployHold hold;
     private final RunRepository runs;
     private final RunsProperties props;
 
-    SchedulerView(SchedulerPause pause, RunRepository runs, RunsProperties props) {
+    SchedulerView(SchedulerPause pause, DeployHold hold, RunRepository runs, RunsProperties props) {
         this.pause = pause;
+        this.hold = hold;
         this.runs = runs;
         this.props = props;
     }
@@ -31,6 +34,17 @@ class SchedulerView {
             m.put("reason", p.reason());
             m.put("until", p.until() == null ? null : p.until().toString());
             m.put("since", p.since() == null ? null : p.since().toString());
+            return m;
+        }).orElse(null);
+    }
+
+    /** {@code {deploy_id, since}} while a deploy holds new work (R7 spec §5.5), or null; apart from the pause. */
+    Map<String, Object> deployHold() {
+        return hold.current().map(h -> {
+            Map<String, Object> m = new HashMap<>();
+            m.put("deploy_id", h.deployId().toString());
+            m.put("since", h.since().toString());
+            m.put("rollback_failed", h.rollbackFailed());
             return m;
         }).orElse(null);
     }

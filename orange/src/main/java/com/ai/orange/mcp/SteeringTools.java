@@ -10,31 +10,35 @@ import com.ai.orange.brief.BriefText;
 import com.ai.orange.brief.MilestoneTracks;
 import com.ai.orange.chat.ChatAction;
 import com.ai.orange.chat.ChatActions;
-import com.ai.orange.chat.ChatRepository;
 import com.ai.orange.chat.ChatMessage;
+import com.ai.orange.chat.ChatRepository;
 import com.ai.orange.chat.CriticalActions;
 import com.ai.orange.chat.SteeringAudit;
 import com.ai.orange.chat.TypedCommands;
+import com.ai.orange.deploy.Deploy;
+import com.ai.orange.deploy.DeployService;
 import com.ai.orange.evidence.Evidence;
 import com.ai.orange.evidence.EvidenceRepository;
 import com.ai.orange.json.Json;
 import com.ai.orange.planner.Plan;
 import com.ai.orange.planner.PlanRepository;
 import com.ai.orange.planner.PlanService;
-import com.ai.orange.project.WorkConventions;
 import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
 import com.ai.orange.project.ProjectCreation;
 import com.ai.orange.project.ProjectRepository;
-import com.ai.orange.repo.Repo;
-import com.ai.orange.repo.RepoKey;
 import com.ai.orange.project.ProjectService;
 import com.ai.orange.project.SpaceItem;
 import com.ai.orange.project.SpaceRepository;
 import com.ai.orange.project.SpaceService;
+import com.ai.orange.project.WorkConventions;
+import com.ai.orange.repo.Repo;
+import com.ai.orange.repo.RepoKey;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunEventRepository;
 import com.ai.orange.run.RunEventRow;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunStatus;
 import com.ai.orange.run.SchedulerPause;
@@ -66,9 +70,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Set;
-import java.util.Optional;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import org.slf4j.Logger;
@@ -96,8 +100,12 @@ public class SteeringTools {
     public static final List<String> NAMES = List.of("orange_projects", "orange_project", "orange_project_update",
             "orange_add", "orange_set", "orange_accept", "orange_drop", "orange_done", "orange_attention",
             "orange_resolve", "orange_sessions", "orange_focus", "orange_plan", "orange_status", "orange_task",
-            "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_project_create", "orange_track",
-            "chat_title");
+            "orange_tail", "orange_cancel", "orange_pause", "orange_resume", "orange_deploys", "orange_deploy_now",
+            "orange_project_create", "orange_track", "chat_title");
+
+    /** How many deploys {@code orange_deploys} lists by default, and at most. */
+    static final int DEPLOYS_DEFAULT = 5;
+    static final int DEPLOYS_MAX = 20;
 
     /** The longest title {@code chat_title} sets. */
     public static final int TITLE_MAX = 60;
@@ -136,8 +144,8 @@ public class SteeringTools {
     public record Tasks(PlanService planService, PlanRepository plans, StatusService status, TaskRepository tasks,
                         TaskEventRepository taskEvents, RunRepository runs, RunEventRepository runEvents,
                         EvidenceRepository evidence, AttentionRepository attentionItems, TaskCancellation cancellation,
-                        SchedulerPause pause, ProjectCreation creation, MilestoneTracks milestones,
-                        SpaceRepository spaceItems) {}
+                        SchedulerPause pause, DeployHold hold, ProjectCreation creation, MilestoneTracks milestones,
+                        SpaceRepository spaceItems, DeployService deploys) {}
 
     public SteeringTools(ProjectService projectService, ProjectRepository projects, SpaceService space,
                          Conventions conventions, AttentionService attention, SessionRepository sessions,
@@ -195,6 +203,7 @@ public class SteeringTools {
                 spec("orange_set", "Set a convention for a project (or for one session of it, as an override). "
                         + "Keys include done, integration, evidence, base-branch, remote-push, review (never, risky, always), "
                         + "plan-approval (auto, always, never: whether a plan asks before it dispatches), "
+                        + "self-deploy (auto, ask, off: whether orange deploys its own new head), "
                         + "auto-answer, always-ask, auto-answer-confidence, cadence, "
                         + "worker-image (an image reference, or default: the image the project's runs start from), "
                         + "evidence-docker (true: its evidence commands run with Docker, under sysbox), "
@@ -264,6 +273,17 @@ public class SteeringTools {
                 spec("orange_resume", "Resume orange's scheduler after a pause, whoever paused it: the user, or orange "
                         + "itself (a plan limit, a rejected token, Docker missing).",
                         "{\"type\":\"object\",\"properties\":{}}", this::resume),
+                spec("orange_deploys", "orange's own deploys, newest first: each new head of orange's own project "
+                        + "that went (or tried to go) live, with its state (asking, building, healthy, rolled_back, ...) "
+                        + "and note. Use it for \"did it deploy\", \"what runs\" or \"why did the deploy fail\".",
+                        "{\"type\":\"object\",\"properties\":{\"limit\":{\"type\":\"integer\",\"description\":"
+                                + "\"How many deploys, default " + DEPLOYS_DEFAULT + ", at most " + DEPLOYS_MAX + ".\"}}}",
+                        this::deploys),
+                spec("orange_deploy_now", "Deploy orange's own base head now instead of at the next poll, when the "
+                        + "user asks for it. The same rule decides as for every head: it deploys, or it asks the user "
+                        + "first with one attention item that only the Confirm card of a chat in the orange web app "
+                        + "approves. It never approves anything itself; self-deploy must be on for orange's own project.",
+                        "{\"type\":\"object\",\"properties\":{}}", this::deployNow),
                 spec("orange_project_create", "Start a new project when the user asks for one (\"start a project X "
                         + "on owner/repo\", \"new project X with a new repo\"). With repo owner/name orange checks it "
                         + "can read the repo and clones it; with create: true it first creates a private GitHub repo "
@@ -384,7 +404,19 @@ public class SteeringTools {
             return ok(SpaceViews.of(audit.setConvention(caller, "orange_set", args(req), summary("orange_set", req),
                     p.id(), session, string(req, "key"), value, author(caller))));
         }
-        return ok(SpaceViews.of(space.setConvention(p.id(), session, string(req, "key"), value, author(caller))));
+        Map<String, Object> out = SpaceViews.of(space.setConvention(p.id(), session, string(req, "key"), value,
+                author(caller)));
+        if (session == null && WorkConventions.SELF_DEPLOY.equals(string(req, "key"))) selfDeployOff(p, out);
+        return ok(out);
+    }
+
+    /**
+     * After {@code orange_set self-deploy}: when it is off now, the project's deploys not yet in the supervisor's
+     * hands are dropped at once, and the answer says so, and that one already deploying goes on (root owns it).
+     */
+    private void selfDeployOff(Project p, Map<String, Object> out) {
+        DeployService.Stopped stopped = tasks.deploys().stopOffNow(p.id());
+        if (stopped != null && stopped.words() != null) out.put("deploys", stopped.words());
     }
 
     private CallToolResult attention(CallToolRequest req) {
@@ -398,6 +430,12 @@ public class SteeringTools {
 
     private CallToolResult resolve(SteeringCaller caller, CallToolRequest req) {
         String answer = string(req, "answer");
+        // A deploy is approved only by the Confirm card of a web chat (a confirmed action carries its id): never
+        // from the steering tab, nor typed in a chat (CriticalActions sends that to the card). Drop is fine anywhere.
+        if (caller.actionId() == null && PlanService.approves(answer)
+                && lookups.deployApproval(uuid(req, "id")).isPresent()) {
+            return error(CriticalActions.DEPLOY_IN_WEB_APP);
+        }
         return attention.resolve(uuid(req, "id"), answer.isEmpty() ? null : answer, caller.by())
                 .map(item -> ok(SpaceViews.of(item)))
                 .orElseGet(() -> error("no such attention item"));
@@ -571,7 +609,70 @@ public class SteeringTools {
 
     private CallToolResult resume(CallToolRequest req) {
         tasks.pause().resume();
-        return ok(schedulerView());
+        Optional<UUID> lifted = tasks.hold().liftFailed();
+        DeployService.Resumed resumed = tasks.deploys().resume();
+        Map<String, Object> out = schedulerView();
+        lifted.ifPresent(id -> out.put("deploy_hold_lifted", RunGate.liftedWords(id)));
+        if (resumed.words() != null) out.put("deploys", resumed.words());
+        return ok(out);
+    }
+
+    /** {@code orange_deploys}: the latest deploys, newest first. */
+    private CallToolResult deploys(CallToolRequest req) {
+        int limit = arg(req, "limit") instanceof Number n ? Math.clamp(n.intValue(), 1, DEPLOYS_MAX) : DEPLOYS_DEFAULT;
+        Map<UUID, String> names = new HashMap<>();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Deploy d : tasks.deploys().latest(limit)) out.add(deployView(d, names));
+        return ok(out);
+    }
+
+    /**
+     * {@code orange_deploy_now}: a deploy of the self-deploy project's base head through the rule
+     * ({@link DeployService#deployNow}); it never approves one.
+     */
+    private CallToolResult deployNow(CallToolRequest req) {
+        DeployService.Now now = tasks.deploys().deployNow();
+        if (now.deploy() == null) {
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("status", "deployed");
+            out.put("project", now.project());
+            out.put("head", now.head());
+            out.put("hint", now.project() + "'s " + now.branch() + " at " + now.head().substring(0, 8)
+                    + " is deployed already: nothing newer to deploy.");
+            return ok(out);
+        }
+        Deploy d = now.deploy();
+        Map<String, Object> out = deployView(d, new HashMap<>());
+        out.put("hint", switch (d.status()) {
+            case Deploy.ASKING -> "It asks first: the deploy_approval item waits for the user's own approval "
+                    + "(orange_attention lists it). Approve it in the orange web app: its chat asks the user to confirm; "
+                    + "the steering tab can only drop it.";
+            case Deploy.REQUESTED -> "It waits for a decision; orange_deploys shows where it is.";
+            default -> Deploy.FAILED.contains(d.status()) || Deploy.DROPPED.equals(d.status())
+                    || Deploy.SUPERSEDED.equals(d.status())
+                    ? "It did not go on: " + d.status() + (d.note() == null ? "" : " (" + d.note() + ")") + "."
+                    : "orange deploys it now; orange_deploys and orange_status show where it is.";
+        });
+        return ok(out);
+    }
+
+    private Map<String, Object> deployView(Deploy d, Map<UUID, String> names) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", d.id().toString());
+        m.put("project", d.projectId() == null ? null : names.computeIfAbsent(d.projectId(),
+                id -> projects.findById(id).map(Project::name).orElse(null)));
+        m.put("head", d.headSha());
+        m.put("from", d.fromSha());
+        m.put("status", d.status());
+        m.put("reason", d.reason());
+        m.put("note", d.note());
+        m.put("approved_by", d.approvedBy());
+        if (d.attentionId() != null) m.put("attention_id", d.attentionId().toString());
+        m.put("has_migration", d.hasMigration());
+        m.put("created_at", text(d.createdAt()));
+        m.put("updated_at", text(d.updatedAt()));
+        m.put("deployed_at", text(d.deployedAt()));
+        return m;
     }
 
     private CallToolResult projectCreate(SteeringCaller caller, CallToolRequest req) {
@@ -887,6 +988,12 @@ public class SteeringTools {
         @Override
         public Optional<CriticalActions.ProjectState> trackedProject(String repo) {
             return tasks.creation().projectOf(repo).map(SteeringTools::state);
+        }
+
+        @Override
+        public Optional<String> deployApproval(UUID attentionId) {
+            return attention.find(attentionId).filter(i -> AttentionItem.DEPLOY_APPROVAL.equals(i.kind())
+                    && !AttentionItem.RESOLVED.equals(i.status())).map(AttentionItem::title);
         }
     }
 

@@ -22,3 +22,6 @@ orange:
   inbox:
     # A stuck task files its item at once unless a test lets orange decide it (InboxDecisionsIT).
     unstick-max: 0
+  deploy:
+    # Tests call the deploy sweeps themselves (DeployService.sweep, check, DeployDrain.sweep ...).
+    scheduled: false

@@ -1,5 +1,6 @@
 package com.ai.orange.planner;
 
+import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.TASKS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -18,6 +19,7 @@ import com.ai.orange.project.SpaceRepository;
 import com.ai.orange.project.SpaceService;
 import com.ai.orange.repo.FakeGithub;
 import com.ai.orange.repo.RepoKey;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.RunTestSupport;
 import com.ai.orange.run.SchedulerPause;
 import com.ai.orange.worktree.Git;
@@ -67,6 +69,7 @@ class PlanFlowIT {
     @Autowired AttentionService attention;
     @Autowired AttentionRepository attentionItems;
     @Autowired SchedulerPause pause;
+    @Autowired DeployHold hold;
     @Autowired DSLContext dsl;
     @Autowired TransactionTemplate tx;
     @Autowired InboxDecisions decisions;
@@ -354,6 +357,97 @@ class PlanFlowIT {
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("paused");
         assertThat(plans.findRecent(p.id(), 10)).isEmpty();
+    }
+
+    /** A deploy in {@code status} that holds new work; the caller lifts it with {@link #unhold}. */
+    UUID holdFor(String status) {
+        UUID id = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, "7".repeat(40)).set(DEPLOYS.STATUS, status)
+                .set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+        hold.set(id);
+        return id;
+    }
+
+    void unhold(UUID deployId) {
+        hold.clear(deployId);
+        dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(deployId)).execute();
+    }
+
+    /** A plan a previous instance left planning while its planner waited for a deploy hold. */
+    Plan leftWaiting(Project p, String request) {
+        Plan plan = plans.insert(p.id(), request, null, null, null);
+        assertThat(plans.reason(plan.id(), Plan.PLANNING, PlanService.WAITING_FOR_HOLD)).isTrue();
+        return plans.findById(plan.id()).orElseThrow();
+    }
+
+    @Test
+    void aPlanLeftWaitingForAHoldIsPlannedAfterTheRestart() throws Exception {
+        Project p = project(true);
+        Plan left = leftWaiting(p, "Build it. [[fake:plan]]");
+        UUID deployId = holdFor("deploying");
+        try {
+            service.failLeftovers();
+            Thread.sleep(500);
+            Plan still = plans.findById(left.id()).orElseThrow();
+            assertThat(still.status()).as("not failed as restarted: it waits again").isEqualTo(Plan.PLANNING);
+            assertThat(still.reason()).isEqualTo(PlanService.WAITING_FOR_HOLD);
+            assertThat(attentionItems.findByKey("plan_failed:" + left.id())).isEmpty();
+        } finally {
+            unhold(deployId);
+        }
+        await("the plan is planned once the hold lifts", () -> !Plan.PLANNING.equals(fresh(left).status()));
+        assertThat(fresh(left).status()).isIn(Plan.DISPATCHED, Plan.ASKING, Plan.DECIDING);
+        assertThat(attentionItems.findByKey("plan_failed:" + left.id())).isEmpty();
+    }
+
+    @Test
+    void aPlanInterruptedWhileItWaitsForAHoldFilesNothing() throws Exception {
+        Project p = project(true);
+        Plan left = plans.insert(p.id(), "Build it. [[fake:plan]]", null, null, null);
+        UUID deployId = holdFor("draining");
+        try {
+            Thread.currentThread().interrupt();
+            assertThat(service.waitForHold(left.id())).isFalse();
+            assertThat(Thread.interrupted()).as("the interrupt is kept").isTrue();
+            Plan still = fresh(left);
+            assertThat(still.status()).isEqualTo(Plan.PLANNING);
+            assertThat(still.reason()).as("marked, so the next start plans it").isEqualTo(PlanService.WAITING_FOR_HOLD);
+            assertThat(attentionItems.findByKey("plan_failed:" + left.id())).isEmpty();
+        } finally {
+            unhold(deployId);
+            plans.move(left.id(), Plan.PLANNING, Plan.DROPPED);
+        }
+    }
+
+    @Test
+    void aFailedRollbackRefusesToPlanAndSaysHowToGoOn() throws Exception {
+        Project p = project(true);
+        UUID deployId = holdFor("rollback_failed");
+        try {
+            assertThatThrownBy(() -> service.start(p.name(), "Build it. [[fake:plan]]", null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("a failed rollback (deploy " + deployId.toString().substring(28)
+                            + ") holds orange until orange_resume: orange plans nothing until then");
+        } finally {
+            unhold(deployId);
+        }
+    }
+
+    @Test
+    void aDeployHoldRefusesToPlanInItsOwnWords() throws Exception {
+        Project p = project(true);
+        UUID deployId = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, "8".repeat(40)).set(DEPLOYS.STATUS, "draining")
+                .set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+        hold.set(deployId);
+        try {
+            assertThatThrownBy(() -> service.start(p.name(), "Build it. [[fake:plan]]", null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("orange is deploying itself (deploy " + deployId.toString().substring(28)
+                            + "): orange plans nothing until the new version is up; ask again in a few minutes");
+            assertThat(plans.findRecent(p.id(), 10)).isEmpty();
+        } finally {
+            hold.clear(deployId);
+            dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.eq(deployId)).execute();
+        }
     }
 
     @Test

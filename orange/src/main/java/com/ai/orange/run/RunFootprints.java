@@ -1,5 +1,6 @@
 package com.ai.orange.run;
 
+import com.ai.orange.deploy.DeployProperties;
 import com.ai.orange.harness.container.RunnerProperties;
 import com.ai.orange.images.ImagesProperties;
 import java.util.Locale;
@@ -24,10 +25,12 @@ public class RunFootprints {
 
     private final RunnerProperties runner;
     private final ImagesProperties images;
+    private final DeployProperties deploy;
 
-    public RunFootprints(RunnerProperties runner, ImagesProperties images) {
+    public RunFootprints(RunnerProperties runner, ImagesProperties images, DeployProperties deploy) {
         this.runner = runner;
         this.images = images;
+        this.deploy = deploy;
     }
 
     /** @param evidenceDocker whether the run's project has {@code evidence-docker} in force */
@@ -40,6 +43,8 @@ public class RunFootprints {
             case IMAGE_BUILD -> limit("builder", !"host".equalsIgnoreCase(images.builder().strip()));
             case DIFF_REVIEW -> limit("diff_review", false);
             case PLAN -> limit("plan", false);
+            // Its export container comes after the build and is smaller.
+            case DEPLOY_BUILD -> new Footprint(bytes(deploy.buildMemory()), false);
             default -> NONE;
         };
     }

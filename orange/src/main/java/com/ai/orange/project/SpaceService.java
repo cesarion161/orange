@@ -133,6 +133,13 @@ public class SpaceService {
      * @throws IllegalArgumentException saying why
      */
     static void refuseBadValue(String key, JsonNode value) {
+        if (WorkConventions.SELF_DEPLOY.equals(key)) {
+            String v = value != null && value.isTextual() ? value.asText().strip() : "";
+            if (!java.util.Set.of("auto", "ask", "off").contains(v)) {
+                throw new IllegalArgumentException("self-deploy must be auto, ask or off");
+            }
+            return;
+        }
         if (!WorkConventions.WORKER_IMAGE.equals(key)) return;
         if (value == null || !value.isTextual()) {
             throw new IllegalArgumentException("worker-image must be an image reference (such as \"node:22\") or "

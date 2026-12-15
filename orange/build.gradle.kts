@@ -229,6 +229,8 @@ tasks.named("generateJooq") {
 // running LiteLLM). Run those explicitly with `./gradlew liveTest`.
 tasks.named<Test>("test") {
     useJUnitPlatform { excludeTags("live") }
+    // DeployerScriptIT runs the supervisor's script: a change to it is a change to the tests.
+    inputs.dir("../deploy/vps").withPropertyName("deployVps").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 tasks.register<Test>("liveTest") {

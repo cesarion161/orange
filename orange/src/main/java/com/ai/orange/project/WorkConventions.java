@@ -29,6 +29,7 @@ public class WorkConventions {
     public static final String WORKER_IMAGE = "worker-image";
     public static final String EVIDENCE_DOCKER = "evidence-docker";
     public static final String RISK_PATHS = "risk-paths";
+    public static final String SELF_DEPLOY = "self-deploy";
 
     /** {@code done} entries orange can check. */
     public static final String COMMITTED = "committed";
@@ -85,6 +86,12 @@ public class WorkConventions {
         return conventions.resolve(EVIDENCE, projectId, sessionId).map(EvidenceCommands::parse).orElse(List.of());
     }
 
+    /** The project's {@code self-deploy}: {@code auto}, {@code ask} or {@code off} (the default). */
+    public String selfDeploy(UUID projectId) {
+        return conventions.resolve(SELF_DEPLOY, projectId, null).map(v -> v.asText("off").strip().toLowerCase(java.util.Locale.ROOT))
+                .filter(v -> v.equals("auto") || v.equals("ask")).orElse("off");
+    }
+
     /** The project's {@code worker-image}: an image reference or {@code default}; empty when unset. */
     public Optional<String> workerImage(UUID projectId) {
         return conventions.resolve(WORKER_IMAGE, projectId, null).filter(JsonNode::isTextual).map(JsonNode::asText)
@@ -96,6 +103,14 @@ public class WorkConventions {
         return conventions.resolve(EVIDENCE_DOCKER, projectId, null)
                 .map(v -> v.isBoolean() ? v.asBoolean() : "true".equalsIgnoreCase(v.asText("").strip()))
                 .orElse(false);
+    }
+
+    /**
+     * The project's own {@code risk-paths} in force: neither the global convention nor
+     * {@code orange.routing.risk.paths}. What guards orange's own deploy under {@code auto} (R7 spec §5.2).
+     */
+    public List<String> ownRiskPaths(UUID projectId) {
+        return conventions.projectOwn(RISK_PATHS, projectId).map(WorkConventions::riskPathList).orElse(List.of());
     }
 
     /**

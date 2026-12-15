@@ -45,7 +45,7 @@ public class ChatInbox {
     public static final Set<String> KINDS = Set.of(AttentionItem.PLAN_APPROVAL, AttentionItem.PLAN_FAILED,
             AttentionItem.TASK_NEEDS_HUMAN, EvidenceAsk.EVIDENCE_MISSING, AttentionItem.PROJECT_PROPOSED,
             SessionClosing.REPO_NOT_ON_GITHUB,
-            AttentionItem.BRIEF_URGENT, AttentionItem.WORKER_IMAGE_FAILED);
+            AttentionItem.BRIEF_URGENT, AttentionItem.WORKER_IMAGE_FAILED, AttentionItem.DEPLOY_APPROVAL);
 
     /** {@code resolved_by} values orange itself records (a session's event or close, a task's replay). */
     private static final Set<String> ORANGE = Set.of("system", "orange", "closed", "stopped", "user_prompt",

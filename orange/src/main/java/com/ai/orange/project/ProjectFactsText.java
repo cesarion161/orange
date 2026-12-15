@@ -2,6 +2,8 @@ package com.ai.orange.project;
 
 import com.ai.orange.json.Json;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.ai.orange.text.Ages;
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,10 +44,12 @@ public class ProjectFactsText {
                 .filter(i -> i.sessionId() == null || i.sessionId().equals(sessionId))
                 .toList();
         Map<String, String> inForce = new LinkedHashMap<>();
+        Map<String, OffsetDateTime> setAt = new LinkedHashMap<>();
         for (String key : keys) {
             conventions.resolve(key, projectId, sessionId).ifPresent(v -> inForce.put(key, v.toString()));
+            if (inForce.containsKey(key)) conventions.setAt(key, projectId, sessionId).ifPresent(t -> setAt.put(key, t));
         }
-        return new ProjectFacts(project, items, inForce);
+        return new ProjectFacts(project, items, inForce, setAt);
     }
 
     /**
@@ -55,6 +59,11 @@ public class ProjectFactsText {
      * @param whenNoProject the line written when the facts belong to no project
      */
     public static void append(StringBuilder b, ProjectFacts facts, String whenNoProject) {
+        append(b, facts, whenNoProject, null);
+    }
+
+    /** As above, each fact with when it was set ("set 2 d ago") when {@code now} is given. */
+    public static void append(StringBuilder b, ProjectFacts facts, String whenNoProject, OffsetDateTime now) {
         b.append("\n## Project\n\n");
         Project project = facts.project();
         if (project == null) {
@@ -63,16 +72,22 @@ public class ProjectFactsText {
             b.append(project.name()).append(" (").append(project.status()).append(")");
             if (project.summary() != null) b.append(": ").append(project.summary());
             b.append('\n');
-            section(b, "Goals", facts.items(), SpaceItem.GOAL);
-            section(b, "Milestones", facts.items(), SpaceItem.MILESTONE);
-            section(b, "Decisions", facts.items(), SpaceItem.DECISION);
-            section(b, "Notes", facts.items(), SpaceItem.NOTE);
+            section(b, "Goals", facts.items(), SpaceItem.GOAL, now);
+            section(b, "Milestones", facts.items(), SpaceItem.MILESTONE, now);
+            section(b, "Decisions", facts.items(), SpaceItem.DECISION, now);
+            section(b, "Notes", facts.items(), SpaceItem.NOTE, now);
         }
         b.append("\n## Conventions in force\n\n");
-        facts.conventions().forEach((key, value) -> b.append("- ").append(key).append(": ").append(value).append('\n'));
+        facts.conventions().forEach((key, value) -> {
+            b.append("- ").append(key).append(": ").append(value);
+            OffsetDateTime at = facts.conventionsSetAt().get(key);
+            if (now != null && at != null) b.append(" (set ").append(Ages.of(at, now)).append(')');
+            b.append('\n');
+        });
     }
 
-    private static void section(StringBuilder b, String title, List<SpaceItem> items, String kind) {
+    private static void section(StringBuilder b, String title, List<SpaceItem> items, String kind,
+                                OffsetDateTime now) {
         List<SpaceItem> of = items.stream().filter(i -> kind.equals(i.kind())).toList();
         if (of.isEmpty()) return;
         b.append("\n### ").append(title).append("\n\n");
@@ -81,6 +96,7 @@ public class ProjectFactsText {
             b.append("- ").append(cut(text(i), MAX_ITEM));
             if (i.dueAt() != null) b.append(" (due ").append(i.dueAt().toLocalDate()).append(')');
             if (!SpaceItem.USER.equals(i.authorKind())) b.append(" [by ").append(i.authorKind()).append(']');
+            if (now != null && i.createdAt() != null) b.append(" (set ").append(Ages.of(i.createdAt(), now)).append(')');
             b.append('\n');
         });
     }

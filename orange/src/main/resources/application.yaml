@@ -114,8 +114,8 @@ orange:
     max-concurrent: 6
     # Concurrent runs per kind. brief stays 0: brief runs start directly, like plans, and take no slot.
     # sysbox: containers under sysbox-runc at once (image builds first, then evidence-docker runs).
-    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0, decide: 1, sysbox: 1 }
-    timeouts: { plan: 30m, implement: 60m, ci_fix: 40m, verify: 30m, diff_review: 20m, integrate: 10m, judge: 5m, brief: 5m, chat: 5m, decide: 3m }
+    slots: { plan: 1, implement: 4, ci_fix: 2, verify: 2, diff_review: 2, integrate: 1, judge: 2, brief: 0, chat: 0, decide: 1, deploy_build: 1, sysbox: 1 }
+    timeouts: { plan: 30m, implement: 60m, ci_fix: 40m, verify: 30m, diff_review: 20m, integrate: 10m, judge: 5m, brief: 5m, chat: 5m, decide: 3m, deploy_build: 20m }
     # A run's lease is renewed every heartbeat; one not renewed within lease-ttl is reaped.
     lease-ttl: 5m
     heartbeat: 60s
@@ -226,6 +226,9 @@ orange:
     # How sure orange's decide run must be to act on a plan that asks first or a stuck task itself;
     # below it, the item is filed with orange's answer proposed (inbox spec §6).
     auto-decide-confidence: 0.8
+    # Whether a new head of orange's own project deploys: auto (the approval rule decides), ask (every
+    # deploy waits for a tap) or off (R7 spec §5.1). Only the user sets it per project.
+    self-deploy: off
     brief-times: ["09:00", "14:00"]
     # Only critical items are pushed between these two times.
     quiet-hours: ["22:00", "08:00"]
@@ -248,6 +251,28 @@ orange:
     # tried on the head of its base, and put in force when they pass (inbox spec §5.2). The attention
     # sweep looks at each such project's base this often, to try a head that moved.
     trial-recheck: 10m
+  deploy:
+    # orange deploys itself (R7 spec §5): the base branch of the project whose self-deploy convention is not
+    # off is fetched this often, and a new head becomes a deploy (approved by the rule or asking). false turns
+    # self-deploy off everywhere: no new head is seen, and every deploy up to ready is dropped and its hold lifted.
+    enabled: ${ORANGE_DEPLOY_ENABLED:true}
+    # Whether the deploy sweeps tick by themselves (tests turn this off and call them).
+    scheduled: true
+    poll: 2m
+    # The deployed head, as deploy.sh and the supervisor write it; read when no deploy row says.
+    deployed-file: ${ORANGE_DEPLOY_DEPLOYED_FILE:/opt/orange/DEPLOYED}
+    # The deploy_build run's container (R7 spec §5.4): its --memory, counted in orange.runner.memory-budget.
+    build-memory: 2g
+    # Where a built jar is kept, as <head>-<first 8 of the build run's id>.jar, for the supervisor to take (orange's
+    # own directory).
+    releases-dir: ${ORANGE_DEPLOY_RELEASES_DIR:/var/lib/orange/releases}
+    # A built deploy holds new work and waits this long for running runs (R7 spec §5.5, D3); then it is ready
+    # all the same, and the restart reaps what still runs.
+    drain-max: 30m
+    # A deploy ready this long (the supervisor has not taken it) or deploying this long files an urgent deploy_stuck
+    # item; orange_resume ends a deploy ready for longer than ready-stuck-after.
+    ready-stuck-after: 5m
+    deploying-stuck-after: 70m
   integration:
     # Merge mode: rebase, re-verify if that changed the head, fast-forward the base. Push the base
     # when the base repo has an origin remote, unless this is false.

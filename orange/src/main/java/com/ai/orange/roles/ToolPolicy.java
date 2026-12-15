@@ -56,7 +56,7 @@ public record ToolPolicy(List<String> tools, List<String> allowedTools, String p
             // one tool. Its prompt carries what planners and coding agents wrote, and it runs in an
             // empty directory, so no tree's settings either.
             case DECIDE -> new ToolPolicy(List.of(), List.of("mcp__orange__decide_item"), "dontAsk", true, false);
-            case VERIFY, INTEGRATE, EVIDENCE_TRIAL, IMAGE_BUILD ->
+            case VERIFY, INTEGRATE, EVIDENCE_TRIAL, IMAGE_BUILD, DEPLOY_BUILD ->
                     throw new IllegalArgumentException("run kind " + kind.dbValue() + " is not run by a coding agent");
         };
     }

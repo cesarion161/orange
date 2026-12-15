@@ -108,6 +108,55 @@ public class Mirrors {
         return Optional.of(ref.startsWith("origin/") ? ref.substring("origin/".length()) : ref).filter(b -> !b.isBlank());
     }
 
+    /** The commit GitHub's {@code branch} was at when the mirror last fetched; empty when it has no such branch. */
+    public Optional<String> branchHead(RepoKey key, String branch) {
+        Path mirror = path(key);
+        String ref = "refs/remotes/origin/" + branch;
+        if (!isMirror(mirror) || branch == null || branch.isBlank() || branch.startsWith("-")
+                || Git.exitCode(mirror, Git.QUICK, "rev-parse", "--verify", "--quiet", ref + "^{commit}") != 0) {
+            return Optional.empty();
+        }
+        return Optional.of(Git.run(mirror, Git.QUICK, "rev-parse", ref + "^{commit}").strip());
+    }
+
+    /**
+     * The files that differ between the commits {@code from} and {@code to} in the mirror ({@code git diff
+     * --name-only from to}; a rename counts by both its paths, names read raw); empty when either is not a
+     * commit the mirror has.
+     */
+    public Optional<List<String>> changedFiles(RepoKey key, String from, String to) {
+        Path mirror = path(key);
+        if (!isMirror(mirror) || !hasCommit(mirror, from) || !hasCommit(mirror, to)) return Optional.empty();
+        String names = Git.run(mirror, Git.QUICK, "diff", "--name-only", "--no-renames", "-z", from, to, "--");
+        return Optional.of(java.util.Arrays.stream(names.split("\0")).filter(n -> !n.isEmpty()).toList());
+    }
+
+    /**
+     * The commits {@code to} has and {@code from} has not, newest first, as {@code <short sha> <subject>}, at most
+     * {@code max}; with {@code from} null or not a commit of the mirror, the last {@code max} commits of {@code to}.
+     */
+    public List<String> subjects(RepoKey key, String from, String to, int max) {
+        Path mirror = path(key);
+        if (!isMirror(mirror) || !hasCommit(mirror, to)) return List.of();
+        String range = hasCommit(mirror, from) ? from + ".." + to : to;
+        String out = Git.run(mirror, Git.QUICK, "log", "--no-color", "--format=%h %s", "-n", String.valueOf(max),
+                range, "--");
+        return out.lines().filter(l -> !l.isBlank()).toList();
+    }
+
+    /** Whether the commit {@code ancestor} is {@code descendant} or one of its ancestors; false when either is unknown. */
+    public boolean isAncestor(RepoKey key, String ancestor, String descendant) {
+        Path mirror = path(key);
+        if (!isMirror(mirror) || !hasCommit(mirror, ancestor) || !hasCommit(mirror, descendant)) return false;
+        return Git.exitCode(mirror, Git.QUICK, "merge-base", "--is-ancestor", ancestor, descendant) == 0;
+    }
+
+    /** Whether {@code sha} is a full or short hex object name of a commit in {@code mirror}. */
+    private static boolean hasCommit(Path mirror, String sha) {
+        return sha != null && sha.matches("[0-9a-f]{7,64}")
+                && Git.exitCode(mirror, Git.QUICK, "cat-file", "-e", sha + "^{commit}") == 0;
+    }
+
     private void clone(RepoKey key, Path mirror) {
         Path tmp = mirror.resolveSibling(mirror.getFileName() + ".tmp-" + UUID.randomUUID());
         try {

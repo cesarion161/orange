@@ -50,6 +50,16 @@ public class VerdictRepository {
                 .orderBy(VERDICTS.CREATED_AT.asc(), VERDICTS.ID.asc()).fetch().map(VerdictRepository::toDomain);
     }
 
+    /** The session's latest delivered verdicts, oldest first. */
+    public List<Verdict> recentDelivered(UUID sessionId, int limit) {
+        List<Verdict> out = new java.util.ArrayList<>(dsl.selectFrom(VERDICTS)
+                .where(VERDICTS.SESSION_ID.eq(sessionId).and(VERDICTS.STATUS.eq(Verdict.DELIVERED)))
+                .orderBy(VERDICTS.CREATED_AT.desc(), VERDICTS.ID.desc()).limit(limit)
+                .fetch().map(VerdictRepository::toDomain));
+        java.util.Collections.reverse(out);
+        return out;
+    }
+
     /** Pending verdicts made before {@code t}: no stop hook came for them. */
     public List<Verdict> findPendingBefore(OffsetDateTime t) {
         return dsl.selectFrom(VERDICTS)

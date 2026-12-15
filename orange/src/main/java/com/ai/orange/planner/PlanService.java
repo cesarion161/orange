@@ -15,12 +15,13 @@ import com.ai.orange.project.SpaceService;
 import com.ai.orange.project.WorkConventions;
 import com.ai.orange.repo.Mirrors;
 import com.ai.orange.repo.Repo;
-import com.ai.orange.run.SchedulerPause;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.worktree.Git;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -86,7 +87,7 @@ public class PlanService implements AttentionResolver {
     private final WorkConventions work;
     private final Mirrors mirrors;
     private final AttentionService attention;
-    private final SchedulerPause pause;
+    private final RunGate gate;
     private final ObjectProvider<EvidenceTrials> trials;
     private final ObjectProvider<InboxDecisions> decisions;
     private final TransactionTemplate tx;
@@ -98,10 +99,14 @@ public class PlanService implements AttentionResolver {
 
     /** Plans this instance is planning right now: never failed as leftovers of a restart. */
     private final Set<UUID> inFlight = ConcurrentHashMap.newKeySet();
+    /** The reason of a {@code planning} plan whose planner waits for a deploy hold to lift. */
+    public static final String WAITING_FOR_HOLD = "waiting for orange's deploy to finish";
+    /** How often a plan that waits for a deploy hold looks again. */
+    static final Duration HOLD_POLL = Duration.ofSeconds(5);
 
     public PlanService(PlanRepository plans, PlannerService planner, PlannerProperties props, PlanGraphService graph,
                        ProjectService projects, SpaceService space, Conventions conventions, WorkConventions work,
-                       Mirrors mirrors, AttentionService attention, SchedulerPause pause,
+                       Mirrors mirrors, AttentionService attention, RunGate gate,
                        ObjectProvider<EvidenceTrials> trials, ObjectProvider<InboxDecisions> decisions,
                        PlatformTransactionManager txManager) {
         this.trials = trials;
@@ -116,7 +121,7 @@ public class PlanService implements AttentionResolver {
         this.work = work;
         this.mirrors = mirrors;
         this.attention = attention;
-        this.pause = pause;
+        this.gate = gate;
         this.tx = new TransactionTemplate(txManager);
         this.ownTx = new TransactionTemplate(txManager);
         this.ownTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -130,7 +135,7 @@ public class PlanService implements AttentionResolver {
      * @param milestoneRef an active milestone of the project, by id or by its text; null or blank for none
      * @throws IllegalArgumentException when the request is blank, the project is unknown, not active or has
      *                                  no GitHub repo, the milestone is not an active one of the project, or
-     *                                  the scheduler is paused; nothing is planned then
+     *                                  the scheduler is paused or a deploy holds it; nothing is planned then
      */
     public Plan start(String projectRef, String request, String milestoneRef) {
         if (request == null || request.isBlank()) {
@@ -169,6 +174,16 @@ public class PlanService implements AttentionResolver {
         try {
             Plan plan = plans.findById(planId).orElse(null);
             if (plan == null || !Plan.PLANNING.equals(plan.status())) return;
+            boolean mayStart;
+            try {
+                mayStart = waitForHold(planId);
+            } catch (RuntimeException e) {
+                // The hold or the plan's row could not be read: the plan fails as any planning trouble does.
+                log.error("plan {}: could not wait for the deploy hold: {}", planId, e.toString());
+                fail(planId, "could not wait for the deploy hold: " + oneLine(e.getMessage()), null);
+                return;
+            }
+            if (!mayStart) return;
             PlannerService.PlanResult result;
             Path dir = Path.of(props.outputRoot()).toAbsolutePath().normalize().resolve(planId.toString());
             try {
@@ -245,13 +260,14 @@ public class PlanService implements AttentionResolver {
 
     /**
      * Does what {@code decision} says with {@code plan} (planning, or deciding while it waited for a trial):
-     * dispatches it, asks the user, queues orange's decide run, or waits for the trial. A paused scheduler,
-     * and a plan orange revised itself already, ask instead of deciding again.
+     * dispatches it, asks the user, queues orange's decide run, or waits for the trial. A paused scheduler
+     * (not a deploy hold: the decide run waits in the queue) and a plan orange revised itself already ask
+     * instead of deciding again.
      */
     private void route(Plan plan, PlanJson pj, PlanApproval.Decision decision, boolean inForce, String refused) {
         String name = projects.find(plan.projectId().toString()).map(Project::name).orElse("a project");
         PlanApproval.Outcome outcome = decision.outcome();
-        if (outcome == PlanApproval.Outcome.DECIDE && (pause.current().isPresent() || revisedByOrange(plan))) {
+        if (outcome == PlanApproval.Outcome.DECIDE && (gate.pause().isPresent() || revisedByOrange(plan))) {
             outcome = PlanApproval.Outcome.ASK;
         }
         switch (outcome) {
@@ -403,7 +419,7 @@ public class PlanService implements AttentionResolver {
      * any other text drops it and plans the request again with that text as the revision note. A plan
      * that no longer asks is left as it is. A {@code plan_failed} item only resolves.
      *
-     * @throws IllegalArgumentException for a blank answer, or a revision while the scheduler is paused
+     * @throws IllegalArgumentException for a blank answer, or a revision while the scheduler is paused or held
      */
     @Override
     public void onResolve(AttentionItem item, String answer) {
@@ -572,19 +588,29 @@ public class PlanService implements AttentionResolver {
 
     /**
      * At start: a plan left {@code planning} by a previous instance will never finish; it fails and says
-     * so. One left {@code deciding} asks the user instead (inbox spec §12.1), unless it waited for a trial
-     * that is still pending; it then decides again when that trial ends.
+     * so, unless its planner never started because it waited for a deploy hold: that one is planned again.
+     * One left {@code deciding} asks the user instead (inbox spec §12.1), unless it waited for a trial that
+     * is still pending (it then decides again when that trial ends) or its decide run is still queued (the
+     * scheduler claims it when nothing holds it).
      */
     @EventListener(ApplicationReadyEvent.class)
     public void failLeftovers() {
         for (Plan p : plans.findByStatus(List.of(Plan.PLANNING))) {
             if (inFlight.contains(p.id())) continue;
+            if (WAITING_FOR_HOLD.equals(p.reason())) {
+                log.info("plan {}: its planner waited for a deploy hold; planning it now", p.id());
+                spawn(p.id());
+                continue;
+            }
             fail(p.id(), RESTARTED, null);
         }
         for (Plan p : plans.findByStatus(List.of(Plan.DECIDING))) {
             try {
                 if (InboxDecisions.WAITING_FOR_TRIAL.equals(p.reason())) redecide(p.id());
-                else decisions.getObject().fileDecidingPlan(p.id(), null);
+                // A decide run still queued (one a deploy hold kept waiting) waits for the scheduler: no item.
+                else if (!decisions.getObject().decideQueued(p.id())) {
+                    decisions.getObject().fileDecidingPlan(p.id(), null);
+                }
             } catch (RuntimeException e) {
                 log.warn("plan {}: could not ask after the restart: {}", p.id(), e.toString());
             }
@@ -603,7 +629,7 @@ public class PlanService implements AttentionResolver {
                 if (plan == null || !Plan.PLANNING.equals(plan.status())) return;
                 plans.finishPlanning(planId, Plan.FAILED, null, null, null, null, failure, runId, plan.milestoneId());
                 boolean retry = !RESTARTED.equals(failure) && !"interrupted".equals(failure)
-                        && pause.current().isEmpty() && !retriedByOrange(plan);
+                        && gate.pause().isEmpty() && !retriedByOrange(plan);
                 if (retry) {
                     Plan next = plans.insert(plan.projectId(), plan.request(), RETRIED + failure, planId,
                             plan.milestoneId());
@@ -625,15 +651,42 @@ public class PlanService implements AttentionResolver {
 
     // ─────────────────────────── helpers ────────────────────────────────
 
+    /**
+     * A plan whose planner would start while a deploy holds new work (a retry orange made, R7 spec §5.5) waits for
+     * the hold to lift, marked {@link #WAITING_FOR_HOLD}, so a restart meanwhile (the deploy's own) plans it again
+     * ({@link #failLeftovers}) rather than failing it. Interrupted while it waits, it stays marked and files nothing.
+     *
+     * @return whether the planner may start now
+     */
+    boolean waitForHold(UUID planId) {
+        if (gate.hold().isEmpty()) return true;
+        plans.reason(planId, Plan.PLANNING, WAITING_FOR_HOLD);
+        log.info("plan {}: waits for the deploy hold to lift", planId);
+        try {
+            while (gate.hold().isPresent()) Thread.sleep(HOLD_POLL.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.info("plan {}: stopped while it waited for the deploy hold; the next start plans it", planId);
+            return false;
+        }
+        plans.reason(planId, Plan.PLANNING, null);
+        return true;
+    }
+
     private void spawn(UUID planId) {
         inFlight.add(planId);
         Thread.ofVirtual().name("plan-" + planId).start(() -> plan(planId));
     }
 
     private void refuseWhilePaused() {
-        pause.current().ifPresent(p -> {
+        gate.pause().ifPresent(p -> {
             throw new IllegalArgumentException("the scheduler is paused (" + p.reason()
                     + "): orange plans nothing until it is resumed");
+        });
+        gate.hold().ifPresent(h -> {
+            throw new IllegalArgumentException(RunGate.words(h) + (h.rollbackFailed()
+                    ? ": orange plans nothing until then"
+                    : ": orange plans nothing until the new version is up; ask again in a few minutes"));
         });
     }
 

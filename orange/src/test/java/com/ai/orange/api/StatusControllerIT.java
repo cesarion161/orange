@@ -1,5 +1,6 @@
 package com.ai.orange.api;
 
+import static com.ai.orange.db.jooq.Tables.DEPLOYS;
 import static com.ai.orange.db.jooq.Tables.RUNS;
 import static com.ai.orange.db.jooq.Tables.TASKS;
 import static com.ai.orange.db.jooq.Tables.TASK_EDGES;
@@ -7,6 +8,7 @@ import static com.ai.orange.db.jooq.Tables.TASK_EVENTS;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.ai.orange.TestcontainersConfiguration;
+import com.ai.orange.run.DeployHold;
 import com.ai.orange.run.Run;
 import com.ai.orange.run.RunEventRepository;
 import com.ai.orange.run.RunKind;
@@ -50,6 +52,7 @@ class StatusControllerIT {
     @Autowired RunEventRepository runEvents;
     @Autowired RunsProperties props;
     @Autowired SchedulerPause pause;
+    @Autowired DeployHold hold;
 
     final RestTemplate http = new RestTemplate();
     final ParameterizedTypeReference<List<Map<String, Object>>> LIST_OF_MAPS = new ParameterizedTypeReference<>() {};
@@ -132,6 +135,58 @@ class StatusControllerIT {
             assertThat((Map<String, Object>) body.get("envs")).containsEntry("total", 5);
         } finally {
             pause.resume();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void theDeployHoldShowsApartFromThePause() {
+        UUID deployId = dsl.insertInto(DEPLOYS)
+                .set(DEPLOYS.HEAD_SHA, "b".repeat(40))
+                .set(DEPLOYS.STATUS, "draining")
+                .set(DEPLOYS.REASON, "auto")
+                .returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+        hold.set(deployId);
+        try {
+            Map<String, Object> body = http.getForObject(url("/scheduler"), Map.class);
+            assertThat(body.get("paused")).as("a hold is not a pause").isNull();
+            assertThat((Map<String, Object>) body.get("deploy_hold")).containsEntry("deploy_id", deployId.toString())
+                    .containsKey("since");
+            Map<String, Object> health = http.getForObject(url("/health/aggregate"), Map.class);
+            assertThat((Map<String, Object>) health.get("deploy_hold")).containsEntry("deploy_id", deployId.toString());
+        } finally {
+            hold.clear(deployId);
+            dsl.deleteFrom(DEPLOYS)
+                    .where(DEPLOYS.ID.eq(deployId)).execute();
+        }
+        assertThat(http.getForObject(url("/scheduler"), Map.class).get("deploy_hold")).isNull();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void resumeLiftsOnlyAFailedRollbacksHold() {
+        UUID draining = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, "d".repeat(40)).set(DEPLOYS.STATUS, "draining")
+                .set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID).fetchOne(DEPLOYS.ID);
+        UUID failed = dsl.insertInto(DEPLOYS).set(DEPLOYS.HEAD_SHA, "e".repeat(40))
+                .set(DEPLOYS.STATUS, "rollback_failed").set(DEPLOYS.REASON, "auto").returning(DEPLOYS.ID)
+                .fetchOne(DEPLOYS.ID);
+        try {
+            hold.set(draining);
+            Map<String, Object> body = http.postForObject(url("/scheduler/resume"), null, Map.class);
+            assertThat(body).doesNotContainKey("deploy_hold_lifted");
+            assertThat((Map<String, Object>) body.get("deploy_hold")).containsEntry("deploy_id", draining.toString());
+            hold.clear(draining);
+
+            hold.set(failed);
+            body = http.postForObject(url("/scheduler/resume"), null, Map.class);
+            assertThat(String.valueOf(body.get("deploy_hold_lifted"))).contains(failed.toString().substring(28))
+                    .contains("rollback failed");
+            assertThat(body.get("deploy_hold")).isNull();
+            assertThat(hold.stored()).isEmpty();
+        } finally {
+            hold.clear(draining);
+            hold.clear(failed);
+            dsl.deleteFrom(DEPLOYS).where(DEPLOYS.ID.in(draining, failed)).execute();
         }
     }
 

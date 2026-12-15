@@ -5,14 +5,12 @@ import com.ai.orange.events.EventRepository;
 import com.ai.orange.json.Json;
 import com.ai.orange.project.Conventions;
 import com.ai.orange.project.Project;
-import com.ai.orange.project.SpaceItem;
-import com.ai.orange.project.SpaceService;
 import com.ai.orange.run.Run;
+import com.ai.orange.run.RunGate;
 import com.ai.orange.run.RunOutcome;
 import com.ai.orange.run.RunRepository;
 import com.ai.orange.run.RunResult;
 import com.ai.orange.run.RunStatus;
-import com.ai.orange.run.SchedulerPause;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
@@ -25,8 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * What becomes of a judge's decision (project-space spec §7, decisions 2–4): the verdict the stop
- * hook long-polls for, the attention item when the user must decide, and the record of what
- * orange decided on the user's behalf.
+ * hook long-polls for, and the attention item when the user must decide. The verdicts table is
+ * the record of what orange answered; an answer is never a project decision.
  *
  * <p>The judge proposes; this class holds the lines the judge may not cross. A {@code continue}
  * below the project's confidence threshold becomes an escalation with the judge's answer as the
@@ -42,26 +40,24 @@ public class SessionJudgement {
     private final SessionRepository sessions;
     private final SessionService sessionService;
     private final VerdictRepository verdicts;
-    private final SpaceService space;
     private final Conventions conventions;
     private final EventRepository inbox;
     private final RunRepository runs;
-    private final SchedulerPause pause;
+    private final RunGate gate;
     private final JudgeProperties props;
     private final SessionClosing closing;
 
     public SessionJudgement(SessionRepository sessions, SessionService sessionService, VerdictRepository verdicts,
-                            SpaceService space, Conventions conventions, EventRepository inbox, RunRepository runs,
-                            SchedulerPause pause, JudgeProperties props, SessionClosing closing) {
+                            Conventions conventions, EventRepository inbox, RunRepository runs,
+                            RunGate gate, JudgeProperties props, SessionClosing closing) {
         this.closing = closing;
         this.sessions = sessions;
         this.sessionService = sessionService;
         this.verdicts = verdicts;
-        this.space = space;
         this.conventions = conventions;
         this.inbox = inbox;
         this.runs = runs;
-        this.pause = pause;
+        this.gate = gate;
         this.props = props;
     }
 
@@ -130,15 +126,6 @@ public class SessionJudgement {
         sessionService.raise(waiting, project, AttentionItem.SESSION_QUESTION, question, proposedAnswer, urgency);
     }
 
-    /** What orange decided for the user goes into the project's space, so it can be audited (spec §7). */
-    private void recordDecision(Session s, Verdict v) {
-        Project project = sessionService.projectOf(s);
-        if (project == null) return;
-        String text = "orange answered " + SessionService.label(s, project) + ": \"" + SessionService.cut(v.message(), 600)
-                + "\"" + (v.rationale() == null ? "" : " — because " + SessionService.cut(v.rationale(), 600));
-        space.add(project.id(), SpaceItem.DECISION, text, SpaceService.Author.ORANGE, null, s.id(), null);
-    }
-
     static String stopEventId(Run run) {
         try {
             return Json.mapper().readTree(run.input().data()).path("stop_event_id").asText("");
@@ -189,7 +176,7 @@ public class SessionJudgement {
 
     /**
      * The stop hook is about to hand a {@code continue} to its session. True makes it delivered:
-     * the session works again and the answer goes on record as orange's decision. False means the
+     * the session works again; the verdict row is the record of the answer. False means the
      * hook must stay silent: the user spoke first, the session moved on, or the verdict expired.
      */
     @Transactional
@@ -199,8 +186,6 @@ public class SessionJudgement {
         Verdict v = verdicts.find(s.id(), stopEventId).orElse(null);
         if (v == null || !Verdict.CONTINUE.equals(v.kind()) || !verdicts.settle(v.id(), Verdict.DELIVERED)) return false;
         sessions.save(s.waiting(Session.ACTIVE, null, null));
-        // A gap orange found by checking the work carries no confidence: it is a finding, not a decision.
-        if (v.confidence() != null) recordDecision(s, v);
         return true;
     }
 
@@ -221,7 +206,8 @@ public class SessionJudgement {
      * pickup grace goes to the inbox as a question with that answer proposed, so it is not lost.
      * A session still being judged or verified falls back to the rules when nothing will decide it: its
      * run is gone (reaped, or its result could not be applied), has not started within the start
-     * grace, the scheduler is paused, or the hook has given up. Returns how many sessions it moved.
+     * grace, the scheduler is paused or a deploy holds it, or the hook has given up. Returns how many
+     * sessions it moved.
      */
     @Transactional
     public int sweep() {
@@ -242,7 +228,7 @@ public class SessionJudgement {
                 moved++;
             }
         }
-        boolean paused = pause.current().isPresent();
+        boolean paused = gate.blocked();
         for (Session seen : sessions.findJudging()) {
             Session s = sessions.lock(seen.id()).orElse(null);
             if (s == null || !deciding(s) || s.waitingSince() == null) continue;

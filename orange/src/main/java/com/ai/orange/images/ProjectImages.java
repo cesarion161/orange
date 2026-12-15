@@ -77,7 +77,7 @@ public class ProjectImages implements RunImages {
     private static final Logger log = LoggerFactory.getLogger(ProjectImages.class);
     /** Run kinds that start from their project's image. */
     private static final Set<RunKind> PROJECT_KINDS = EnumSet.of(RunKind.IMPLEMENT, RunKind.CI_FIX, RunKind.VERIFY,
-            RunKind.EVIDENCE_TRIAL);
+            RunKind.EVIDENCE_TRIAL, RunKind.DEPLOY_BUILD);
 
     private final WorkerImageRepository images;
     private final ImageBuilder builder;
@@ -710,11 +710,12 @@ public class ProjectImages implements RunImages {
         projectOf(run).ifPresent(id -> unavailable(id, tag));
     }
 
-    /** The run's project: its task's, its session's, or its trial's. */
+    /** The run's project: its task's, its session's, its trial's, or its deploy's (a verify of neither, a build). */
     private Optional<UUID> projectOf(Run run) {
         if (run.taskId() != null) return tasks.findById(run.taskId()).map(Task::projectId);
         if (run.attendedSessionId() != null) return sessions.findById(run.attendedSessionId()).map(Session::projectId);
-        if (run.kind() == RunKind.EVIDENCE_TRIAL && run.input() != null) {
+        if ((run.kind() == RunKind.EVIDENCE_TRIAL || run.kind() == RunKind.VERIFY
+                || run.kind() == RunKind.DEPLOY_BUILD) && run.input() != null) {
             try {
                 String id = Json.mapper().readTree(run.input().data()).path("project_id").asText("");
                 return id.isBlank() ? Optional.empty() : Optional.of(UUID.fromString(id));

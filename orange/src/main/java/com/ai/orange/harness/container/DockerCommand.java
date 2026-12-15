@@ -84,7 +84,7 @@ public final class DockerCommand {
             a.add("--mount");
             a.add(mount(m));
         }
-        if (c.online()) {
+        if (c.online() && c.sharedVolumes()) {
             for (String volume : p.volumes()) {
                 a.add("--volume");
                 a.add(volume);

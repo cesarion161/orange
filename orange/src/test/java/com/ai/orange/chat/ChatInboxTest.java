@@ -32,7 +32,8 @@ class ChatInboxTest {
     @Test
     void onlyOrangesOwnKindsOpenChats() {
         assertThat(ChatInbox.KINDS).containsExactlyInAnyOrder("plan_approval", "plan_failed", "task_needs_human",
-                "evidence_missing", "project_proposed", "repo_not_on_github", "brief_urgent", "worker_image_failed");
+                "evidence_missing", "project_proposed", "repo_not_on_github", "brief_urgent", "worker_image_failed",
+                "deploy_approval");
         assertThat(ChatInbox.KINDS).noneMatch(k -> k.startsWith("session_"));
     }
 
