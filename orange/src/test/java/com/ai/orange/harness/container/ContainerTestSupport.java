@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -102,8 +103,24 @@ public final class ContainerTestSupport {
      */
     public static ProcessHandle clientOf(String containerName) {
         return ProcessHandle.current().descendants()
-                .filter(p -> p.info().arguments().map(a -> List.of(a).contains(containerName)).orElse(false))
+                .filter(p -> argumentsOf(p).contains(containerName))
                 .findFirst().orElseThrow(() -> new IllegalStateException("no docker client runs " + containerName));
+    }
+
+    /**
+     * A process's arguments. On Linux the JDK gives none for a long command line such as a {@code docker run}
+     * (seen inside a sysbox container), so there they are read from {@code /proc/<pid>/cmdline}.
+     */
+    private static List<String> argumentsOf(ProcessHandle p) {
+        Optional<String[]> args = p.info().arguments();
+        if (args.isPresent()) return List.of(args.get());
+        try {
+            byte[] raw = Files.readAllBytes(Path.of("/proc", Long.toString(p.pid()), "cmdline"));
+            List<String> all = List.of(new String(raw, StandardCharsets.UTF_8).split("\0"));
+            return all.isEmpty() ? all : all.subList(1, all.size());
+        } catch (IOException | RuntimeException e) {
+            return List.of();
+        }
     }
 
     /** Runs the Docker CLI with the test JVM's environment and returns its stdout. Throws on a non-zero exit. */

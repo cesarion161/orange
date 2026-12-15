@@ -101,6 +101,10 @@ public final class SmokeChecks {
             if (!version.nonceSeen() || version.exitCode() != 0 || !version.output().contains("Server")) {
                 return failed("docker version", version.exitCode(), version.nonceSeen(), version.output());
             }
+            DockerEvidence.CommandResult buildx = d.exec(s, "docker buildx version", TIMEOUT, Nonce.fresh());
+            if (!buildx.nonceSeen() || buildx.exitCode() != 0) {
+                return failed("docker buildx version", buildx.exitCode(), buildx.nonceSeen(), buildx.output());
+            }
             DockerEvidence.CommandResult seven = d.exec(s, "exit 7", TIMEOUT, Nonce.fresh());
             if (!seven.nonceSeen() || seven.exitCode() != 7) {
                 return failed("docker exit 7", seven.exitCode(), seven.nonceSeen(), seven.output());

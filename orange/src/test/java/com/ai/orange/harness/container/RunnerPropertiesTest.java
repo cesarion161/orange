@@ -51,6 +51,8 @@ class RunnerPropertiesTest {
         assertThat(c.mirror()).isEmpty();
         assertThat(c.dockerStaticVersion()).isEqualTo("29.9.3");
         assertThat(c.dockerStaticSha256()).isEqualTo("3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973");
+        assertThat(c.buildxVersion()).isEqualTo("0.39.1");
+        assertThat(c.buildxSha256()).isEqualTo("903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4");
         assertThat(p.memoryBudget()).isNull();
         assertThat(c.pidsLimit()).isEqualTo(4096);
         assertThat(c.volumes()).isEmpty();
@@ -84,6 +86,13 @@ class RunnerPropertiesTest {
         RunnerProperties p = shipped(Map.of("ORANGE_RUNNER_ISOLATION", "", "ORANGE_WORKER_IMAGE", "",
                 "ORANGE_RUNNER_NETWORK", " ", "ORANGE_RUNNER_USER", "", "ORANGE_RUNNER_MEMORY_BUDGET", ""));
         assertDefaults(p);
+    }
+
+    @Test
+    void aBadBuildxChecksumIsRefused() {
+        assertThatThrownBy(() -> bind(Map.of("orange.runner.container.buildx-sha256", "nothex")))
+                .hasRootCauseInstanceOf(IllegalArgumentException.class)
+                .rootCause().hasMessageContaining("buildx-sha256");
     }
 
     @Test

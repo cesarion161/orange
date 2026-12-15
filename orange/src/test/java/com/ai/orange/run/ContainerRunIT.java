@@ -267,7 +267,9 @@ class ContainerRunIT {
         // Nothing of orange's environment: no variable of this JVM arrives with its value.
         JsonNode env = Json.mapper().readTree(runFile(result, "fake-env.json"));
         // The image sets its own locale, which may be the host's too.
-        Set<String> imagesOwn = Set.of("LANG", "LC_ALL", "LANGUAGE");
+        // DISABLE_AUTOUPDATER: orange sets it for every Claude Code run (ClaudeCodeCommand), and an orange
+        // evidence container that runs this suite has it too.
+        Set<String> imagesOwn = Set.of("LANG", "LC_ALL", "LANGUAGE", "DISABLE_AUTOUPDATER");
         List<String> inherited = new ArrayList<>();
         for (Map.Entry<String, String> host : System.getenv().entrySet()) {
             if (imagesOwn.contains(host.getKey())) continue;

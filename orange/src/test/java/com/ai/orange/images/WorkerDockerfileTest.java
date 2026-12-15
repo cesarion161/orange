@@ -14,7 +14,7 @@ class WorkerDockerfileTest {
     private static final Detection D = new Detection(Detection.Source.DEFAULT, null, null, null, Map.of(), null,
             List.of(), Optional.empty());
     private static final Layer LAYER = new Layer(Layer.load("worker/orange-layer.Dockerfile", "worker/entry"),
-            "2.1.322", "29.9.3", "deadbeef", "1234:5678");
+            "2.1.322", "29.9.3", "deadbeef", "0.39.1", "cafe", "1234:5678");
 
     private static List<String> instructions(String text) {
         return DockerfileText.parse(text).stream().map(i -> i.name() + " " + i.args()).toList();
@@ -44,6 +44,16 @@ class WorkerDockerfileTest {
         assertThat(WorkerDockerfile.refusal(null)).isEmpty();
         assertThatThrownBy(() -> WorkerDockerfile.render(D, "from alpine", Variant.PLAIN, LAYER, "node:20"))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void dockerVariantAddsBuildx() {
+        String docker = WorkerDockerfile.render(D, null, Variant.DOCKER, LAYER, "node:20");
+        assertThat(docker)
+                .contains("https://github.com/docker/buildx/releases/download/v0.39.1/buildx-v0.39.1.linux-amd64")
+                .contains("cafe  /usr/local/libexec/docker/cli-plugins/docker-buildx")
+                .contains("chmod 0755 /usr/local/libexec/docker/cli-plugins/docker-buildx");
+        assertThat(WorkerDockerfile.render(D, null, Variant.PLAIN, LAYER, "node:20")).doesNotContain("buildx");
     }
 
     @Test

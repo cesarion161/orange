@@ -126,7 +126,12 @@ class ContainerAdapterIT {
         assertThat(env.has("DOCKER_HOST")).isFalse();
         assertThat(env.has("USER")).isFalse();
         assertThat(env.has("TMPDIR")).isFalse();
-        assertThat(env.path("PATH").asText()).isNotEqualTo(System.getenv("PATH"));
+        assertThat(env.path("PATH").asText()).startsWith("/opt/orange/bin:");
+        // Inside an orange evidence container this JVM's PATH is the same string as the image's own.
+        String hostPath = System.getenv("PATH");
+        if (hostPath != null && !hostPath.startsWith("/opt/orange/bin:")) {
+            assertThat(env.path("PATH").asText()).isNotEqualTo(hostPath);
+        }
 
         // The command line is Claude Code's, as on the host, and holds no secret.
         String args = Files.readString(configDir.resolve("fake-args.json"));

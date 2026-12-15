@@ -183,6 +183,8 @@ public final class ImageInputs {
         field(md, layer.claudeVersion());
         field(md, layer.dockerStaticVersion());
         field(md, layer.dockerStaticSha256());
+        field(md, layer.buildxVersion());
+        field(md, layer.buildxSha256());
         field(md, layer.uidGid());
         field(md, d.baseRef() == null ? "" : d.baseRef());
         for (var a : args.entrySet()) {

@@ -14,10 +14,12 @@ import java.nio.charset.StandardCharsets;
  * @param claudeVersion       the Claude Code version it installs
  * @param dockerStaticVersion Docker's static binaries of the docker variant
  * @param dockerStaticSha256  the checksum of their archive
+ * @param buildxVersion       the buildx plugin of the docker variant
+ * @param buildxSha256        the checksum of its binary
  * @param uidGid              the agent user's {@code uid:gid}
  */
 public record Layer(String text, String claudeVersion, String dockerStaticVersion, String dockerStaticSha256,
-                    String uidGid) {
+                    String buildxVersion, String buildxSha256, String uidGid) {
 
     public static final String ENTRY_MARKER = "# @ENTRY@";
 

@@ -23,7 +23,7 @@ class ImageInputsTest {
     @TempDir Path root;
 
     private static Layer layer() {
-        return new Layer(LAYER_TEXT, "2.1.322", "29.9.3", "abc", "1000:1000");
+        return new Layer(LAYER_TEXT, "2.1.322", "29.9.3", "abc", "0.39.1", "def", "1000:1000");
     }
 
     private void write(String path, String content) throws IOException {
@@ -101,11 +101,15 @@ class ImageInputsTest {
     void layerChangesTheHash() {
         String h = of(base("node:20")).hash();
         assertThat(ImageInputs.of(root, base("node:20"), Variant.PLAIN,
-                new Layer(LAYER_TEXT, "2.1.323", "29.9.3", "abc", "1000:1000")).hash()).isNotEqualTo(h);
+                new Layer(LAYER_TEXT, "2.1.323", "29.9.3", "abc", "0.39.1", "def", "1000:1000")).hash()).isNotEqualTo(h);
         assertThat(ImageInputs.of(root, base("node:20"), Variant.PLAIN,
-                new Layer(LAYER_TEXT, "2.1.322", "29.9.3", "abc", "1001:1001")).hash()).isNotEqualTo(h);
+                new Layer(LAYER_TEXT, "2.1.322", "29.9.3", "abc", "0.39.1", "def", "1001:1001")).hash()).isNotEqualTo(h);
         assertThat(ImageInputs.of(root, base("node:20"), Variant.PLAIN,
-                new Layer(LAYER_TEXT + "RUN x\n", "2.1.322", "29.9.3", "abc", "1000:1000")).hash()).isNotEqualTo(h);
+                new Layer(LAYER_TEXT + "RUN x\n", "2.1.322", "29.9.3", "abc", "0.39.1", "def", "1000:1000")).hash()).isNotEqualTo(h);
+        assertThat(ImageInputs.of(root, base("node:20"), Variant.PLAIN,
+                new Layer(LAYER_TEXT, "2.1.322", "29.9.3", "abc", "0.40.0", "def", "1000:1000")).hash()).isNotEqualTo(h);
+        assertThat(ImageInputs.of(root, base("node:20"), Variant.PLAIN,
+                new Layer(LAYER_TEXT, "2.1.322", "29.9.3", "abc", "0.39.1", "fed", "1000:1000")).hash()).isNotEqualTo(h);
     }
 
     @Test

@@ -179,7 +179,8 @@ them; its jar still deploys by the rule, and those files go live only with `depl
 
 orange deploys only one project: `orange-ai`, on `cesarion161/orange`, base `orange-e2e-base`. Its
 conventions:
-- `evidence`: `["cd orange && ./gradlew test"]` with `evidence-docker: true` (the suite needs Docker);
+- `evidence`: `[{"command": "cd orange && ./gradlew test", "kind": "tests", "timeout": "PT60M"}]` with
+  `evidence-docker: true` (the suite needs Docker; on the VPS it takes longer than the default 20 minutes);
 - `self-deploy`: `auto`, and `off` for every other project;
 - `risk-paths`: the guard paths (R7 spec §5.2). Under `auto` a deploy whose diff touches one asks first,
   and so does one that adds or changes a migration, whatever this list says:
