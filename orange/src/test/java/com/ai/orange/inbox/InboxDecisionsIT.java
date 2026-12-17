@@ -205,7 +205,7 @@ class InboxDecisionsIT {
     void aDeployHoldKeepsTheRetryOfAFailedPlan() throws Exception {
         Project p = project(true);
         OffsetDateTime before = OffsetDateTime.now();
-        Plan first = planService.start(p.name(), "Build it. [[fake:error]]", null);
+        Plan first = planService.start(p.name(), "Build it. [[fake:error-slow]]", null);
         // Held once its planner runs (a planner that has not started yet waits for the hold itself).
         long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
         while (!dsl.fetchExists(RUNS, RUNS.KIND.eq(RunKind.PLAN.dbValue()).and(RUNS.STARTED_AT.ge(before)))

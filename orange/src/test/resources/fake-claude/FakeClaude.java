@@ -248,7 +248,9 @@ public class FakeClaude {
                         + "{\"body\":\"No test covers the change.\"}]}");
                 finishOk(model, session, "Reviewed.");
             }
-            case "error" -> {
+            case "error", "error-slow" -> {
+                // Slow: a test has something to do while the run is still going.
+                if (scenario.equals("error-slow")) Thread.sleep(2_000);
                 assistant("msg_1", model, "Something broke", 100, 20);
                 result(true, "error_during_execution", "boom", null, session);
                 System.exit(1);
