@@ -190,7 +190,10 @@ class ContainerRuntimeIT {
     @Test
     void theCommandsExitCodeAndTheEndOfItsOutputComeBack() throws Exception {
         ContainerRuntime.Result r = runtime.run(
-                spec(false, Map.of(), "sh", "-c", "yes 0123456789 | head -c 200000; echo out-end; echo err-end >&2; exit 7"),
+                // stdout and stderr are read side by side: without the pause err-end can be read before the last of
+                // stdout, and is then no longer in the end that is kept.
+                spec(false, Map.of(), "sh", "-c",
+                        "yes 0123456789 | head -c 200000; echo out-end; sleep 1; echo err-end >&2; exit 7"),
                 Duration.ofSeconds(60));
 
         assertThat(r.exitCode()).isEqualTo(7);
