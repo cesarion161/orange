@@ -127,7 +127,17 @@ public final class SmokeChecks {
         return hostBuilder;
     }
 
+    /**
+     * One check in a container of its own. A container that docker, which answers, failed to start is tried once
+     * more: such a start can fail once for no reason of the image (runc could not make a mountpoint), and a failed
+     * check is for good. An image that cannot start fails the second time too.
+     */
     private ContainerRuntime.Result run(String tag, String... command) throws ContainerUnavailableException {
+        ContainerRuntime.Result r = start(tag, command);
+        return DockerCommand.dockerFailed(r.exitCode(), r.nonceSeen()) ? start(tag, command) : r;
+    }
+
+    private ContainerRuntime.Result start(String tag, String... command) throws ContainerUnavailableException {
         n++;
         ContainerSpec spec = new ContainerSpec(DockerCommand.runName(runId) + "-smoke" + n,
                 DockerCommand.labels(runId, "smoke", workerId), Path.of("/tmp"), List.of(),
