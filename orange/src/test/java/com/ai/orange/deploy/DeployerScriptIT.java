@@ -3,6 +3,7 @@ package com.ai.orange.deploy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import com.ai.orange.TestcontainersConfiguration;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,7 +15,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 
 /**
  * The supervisor, {@code deploy/vps/orange-deployer} (R7 spec §5.6, §7): {@code deploy/vps/test/deployer-test.sh}
@@ -42,7 +42,7 @@ class DeployerScriptIT {
 
     @Test
     void supervisorSwapsChecksAndRollsBack() throws Exception {
-        try (PostgreSQLContainer postgres = new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"))
+        try (PostgreSQLContainer postgres = TestcontainersConfiguration.postgres()
                 .withDatabaseName("orange").withUsername("orange").withPassword("secret")) {
             postgres.start();
             Flyway.configure().dataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword())

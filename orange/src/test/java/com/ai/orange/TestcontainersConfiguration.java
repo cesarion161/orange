@@ -12,7 +12,15 @@ public class TestcontainersConfiguration {
     @Bean
     @ServiceConnection
     public PostgreSQLContainer postgresContainer() {
-        return new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"));
+        return postgres();
+    }
+
+    /**
+     * The tests' Postgres, its start tried up to three times: in the Docker of an evidence container, which runs
+     * under sysbox, a container's start fails now and then for no reason of its own (nestybox/sysbox#1069).
+     */
+    public static PostgreSQLContainer postgres() {
+        return new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine")).withStartupAttempts(3);
     }
 
 }
