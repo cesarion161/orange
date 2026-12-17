@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
 
 /**
  * A stand-in for {@code claude -p --output-format stream-json} used by orange's tests.
- * Launched as a single-file source program (JDK only, no package). It reads the prompt from
+ * A single-file program (JDK only, no package); the tests compile it once and start the class. It reads the prompt from
  * stdin and prints realistic stream-json lines.
  *
  * <p>The scenario comes from a {@code [[fake:<name>]]} marker in the prompt or in the
