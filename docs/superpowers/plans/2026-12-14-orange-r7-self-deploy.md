@@ -221,7 +221,7 @@
 
 ### After merge (operator steps, each only on the user's word)
 
-Not started: the build waits for the user's word, and so does registering orange-ai as a project (step 2).
+Steps 1 and 2 are done, and orange has deployed itself once (2026-12-18, below). Steps 3 to 6 are open.
 
 1. Deploy R7 with `deploy/deploy.sh` (installs the supervisor).
 2. Register orange-ai (R5 plan steps 4–5): project on `cesarion161/orange`, base `orange-e2e-base`, `evidence: ["./gradlew test"]`, `evidence-docker: true`, its `risk-paths`, then `self-deploy auto`.
@@ -229,3 +229,11 @@ Not started: the build waits for the user's word, and so does registering orange
 4. Exit 2: a deliberately broken commit that passes the suite but keeps the jar from starting on the VPS (e.g. a required `ORANGE_*` variable only production lacks) rolls back with a push; then revert it.
 5. Exit 3: a change adding a migration asks; approve it.
 6. Judge: in a real session, an answer from orange followed by the user's contrary prompt is followed on the next stop.
+
+### Live checks so far
+
+- **2026-12-15, steps 1 and 2.** R7 went live from the laptop at `153a35d`. orange-ai is a project on `cesarion161/orange` with base `orange-e2e-base`, `evidence-docker: true`, its `risk-paths`, `auto-answer: none` and `self-deploy: auto`. Its evidence is `cd orange && ./gradlew test`.
+- **Two deploys stopped at evidence, and nothing was deployed.** `25691ac`: the project image had no buildx, so the image tests could not build (fixed in PR #50). `3648b85`: the suite ran into its 60-minute limit with one failing test (PR #51 made the suite faster and steadier in the evidence container).
+- **The evidence timeout is `PT110M`.** In the evidence container the whole suite takes 46 to 72 minutes; 60 was too short. `EvidenceRunner` allows at most 2 hours with its margin.
+- **2026-12-18, the first self-deploy: `c741de8` (PRs #49, #50, #51).** It asked (`guard`), and the Confirm in the web app approved it. Its own verify passed in 72 minutes, the build and the drain took 6, and the supervisor swapped the jar: orange was away for about a minute and `healthy` 3 minutes after it started, soak included. No rollback, no restart.
+- **Still open from that run:** sysbox 0.7.2 now and then fails to start a nested container (a repeated mount). A smoke check and the tests' Postgres retry; other containers the suite starts do not, so a deploy's verify can still fail for that reason and needs a new head.
