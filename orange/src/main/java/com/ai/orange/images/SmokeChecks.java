@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * What a freshly built image must do before any run gets it (spec §6.3). The plain checks run like an agent:
@@ -21,6 +23,7 @@ import java.util.UUID;
  */
 public final class SmokeChecks {
 
+    private static final Logger log = LoggerFactory.getLogger(SmokeChecks.class);
     static final Duration TIMEOUT = Duration.ofMinutes(1);
     /** The note on an image whose docker check the host builder cannot run. */
     public static final String DOCKER_SKIPPED = "smoke: docker skipped (host builder)";
@@ -127,7 +130,20 @@ public final class SmokeChecks {
         return hostBuilder;
     }
 
+    /**
+     * One check in a container of its own. A container that docker, which answers, failed to start is tried once
+     * more: such a start can fail once for no reason of the image (runc could not make a mountpoint), and a failed
+     * check is for good. An image that cannot start fails the second time too.
+     */
     private ContainerRuntime.Result run(String tag, String... command) throws ContainerUnavailableException {
+        ContainerRuntime.Result r = start(tag, command);
+        if (!DockerCommand.dockerFailed(r.exitCode(), r.nonceSeen())) return r;
+        log.warn("docker could not start a smoke check of {} (exit {}); trying once more: {}", tag, r.exitCode(),
+                DockerEvidence.reason(r.output()));
+        return start(tag, command);
+    }
+
+    private ContainerRuntime.Result start(String tag, String... command) throws ContainerUnavailableException {
         n++;
         ContainerSpec spec = new ContainerSpec(DockerCommand.runName(runId) + "-smoke" + n,
                 DockerCommand.labels(runId, "smoke", workerId), Path.of("/tmp"), List.of(),

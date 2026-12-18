@@ -476,7 +476,8 @@ class SysboxLiveIT {
 
             public class TcCheck {
                 public static void main(String[] args) throws Exception {
-                    try (PostgreSQLContainer pg = new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"))) {
+                    try (PostgreSQLContainer pg = new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"))
+                            .withStartupAttempts(3)) {
                         pg.start();
                         try (Connection c = DriverManager.getConnection(pg.getJdbcUrl(), pg.getUsername(), pg.getPassword());
                              ResultSet r = c.createStatement().executeQuery("select 41 + 1")) {
